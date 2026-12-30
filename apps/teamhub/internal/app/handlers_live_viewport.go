@@ -5,10 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -136,8 +134,8 @@ func (a *App) prepareLiveViewportResponse(ctx context.Context, tenantID string, 
 		}
 	}
 	for i := range result.Viewports {
-		if result.Viewports[i].Takeover != nil {
-			a.attachTakeoverDecisionID(ctx, tenantID, result.Viewports[i].Takeover)
+		if t := result.Viewports[i].Takeover; t != nil && (t.OriginatedFromObserve == nil || !*t.OriginatedFromObserve) {
+			a.attachTakeoverDecisionID(ctx, tenantID, t)
 		}
 	}
 	if len(result.Viewports) > 0 {
@@ -337,54 +335,15 @@ func callLiveViewportControl(ctx context.Context, cfg config.MobileConfig, req l
 }
 
 func callLiveViewportFrame(ctx context.Context, cfg config.MobileConfig, req liveViewportFrameBridgeRequest) (*liveViewportFrameBridgeResponse, int) {
-	if len(cfg.BrowserTakeoverSecret) < 32 || !privateTakeoverSocket(cfg.BrowserTakeoverSocket) {
-		return nil, http.StatusServiceUnavailable
-	}
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return nil, http.StatusBadRequest
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://computer.invalid/live-viewport/frame", bytes.NewReader(payload))
-	if err != nil {
-		return nil, http.StatusServiceUnavailable
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)
-	transport := http.Transport{
-		DisableKeepAlives:  true,
-		DisableCompression: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
-		},
-	}
-	response, err := transport.RoundTrip(request)
-	if err != nil {
-		return nil, http.StatusServiceUnavailable
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotModified {
-		return &liveViewportFrameBridgeResponse{
-			ETag: strings.TrimSpace(response.Header.Get("ETag")),
-		}, http.StatusNotModified
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, response.StatusCode
-	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if contentType != "image/jpeg" {
-		return nil, http.StatusServiceUnavailable
-	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, liveViewportMaxFrameBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > liveViewportMaxFrameBytes {
-		return nil, http.StatusServiceUnavailable
+	frame, status := callTakeoverBridgeJPEG(ctx, cfg, "/live-viewport/frame", req)
+	if frame == nil {
+		return nil, status
 	}
 	return &liveViewportFrameBridgeResponse{
-		JPEG:    raw,
-		ETag:    strings.TrimSpace(response.Header.Get("ETag")),
-		Width:   strings.TrimSpace(response.Header.Get("X-Frame-Width")),
-		Height:  strings.TrimSpace(response.Header.Get("X-Frame-Height")),
-		Version: strings.TrimSpace(response.Header.Get("X-Frame-Version")),
-	}, http.StatusOK
+		JPEG:    frame.JPEG,
+		ETag:    frame.ETag,
+		Width:   frame.Width,
+		Height:  frame.Height,
+		Version: frame.Version,
+	}, status
 }

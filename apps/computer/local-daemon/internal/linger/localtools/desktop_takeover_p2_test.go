@@ -8,38 +8,29 @@ import (
 	"image/color"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
 
 type fakeDesktopWindowBackend struct {
-	mu           sync.Mutex
-	busy         bool
-	probeState   desktopWindowProbe
-	probeErr     error
-	bringState   *desktopWindowProbe
-	bringErr     error
-	frameJPEG    []byte
-	frameW       int
-	frameH       int
-	frameErr     error
-	injectFn     func(req desktopWindowInjectReq) (desktopWindowInjectOutcome, error)
-	bringCalls   int
-	injectCalls  []desktopWindowInjectReq
-	overlayLog   []string
-	overlayState bool
-}
-
-func (f *fakeDesktopWindowBackend) setPiPOverlayHidden(hidden bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.overlayState = hidden
-	if hidden {
-		f.overlayLog = append(f.overlayLog, "hide")
-	} else {
-		f.overlayLog = append(f.overlayLog, "show")
-	}
+	mu          sync.Mutex
+	busy        bool
+	probeState  desktopWindowProbe
+	probeErr    error
+	bringState  *desktopWindowProbe
+	bringErr    error
+	frameJPEG   []byte
+	frameW      int
+	frameH      int
+	frameErr    error
+	injectFn    func(req desktopWindowInjectReq) (desktopWindowInjectOutcome, error)
+	bringCalls  int
+	injectCalls []desktopWindowInjectReq
 }
 
 func (f *fakeDesktopWindowBackend) checkDesktopBusy(context.Context) bool {
@@ -58,7 +49,6 @@ func (f *fakeDesktopWindowBackend) bringToFront(context.Context, int, uint32) (d
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.bringCalls++
-	f.overlayLog = append(f.overlayLog, "bring")
 	if f.bringErr != nil {
 		return desktopWindowProbe{}, f.bringErr
 	}
@@ -304,9 +294,58 @@ func TestDesktopWindowTakeoverFourGatesErrorsAndPersistentCardLockRecovery(t *te
 	}
 }
 
-func TestLiveViewportObserveUpgradeDesktopWindowLifecycleAndRollback(t *testing.T) {
-	b, m, op, run := testLiveViewportFixture(t)
-	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 50, G: 120, B: 60, A: 255})
+func TestRequestTakeoverPermissionTargetAndEverydayBrowserIsolation(t *testing.T) {
+	origEveryday := everydayChromePID
+	origLookupApp := lookupPIDAppInfo
+	origLookupStart := lookupPIDStart
+	origOwner := lookupWindowOwnerPID
+	t.Cleanup(func() {
+		everydayChromePID = origEveryday
+		lookupPIDAppInfo = origLookupApp
+		lookupPIDStart = origLookupStart
+		lookupWindowOwnerPID = origOwner
+	})
+
+	const (
+		pidSettings   = 41001
+		pidUnapproved = 41002
+		pidApproved   = 41003
+		pidChrome     = 41004
+	)
+	everydayChromePID = func(context.Context) (int, string, error) {
+		return pidChrome, "/Applications/Google Chrome.app", nil
+	}
+	lookupPIDStart = func(context.Context, int) (string, error) { return "Mon Dec 28 10:00:00 2026", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case pidSettings:
+			return "com.apple.systempreferences", "System Settings", true
+		case pidUnapproved:
+			return "com.example.unapproved", "UnapprovedApp", true
+		case pidApproved:
+			return "com.apple.calculator", "Calculator", true
+		case pidChrome:
+			return "com.google.Chrome", "Google Chrome", true
+		default:
+			return "", "", false
+		}
+	}
+	lookupWindowOwnerPID = func(_ context.Context, wid int) (int, bool, error) {
+		switch wid {
+		case 8001:
+			return pidSettings, true, nil
+		case 8002:
+			return pidUnapproved, true, nil
+		case 8003:
+			return pidApproved, true, nil
+		case 8004:
+			return pidChrome, true, nil
+		default:
+			return 0, false, nil
+		}
+	}
+
+	_, m, op, _ := testLiveViewportFixture(t)
 	backend := &fakeDesktopWindowBackend{
 		probeState: desktopWindowProbe{
 			Exists:       true,
@@ -314,181 +353,180 @@ func TestLiveViewportObserveUpgradeDesktopWindowLifecycleAndRollback(t *testing.
 			Bounds:       desktopWindowBounds{X: 0, Y: 0, Width: 400, Height: 300},
 			FrontAllowed: true,
 		},
-		frameJPEG: jpg,
-		frameW:    400,
-		frameH:    300,
 	}
-	m.desktopBusyFn = backend.checkDesktopBusy
 	m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
-	m.captureLiveViewportFrameFn = func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error) {
-		return jpg, 400, 300, nil
-	}
-	m.recordComputerUseWindow(op, 420, "com.apple.Notes", "Notes", 9001)
 
-	// 1. Shared everyday browser PID must NOT expose canTakeover=true.
-	m.setSharedWindow("com.google.Chrome", 420, 9001)
-	w := postBridge(b, "/live-viewport", liveViewportRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", Runs: []takeoverRun{run},
-	}, true)
-	var lvResp liveViewportResponse
-	_ = json.Unmarshal(w.Body.Bytes(), &lvResp)
-	if lvResp.Viewport == nil || lvResp.Viewport.CanTakeover {
-		t.Fatalf("shared everyday browser window must keep canTakeover=false, got %+v", lvResp.Viewport)
+	// 1. Browser URL request_takeover resolves as AppAgnostic and is allowed by Reviewer.
+	browserTarget := op.resolveAppTarget(t.Context(), "request_takeover", json.RawMessage(`{"kind":"user_requested","url":"https://example.com/auth"}`))
+	if browserTarget == nil || !browserTarget.AppAgnostic || browserTarget.DenyReason != "" {
+		t.Fatalf("browser URL request_takeover target = %+v, want AppAgnostic=true", browserTarget)
 	}
-	// Clear shared window -> normal native app window has canTakeover=true.
-	m.mu.Lock()
-	clear(m.sharedWindows)
-	m.mu.Unlock()
-	w = postBridge(b, "/live-viewport", liveViewportRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", Runs: []takeoverRun{run},
-	}, true)
-	_ = json.Unmarshal(w.Body.Bytes(), &lvResp)
-	if lvResp.Viewport == nil || !lvResp.Viewport.CanTakeover || !lvResp.Viewport.AllowBlindKeyboard {
-		t.Fatalf("native desktop_window must expose canTakeover=true & allowBlindKeyboard=true, got %+v", lvResp.Viewport)
+	askReq := &takeoverAskRequester{}
+	reviewer := &permission.Reviewer{
+		Requester:            askReq,
+		ApprovedComputerApps: map[string]bool{"com.apple.calculator": true},
+		ResolveComputerTarget: func(ctx context.Context, toolName, input string) *permission.Desktop {
+			return op.resolveAppTarget(ctx, strings.TrimPrefix(toolName, "mcp__computer__"), json.RawMessage(input))
+		},
+	}
+	verdict := reviewer.Review(t.Context(), permission.Request{
+		Action: permission.Action{
+			Tool:  "mcp__computer__request_takeover",
+			Input: `{"kind":"user_requested","url":"https://example.com/auth"}`,
+		},
+	})
+	if verdict.Decision != permission.Allow {
+		t.Fatalf("browser URL request_takeover verdict = %+v, want Allow", verdict)
 	}
 
-	// 2. 1-step observe -> controlled upgrade returns lease directly, skips /pending push alert,
-	//    marks originatedFromObserve=true, and freezes pauseGate budget.
-	w = postBridge(b, "/live-viewport/control", liveViewportControlRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "takeover",
-	}, true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("takeover upgrade = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	var ctrlResp liveViewportControlResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &ctrlResp); err != nil || ctrlResp.Lease == "" || ctrlResp.Takeover == nil || !ctrlResp.Takeover.OriginatedFromObserve {
-		t.Fatalf("unexpected upgrade response: %+v", ctrlResp)
-	}
-	if !op.pauseGate.IsPaused() {
-		t.Fatal("expected pauseGate paused during observe-originated takeover")
-	}
-	// /browser-takeover/pending must omit observe-originated takeovers.
-	b.mu.Lock()
-	if id := b.pendingID(); id != "" {
-		b.mu.Unlock()
-		t.Fatalf("pendingID() = %q for observe-originated takeover, want empty", id)
-	}
-	b.mu.Unlock()
+	if runtime.GOOS == "darwin" {
+		// 2. Protected macOS app (System Settings) MUST be denied without asking.
+		verdict = reviewer.Review(t.Context(), permission.Request{
+			Action: permission.Action{
+				Tool:  "mcp__computer__request_takeover",
+				Input: `{"kind":"user_requested","pid":41001,"window_id":8001}`,
+			},
+		})
+		if verdict.Decision != permission.Deny {
+			t.Fatalf("protected app request_takeover verdict = %+v, want Deny", verdict)
+		}
 
-	// 3. Explicit return sets X-Takeover-Originated-From-Observe header, resumes pauseGate,
-	//    bumps revision, and releases desktopLane synchronously before returning 200.
-	revBefore := op.pauseGate.Revision()
-	w = postBridge(b, "/browser-takeover", takeoverRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ID: ctrlResp.Takeover.ID, Runs: []takeoverRun{run},
-		Command: &takeoverCommand{Action: "return", Lease: ctrlResp.Lease},
-	}, true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("observe-upgrade return = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	if w.Header().Get("X-Takeover-Originated-From-Observe") != "true" {
-		t.Fatalf("missing X-Takeover-Originated-From-Observe header: %q", w.Header().Get("X-Takeover-Originated-From-Observe"))
-	}
-	if op.pauseGate.IsPaused() {
-		t.Fatal("pauseGate must resume immediately after observe-upgrade return")
-	}
-	if op.pauseGate.Revision() <= revBefore {
-		t.Fatalf("pauseGate revision must advance on observe-upgrade return (before=%d after=%d)", revBefore, op.pauseGate.Revision())
-	}
+		// 3. Unapproved macOS app MUST hit remote permission review (never silently Allow).
+		verdict = reviewer.Review(t.Context(), permission.Request{
+			Action: permission.Action{
+				Tool:  "mcp__computer__request_takeover",
+				Input: `{"kind":"user_requested","pid":41002,"window_id":8002}`,
+			},
+		})
+		if askReq.calls != 1 || verdict.Decision == permission.Allow {
+			t.Fatalf("unapproved app request_takeover verdict = %+v (askCalls=%d), want remote review prompt (not Allow)", verdict, askReq.calls)
+		}
 
-	// 4. Re-upgrade, then release (app backgrounded): must destroy temp handle (NO orphan pending!)
-	//    and drop cleanly back to observing (paused: true).
-	w = postBridge(b, "/live-viewport/control", liveViewportControlRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "takeover",
-	}, true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("second takeover upgrade = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &ctrlResp)
-	w = postBridge(b, "/browser-takeover", takeoverRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ID: ctrlResp.Takeover.ID, Runs: []takeoverRun{run},
-		Command: &takeoverCommand{Action: "release", Lease: ctrlResp.Lease},
-	}, true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("observe-upgrade release = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	if !op.pauseGate.IsPaused() {
-		t.Fatal("observe-upgrade release must drop back to observing (paused: true)")
-	}
-	w = postBridge(b, "/live-viewport", liveViewportRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", Runs: []takeoverRun{run},
-	}, true)
-	_ = json.Unmarshal(w.Body.Bytes(), &lvResp)
-	if lvResp.Viewport == nil || lvResp.Viewport.Mode != liveViewportModeObserving || !lvResp.Viewport.Paused {
-		t.Fatalf("after observe-upgrade release viewport = %+v, want observing (paused: true)", lvResp.Viewport)
+		// 4. Approved macOS app MUST be Allowed.
+		verdict = reviewer.Review(t.Context(), permission.Request{
+			Action: permission.Action{
+				Tool:  "mcp__computer__request_takeover",
+				Input: `{"kind":"user_requested","pid":41003,"window_id":8003}`,
+			},
+		})
+		if verdict.Decision != permission.Allow {
+			t.Fatalf("approved app request_takeover verdict = %+v, want Allow", verdict)
+		}
+
+		// 5. Running everyday Chrome PID MUST be Denied by permission review AND rejected by offerDesktopWindowTakeover.
+		verdict = reviewer.Review(t.Context(), permission.Request{
+			Action: permission.Action{
+				Tool:  "mcp__computer__request_takeover",
+				Input: `{"kind":"user_requested","pid":41004,"window_id":8004}`,
+			},
+		})
+		if verdict.Decision != permission.Deny {
+			t.Fatalf("everyday Chrome request_takeover verdict = %+v, want Deny", verdict)
+		}
+		if _, ok := op.offerDesktopWindowTakeover(t.Context(), "user_requested", pidChrome, 8004, "Google Chrome", "com.google.Chrome"); ok {
+			t.Fatal("offerDesktopWindowTakeover must reject running everyday Chrome PID")
+		}
 	}
 
-	// 5. Failed upgrade while already paused MUST NOT unpause pauseGate on rollback.
-	backend.mu.Lock()
-	backend.busy = true
-	backend.mu.Unlock()
-	w = postBridge(b, "/live-viewport/control", liveViewportControlRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "takeover",
-	}, true)
-	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "DESKTOP_USER_ACTIVE" {
-		t.Fatalf("busy upgrade = (%d, %s), want 409 DESKTOP_USER_ACTIVE", w.Code, w.Body.String())
-	}
-	if !op.pauseGate.IsPaused() {
-		t.Fatal("failed upgrade when wasAlreadyPaused=true must keep pauseGate paused")
+	// 6. Protected macOS app MUST be rejected by offerDesktopWindowTakeover even if called directly.
+	if _, ok := op.offerDesktopWindowTakeover(t.Context(), "user_requested", pidSettings, 8001, "", ""); ok {
+		t.Fatal("offerDesktopWindowTakeover must reject protected macOS app")
 	}
 }
 
-func TestLiveViewportObserveUpgradeAgentBrowserClearsReturnedTargetAndResumesProxy(t *testing.T) {
-	b, m, op, run := testLiveViewportFixture(t)
-	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 10, G: 20, B: 30, A: 255})
-	proxy := &nativeCDPProxy{active: true, pages: map[string]string{"s1": "target_1"}}
-	op.nativeBrowser = &nativeBrowser{done: make(chan struct{})}
-	op.nativeProxy = proxy
-	op.pages.mu.Lock()
-	op.pages.url = "https://example.com/login"
-	op.pages.targetID = "target_1"
-	op.pages.mu.Unlock()
-	op.recordViewportAgentBrowser(op.nativeBrowser, proxy)
+type takeoverAskRequester struct {
+	calls int
+}
 
-	m.captureLiveViewportFrameFn = func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error) {
-		return jpg, 400, 300, nil
+func (r *takeoverAskRequester) Request(_ string, _ map[string]any, respond func(json.RawMessage) error) error {
+	r.calls++
+	return respond(json.RawMessage(`{"decision":"deny","message":"denied by test"}`))
+}
+
+func (r *takeoverAskRequester) Forget(string) {}
+
+func TestDecisionSettlePreservesPendingDesktopCardOn409Conflict(t *testing.T) {
+	b, m, op, run := testLiveViewportFixture(t)
+	backend := &fakeDesktopWindowBackend{
+		probeState: desktopWindowProbe{DesktopLocked: true},
 	}
-	m.pinTakeoverPageFn = func(_ context.Context, targetOp *operation, rawURL string) (*takeoverPage, error) {
-		targetOp.nativeProxy.pause()
-		targetOp.pages.setReturnedTarget("target_1", takeoverOrigin(rawURL))
-		return &takeoverPage{origin: takeoverOrigin(rawURL), targetID: "target_1"}, nil
+	m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
+	page := newDesktopWindowTakeoverPage(420, 9001, "Calculator", "com.apple.calculator", backend)
+	h := &handoff{
+		desktop:            m.lane(desktopLane),
+		ctx:                t.Context(),
+		run:                op.takeoverRunKey(),
+		id:                 "to_settle_1",
+		kind:               "user_requested",
+		status:             "pending",
+		expires:            time.Now().Add(10 * time.Minute),
+		done:               make(chan struct{}),
+		page:               page,
+		sessionID:          op.viewportSessionID,
+		appName:            "Calculator",
+		bundleID:           "com.apple.calculator",
+		source:             liveViewportSourceDesktopWindow,
+		allowBlindKeyboard: true,
 	}
-	// Stub handoffPage via a direct observe-upgrade test using desktopWindowTakeoverPage? No, takeoverPage has nil ws,
-	// so verify setPhoneViewport fails cleanly -> rolls back proxy + returnedTarget!
-	w := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "takeover",
-	}, true)
-	if w.Code != http.StatusGone {
-		t.Fatalf("expected 410 when fake takeoverPage has no CDP websocket, got %d (%s)", w.Code, w.Body.String())
+	b.mu.Lock()
+	b.current = h
+	b.mu.Unlock()
+
+	settle := func() *httptest.ResponseRecorder {
+		return postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+			ID:     h.id,
+			RunID:  run.RunID,
+			Action: "return",
+		}, true)
 	}
-	if returnedID, _ := op.pages.returnedTarget(); returnedID != "" {
-		t.Fatalf("returnedTarget leaked after failed agent_browser upgrade: %q", returnedID)
+
+	// 1. Locked computer -> 409 Conflict; card MUST remain pending (never lost).
+	w := settle()
+	if w.Code != http.StatusConflict {
+		t.Fatalf("decision-settle while locked = (%d, %s), want 409", w.Code, w.Body.String())
 	}
-	proxy.mu.Lock()
-	active := proxy.active
-	proxy.mu.Unlock()
-	if !active {
-		t.Fatal("nativeProxy was not resumed after failed agent_browser upgrade")
+	b.mu.Lock()
+	st := h.status
+	b.mu.Unlock()
+	if st != "pending" {
+		t.Fatalf("handoff status after locked decision-settle = %q, want pending", st)
 	}
-	if op.pauseGate.IsPaused() {
-		t.Fatal("pauseGate was not rolled back after failed agent_browser upgrade")
+
+	// 2. Missing accessibility permission -> 409 Conflict; card MUST remain pending.
+	backend.mu.Lock()
+	backend.probeState = desktopWindowProbe{Exists: true, PermissionDenied: true}
+	backend.mu.Unlock()
+	w = settle()
+	if w.Code != http.StatusConflict {
+		t.Fatalf("decision-settle without accessibility = (%d, %s), want 409", w.Code, w.Body.String())
 	}
-	// Observing frame endpoint must stay healthy (200, not permanently 409).
-	fw := postBridge(b, "/live-viewport/frame", liveViewportFrameRequest{
-		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
-		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run},
-	}, true)
-	if fw.Code != http.StatusOK {
-		t.Fatalf("frame after rollback = %d, want 200", fw.Code)
+	b.mu.Lock()
+	st = h.status
+	b.mu.Unlock()
+	if st != "pending" {
+		t.Fatalf("handoff status after permission-denied decision-settle = %q, want pending", st)
+	}
+
+	// 3. Unlock + restore window -> decision-settle succeeds with 200 returned.
+	backend.mu.Lock()
+	backend.probeState = desktopWindowProbe{
+		Exists:       true,
+		OnScreen:     true,
+		Bounds:       desktopWindowBounds{X: 0, Y: 0, Width: 400, Height: 300},
+		FrontAllowed: true,
+	}
+	backend.mu.Unlock()
+	w = settle()
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"returned"`)) {
+		t.Fatalf("decision-settle after unlock = (%d, %s), want 200 returned", w.Code, w.Body.String())
 	}
 }
 
 func TestOfferRequestTakeoverDesktopWindowCoverNoLaneHoldAndBusyMutex(t *testing.T) {
+	origEveryday := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origEveryday })
+
 	b, m, op, run := testLiveViewportFixture(t)
 	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 15, G: 90, B: 200, A: 255})
 	backend := &fakeDesktopWindowBackend{
@@ -579,70 +617,6 @@ func TestOfferRequestTakeoverDesktopWindowCoverNoLaneHoldAndBusyMutex(t *testing
 	}
 }
 
-func TestWindowsDesktopBusyWraparoundAndCoordScrollMath(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-
-	// 1. Wraparound across 49.7-day uint32 boundary: synthetic input at 0xFFFFFF80,
-	//    lastInputTick at 0x00000010 (144ms later <= 300ms slack), nowTick at 0x00000200 -> NOT busy.
-	if windowsDesktopBusyFromTicks(now, 0x00000200, 0x00000010, now.Add(-1*time.Second), 0xFFFFFF80) {
-		t.Fatal("synthetic input across uint32 wraparound must not trigger desktopBusy")
-	}
-	// 2. Genuine physical user input 1000ms after synthetic input across wraparound -> BUSY.
-	if !windowsDesktopBusyFromTicks(now, 0x00000600, 0x00000380, now.Add(-2*time.Second), 0xFFFFFF80) {
-		t.Fatal("physical input >300ms after synthetic across uint32 wraparound must trigger desktopBusy")
-	}
-	// 3. Stale synthetic record (>30s old) is ignored even if tick values happen to match -> BUSY.
-	if !windowsDesktopBusyFromTicks(now, 10_000, 9_500, now.Add(-31*time.Second), 9_450) {
-		t.Fatal("synthetic record older than 30s must be ignored")
-	}
-	// 4. Idle >= 5000ms -> NOT busy.
-	if windowsDesktopBusyFromTicks(now, 20_000, 15_000, time.Time{}, 0) {
-		t.Fatal("idle >= 5000ms must not be busy")
-	}
-
-	// 5. Virtual desktop coordinate normalization with negative secondary monitor left edge.
-	ax, ay := windowsNormalizeVirtualDesktopCoord(-1920, 0, -1920, 0, 3840, 1080)
-	if ax != 0 || ay != 0 {
-		t.Fatalf("left-top virtual coord = (%d, %d), want (0, 0)", ax, ay)
-	}
-	ax, ay = windowsNormalizeVirtualDesktopCoord(1919, 1079, -1920, 0, 3840, 1080)
-	if ax != 65535 || ay != 65535 {
-		t.Fatalf("right-bottom virtual coord = (%d, %d), want (65535, 65535)", ax, ay)
-	}
-
-	// 6. Scroll direction parity: finger swipe up (ny - toNY > 0) scrolls down => negative WHEEL_DELTA.
-	if d := windowsScrollWheelDelta(0.25, 800); d >= 0 || d%120 != 0 {
-		t.Fatalf("finger-up scroll delta = %d, want negative multiple of 120", d)
-	}
-	if d := windowsScrollWheelDelta(-0.25, 800); d <= 0 || d%120 != 0 {
-		t.Fatalf("finger-down scroll delta = %d, want positive multiple of 120", d)
-	}
-
-	// 7. SendInput failure re-probe mapping covers lock / closed / UIPI / fallback.
-	for _, tc := range []struct {
-		name       string
-		probe      desktopWindowProbe
-		probeErr   error
-		wantStatus int
-		wantCode   string
-		wantRel    bool
-	}{
-		{"locked", desktopWindowProbe{DesktopLocked: true}, nil, http.StatusConflict, "DESKTOP_LOCKED", true},
-		{"closed", desktopWindowProbe{Exists: false}, nil, http.StatusGone, "WINDOW_CLOSED", false},
-		{"elevated", desktopWindowProbe{Exists: true, Elevated: true}, nil, http.StatusConflict, "ELEVATED_WINDOW_BLOCKED", false},
-		{"not front", desktopWindowProbe{Exists: true, OnScreen: true}, nil, http.StatusConflict, "WINDOW_NOT_FRONT", false},
-		{"probe error", desktopWindowProbe{}, errors.New("probe failed"), http.StatusConflict, "WINDOW_NOT_FRONT", false},
-	} {
-		err := mapWindowsSendInputFailure(tc.probe, tc.probeErr, "Failed to dispatch input")
-		berr, ok := asTakeoverBridgeErr(err)
-		if !ok || berr.HTTPStatus != tc.wantStatus || berr.Code != tc.wantCode || berr.ReleaseToPending != tc.wantRel {
-			t.Fatalf("mapWindowsSendInputFailure(%s) = (%+v, ok=%v), want (%d, %s, release=%v)",
-				tc.name, berr, ok, tc.wantStatus, tc.wantCode, tc.wantRel)
-		}
-	}
-}
-
 func TestDesktopWindowClaimSystemPromptAndFrameRecheckErrors(t *testing.T) {
 	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 20, G: 80, B: 140, A: 255})
 	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 400, Height: 300}
@@ -720,535 +694,386 @@ func TestDesktopWindowClaimSystemPromptAndFrameRecheckErrors(t *testing.T) {
 	}
 }
 
-func TestObserveTakeoverUpgradePreservesPauseOn409B(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		probe          desktopWindowProbe
-		busy           bool
-		wantCode       string
-		wantPausedPost bool
-	}{
-		{
-			name:           "DESKTOP_LOCKED keeps agent paused",
-			probe:          desktopWindowProbe{DesktopLocked: true},
-			wantCode:       "DESKTOP_LOCKED",
-			wantPausedPost: true,
-		},
-		{
-			name:           "ACCESSIBILITY_PERMISSION_REQUIRED keeps agent paused",
-			probe:          desktopWindowProbe{PermissionDenied: true, Exists: true},
-			wantCode:       "ACCESSIBILITY_PERMISSION_REQUIRED",
-			wantPausedPost: true,
-		},
-		{
-			name: "DESKTOP_USER_ACTIVE rolls back pause when agent was running",
-			probe: desktopWindowProbe{
-				Exists:       true,
-				OnScreen:     true,
-				Bounds:       desktopWindowBounds{X: 10, Y: 10, Width: 300, Height: 200},
-				FrontAllowed: true,
-			},
-			busy:           true,
-			wantCode:       "DESKTOP_USER_ACTIVE",
-			wantPausedPost: false,
-		},
+func TestResolveRequestTakeoverDeterministicAndConsistent(t *testing.T) {
+	origEveryday := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = origEveryday })
+
+	_, m, op, _ := testLiveViewportFixture(t)
+
+	// 1a. Active desktop viewport snapshot wins consistently for both review & execution.
+	m.recordComputerUseWindow(op, 900, "com.apple.systempreferences", "System Settings", 100)
+	m.recordComputerUseWindow(op, 502, "com.apple.Notes", "Notes", 9000)
+	m.recordComputerUseWindow(op, 501, "com.apple.calculator", "Calculator", 3000)
+	m.recordComputerUseWindow(op, 503, "com.apple.TextEdit", "TextEdit", 6000)
+
+	if res := op.resolveRequestTakeover(t.Context(), map[string]any{"kind": "user_requested"}); res.mode != "desktop" || res.pid != 503 || res.windowID != 6000 {
+		t.Fatalf("active viewport resolveRequestTakeover = %+v, want TextEdit (6000)", res)
+	}
+
+	// 1b. Without an active desktop viewport snapshot, multiple tracked windows
+	//     deterministically select the lowest non-protected windowID across both
+	//     resolveRequestTakeoverTarget (permission review) and resolveRequestTakeover.
+	op.mu.Lock()
+	op.viewportSource = ""
+	op.viewportPID = 0
+	op.viewportWindowID = 0
+	op.mu.Unlock()
+
+	for i := 0; i < 32; i++ {
+		res := op.resolveRequestTakeover(t.Context(), map[string]any{"kind": "user_requested"})
+		if res.mode != "desktop" || res.pid != 501 || res.windowID != 3000 || res.bundleID != "com.apple.calculator" {
+			t.Fatalf("iter %d resolveRequestTakeover = %+v, want lowest non-protected windowID 3000 (Calculator)", i, res)
+		}
+		target := op.resolveRequestTakeoverTarget(t.Context(), map[string]any{"kind": "user_requested"})
+		if target == nil || target.BundleID != "com.apple.calculator" || target.AppAgnostic {
+			t.Fatalf("iter %d resolveRequestTakeoverTarget = %+v, want Calculator", i, target)
+		}
+	}
+
+	// 2. Partial explicit desktop args (pid XOR window_id) are rejected with
+	//    COMPUTER_TARGET_REQUIRED and never fall through to URL or tracked windows.
+	for _, payload := range []map[string]any{
+		{"kind": "user_requested", "pid": float64(501)},
+		{"kind": "user_requested", "window_id": float64(3000)},
+		{"kind": "user_requested", "pid": float64(501), "url": "https://example.com"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b, m, op, run := testLiveViewportFixture(t)
-			jpg := makeTestJPEG(t, 300, 200, color.RGBA{R: 30, G: 60, B: 90, A: 255})
-			backend := &fakeDesktopWindowBackend{
-				busy:       tc.busy,
-				probeState: tc.probe,
-				frameJPEG:  jpg,
-				frameW:     300,
-				frameH:     200,
-			}
-			m.desktopBusyFn = backend.checkDesktopBusy
-			m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
-			m.captureLiveViewportFrameFn = func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error) {
-				return jpg, 300, 200, nil
-			}
-			m.recordComputerUseWindow(op, 555, "com.apple.calculator", "Calculator", 7777)
+		res := op.resolveRequestTakeover(t.Context(), payload)
+		if res.denyCode != "COMPUTER_TARGET_REQUIRED" || res.mode != "" {
+			t.Fatalf("partial payload %v -> %+v, want denyCode=COMPUTER_TARGET_REQUIRED", payload, res)
+		}
+		target := op.resolveRequestTakeoverTarget(t.Context(), payload)
+		if target == nil || target.DenyCode != "COMPUTER_TARGET_REQUIRED" {
+			t.Fatalf("partial payload %v review target = %+v, want COMPUTER_TARGET_REQUIRED", payload, target)
+		}
+	}
 
-			w := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
-				PhoneID:           "phone_1",
-				SessionID:         "sess_1",
-				RoomID:            "room_1",
-				ViewportSessionID: op.viewportSessionID,
-				Action:            "takeover",
-				Runs:              []takeoverRun{run},
-			}, true)
-			if w.Code != http.StatusConflict || decodeErrCode(t, w) != tc.wantCode {
-				t.Fatalf("upgrade response = (%d, %s), want 409 %s", w.Code, w.Body.String(), tc.wantCode)
-			}
-			if got := op.pauseGate.IsPaused(); got != tc.wantPausedPost {
-				t.Fatalf("pauseGate.IsPaused() = %v, want %v", got, tc.wantPausedPost)
-			}
-			// desktopLane and b.reserving must both be cleanly released.
-			b.mu.Lock()
-			reserving := b.reserving
-			b.mu.Unlock()
-			if reserving {
-				t.Fatal("b.reserving remained true after failed observe upgrade")
-			}
-			laneCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-			defer cancel()
-			_, releaseLane, err := m.holdLane(laneCtx, desktopLane)
-			if err != nil {
-				t.Fatalf("desktopLane leaked after failed observe upgrade: %v", err)
-			}
-			releaseLane()
-		})
+	// 3. Browser viewport with cleared current() (e.g. right after observe return/release)
+	//    never falls through to tracked desktop windows or grants AppAgnostic approval.
+	op.recordViewportAgentBrowser(&nativeBrowser{}, nil)
+	op.pages.setReturnedTarget("target-returned-1", "https://example.com")
+	res := op.resolveRequestTakeover(t.Context(), map[string]any{"kind": "user_requested"})
+	if res.mode != "" {
+		t.Fatalf("browser viewport with empty current() resolved to %+v, want empty (no desktop fallthrough)", res)
+	}
+	if target := op.resolveRequestTakeoverTarget(t.Context(), map[string]any{"kind": "user_requested"}); target != nil {
+		t.Fatalf("browser viewport with empty current() review target = %+v, want nil", target)
 	}
 }
 
-func TestWindowsBringToFrontEscalationAndCleanup(t *testing.T) {
-	t.Parallel()
-	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 838, Height: 762}
-	noSleep := func(context.Context, time.Duration) error { return nil }
-
-	t.Run("already front and elevated skip activation", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			probe desktopWindowProbe
-		}{
-			{"already front", desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: true}},
-			{"elevated UIPI", desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, Elevated: true}},
-		} {
-			called := false
-			got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
-				targetHwnd: 0x100,
-				probe:      func() (desktopWindowProbe, error) { return tc.probe, nil },
-				ensureQueue: func() {
-					called = true
-				},
-				setForegroundWindow: func(uintptr) {
-					called = true
-				},
-				sendMenuUnlockPress: func() int {
-					called = true
-					return 3
-				},
-				sleep: noSleep,
-			})
-			if err != nil || got != tc.probe || called {
-				t.Fatalf("%s: got=(%+v, %v) called=%v, want untouched probe with zero activation calls", tc.name, got, err, called)
-			}
-		}
-	})
-
-	t.Run("tier 1 attach-thread-input succeeds without synthetic input or topmost", func(t *testing.T) {
-		var trace []string
-		front := false
-		iconic := true
-		var fgHwnd uintptr = 0x200
-		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
-			targetHwnd: 0x100,
-			hostedHwnd: 0x101,
-			targetPID:  1000,
-			hostedPID:  2000,
-			probe: func() (desktopWindowProbe, error) {
-				return desktopWindowProbe{Exists: true, OnScreen: !iconic, Bounds: bounds, FrontAllowed: front}, nil
-			},
-			isIconic: func() bool { return iconic },
-			restoreMinimized: func() {
-				trace = append(trace, "restore")
-				iconic = false
-			},
-			ensureQueue: func() {
-				trace = append(trace, "peek")
-			},
-			currentThreadID:  func() uint32 { return 10 },
-			foregroundWindow: func() uintptr { return fgHwnd },
-			windowThreadID: func(h uintptr) uint32 {
-				switch h {
-				case 0x200:
-					return 20
-				case 0x100:
-					return 30
-				default:
-					return 0
-				}
-			},
-			attachThreadInput: func(attach, attachTo uint32, enable bool) bool {
-				if enable {
-					trace = append(trace, "attach")
-				} else {
-					trace = append(trace, "detach")
-				}
-				return true
-			},
-			allowSetForeground: func(pid uint32) {
-				if pid == 1000 {
-					trace = append(trace, "allow-owner")
-				} else if pid == 2000 {
-					trace = append(trace, "allow-hosted")
-				}
-			},
-			bringWindowToTop: func(uintptr) { trace = append(trace, "bring-top") },
-			setForegroundWindow: func(h uintptr) {
-				if h == 0x100 {
-					trace = append(trace, "set-fg")
-					fgHwnd = 0x100
-					front = true
-				}
-			},
-			setActiveWindow: func(uintptr) { trace = append(trace, "set-active") },
-			setTopmost: func(uintptr, bool) {
-				t.Fatal("tier 2 SetWindowPos must not run when tier 1 succeeds")
-			},
-			sendMenuUnlockPress: func() int {
-				t.Fatal("tier 2 VK_MENU unlock must not run when tier 1 succeeds")
-				return 0
-			},
-			sleep: noSleep,
-		})
-		if err != nil || !got.FrontAllowed {
-			t.Fatalf("tier 1 result = (%+v, %v), want FrontAllowed=true", got, err)
-		}
-		wantTrace := []string{
-			"restore", "peek",
-			"attach", "attach",
-			"allow-owner", "allow-hosted",
-			"bring-top", "set-fg", "set-active",
-			"detach", "detach",
-		}
-		if len(trace) != len(wantTrace) {
-			t.Fatalf("tier 1 trace = %v, want %v", trace, wantTrace)
-		}
-		for i := range wantTrace {
-			if trace[i] != wantTrace[i] {
-				t.Fatalf("tier 1 trace[%d] = %q, want %q (full=%v)", i, trace[i], wantTrace[i], trace)
-			}
-		}
-	})
-
-	t.Run("tier 2 escalates on win11 foreground lock, unlocks cleanly, and records synthetic after key-up", func(t *testing.T) {
-		var trace []string
-		unlocked := false
-		front := false
-		fgHwnd := uintptr(0x200)
-		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
-			targetHwnd: 0x100,
-			hostedHwnd: 0x101,
-			targetPID:  1000,
-			hostedPID:  2000,
-			probe: func() (desktopWindowProbe, error) {
-				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: front}, nil
-			},
-			currentThreadID:  func() uint32 { return 10 },
-			foregroundWindow: func() uintptr { return fgHwnd },
-			windowThreadID:   func(uintptr) uint32 { return 20 },
-			attachThreadInput: func(uint32, uint32, bool) bool {
-				// Simulate UWP/Immersive or foreground-lock refusal on Tier 1.
-				return false
-			},
-			allowSetForeground: func(uint32) {},
-			bringWindowToTop:   func(uintptr) {},
-			setForegroundWindow: func(h uintptr) {
-				if unlocked && h == 0x101 {
-					trace = append(trace, "set-fg-hosted")
-					fgHwnd = 0x101
-					front = true
-				}
-			},
-			isTopmost: func(uintptr) bool { return false },
-			setTopmost: func(_ uintptr, topmost bool) {
-				if topmost {
-					trace = append(trace, "topmost-on")
-				} else {
-					trace = append(trace, "topmost-off")
-				}
-			},
-			sendMenuUnlockPress: func() int {
-				trace = append(trace, "alt-mask-down")
-				unlocked = true
-				return 3
-			},
-			sendMenuUnlockUp: func() {
-				trace = append(trace, "alt-up")
-			},
-			recordSyntheticInput: func() {
-				trace = append(trace, "record-synthetic")
-			},
-			sleep: noSleep,
-		})
-		if err != nil || !got.FrontAllowed {
-			t.Fatalf("tier 2 result = (%+v, %v), want FrontAllowed=true", got, err)
-		}
-		wantTrace := []string{"topmost-on", "alt-mask-down", "set-fg-hosted", "alt-up", "record-synthetic", "topmost-off"}
-		if len(trace) != len(wantTrace) {
-			t.Fatalf("tier 2 trace = %v, want %v", trace, wantTrace)
-		}
-		for i := range wantTrace {
-			if trace[i] != wantTrace[i] {
-				t.Fatalf("tier 2 trace[%d] = %q, want %q (full=%v)", i, trace[i], wantTrace[i], trace)
-			}
-		}
-	})
-
-	t.Run("tier 2 preserves pre-existing topmost and skips key-up when SendInput is UIPI-blocked", func(t *testing.T) {
-		var topmostCalls int
-		var keyUpCalls int
-		var recordCalls int
-		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
-			targetHwnd: 0x100,
-			probe: func() (desktopWindowProbe, error) {
-				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: false}, nil
-			},
-			isTopmost:           func(uintptr) bool { return true },
-			setTopmost:          func(uintptr, bool) { topmostCalls++ },
-			sendMenuUnlockPress: func() int { return 0 },
-			sendMenuUnlockUp:    func() { keyUpCalls++ },
-			recordSyntheticInput: func() {
-				recordCalls++
-			},
-			sleep: noSleep,
-		})
-		if err != nil || got.FrontAllowed {
-			t.Fatalf("blocked tier 2 result = (%+v, %v), want honest FrontAllowed=false", got, err)
-		}
-		if topmostCalls != 0 || keyUpCalls != 0 || recordCalls != 0 {
-			t.Fatalf("unexpected cleanup/input calls: topmost=%d keyUp=%d record=%d", topmostCalls, keyUpCalls, recordCalls)
-		}
-	})
-
-	t.Run("canceled context returns last probe instead of WINDOW_CLOSED error", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		got, err := runWindowsBringToFront(ctx, windowsBringToFrontOps{
-			targetHwnd: 0x100,
-			probe: func() (desktopWindowProbe, error) {
-				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: false}, nil
-			},
-			sleep: func(context.Context, time.Duration) error {
-				cancel()
-				return context.Canceled
-			},
-		})
-		if err != nil || !got.Exists || got.FrontAllowed {
-			t.Fatalf("canceled bringToFront = (%+v, %v), want last probe with nil err", got, err)
-		}
-	})
-}
-
-func TestWindowsTextPlanningAndPacedDispatch(t *testing.T) {
-	t.Parallel()
-
-	// 1. Multi-character CJK, repeated characters, surrogate pairs, and CRLF normalization.
-	sample := "A\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5\u8bd5\r\n\U0001f600\n\r"
-	steps := planWindowsTextSteps(sample)
-	want := []windowsTextStep{
-		{unitLen: 1, units: [2]uint16{'A'}},
-		{unitLen: 1, units: [2]uint16{0x4F60}},
-		{unitLen: 1, units: [2]uint16{0x597D}},
-		{unitLen: 1, units: [2]uint16{0x4E16}},
-		{unitLen: 1, units: [2]uint16{0x754C}},
-		{unitLen: 1, units: [2]uint16{0x6D4B}},
-		{unitLen: 1, units: [2]uint16{0x8BD5}},
-		{unitLen: 1, units: [2]uint16{0x8BD5}},
-		{isReturn: true},                               // \r\n collapsed to one Return
-		{unitLen: 2, units: [2]uint16{0xD83D, 0xDE00}}, // U+1F600 surrogate pair
-		{isReturn: true},                               // \n
-		{isReturn: true},                               // \r
-	}
-	if len(steps) != len(want) {
-		t.Fatalf("planWindowsTextSteps len = %d, want %d (%+v)", len(steps), len(want), steps)
-	}
-	for i := range want {
-		if steps[i] != want[i] {
-			t.Fatalf("step[%d] = %+v, want %+v", i, steps[i], want[i])
-		}
-	}
-
-	// 2. Pacing budget keeps normal CJK bursts at 12ms/char while capping 1024-byte pastes <= 3s.
-	if d := windowsTextStepDelay(6); d != windowsTextDefaultStepDelay {
-		t.Fatalf("windowsTextStepDelay(6) = %v, want %v", d, windowsTextDefaultStepDelay)
-	}
-	if d := windowsTextStepDelay(1024); d < windowsTextMinStepDelay || time.Duration(1024)*d > windowsTextMaxPacingBudget {
-		t.Fatalf("windowsTextStepDelay(1024) = %v, total=%v out of bounds", d, time.Duration(1024)*d)
-	}
-
-	// 3. Paced dispatch sends each character separately with pacing after EVERY step
-	//    (including a trailing settle delay so a following Enter never races ahead).
-	var sent []windowsTextStep
-	var delays []time.Duration
-	ok, err := dispatchWindowsTextSteps(
-		t.Context(),
-		"\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5",
-		func() bool { return true },
-		func(step windowsTextStep) bool {
-			sent = append(sent, step)
-			return true
-		},
-		func(_ context.Context, d time.Duration) error {
-			delays = append(delays, d)
-			return nil
-		},
-	)
-	if err != nil || !ok {
-		t.Fatalf("dispatchWindowsTextSteps = (%v, %v), want (true, nil)", ok, err)
-	}
-	if len(sent) != 6 || len(delays) != 6 {
-		t.Fatalf("sent=%d delays=%d, want 6 discrete sends and 6 sleeps (including post-settle)", len(sent), len(delays))
-	}
-	if sent[0].units[0] != 0x4F60 || sent[5].units[0] != 0x8BD5 {
-		t.Fatalf("unexpected CJK step sequence: first=%#x last=%#x", sent[0].units[0], sent[5].units[0])
-	}
-
-	// 4. Losing foreground mid-string halts immediately without leaking remaining characters.
-	sent = nil
-	checks := 0
-	ok, err = dispatchWindowsTextSteps(
-		t.Context(),
-		"\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5",
-		func() bool {
-			checks++
-			return checks < 2 // fail before the 3rd character (index 2)
-		},
-		func(step windowsTextStep) bool {
-			sent = append(sent, step)
-			return true
-		},
-		func(context.Context, time.Duration) error { return nil },
-	)
-	if err != nil || ok {
-		t.Fatalf("focus-loss dispatch = (%v, %v), want (false, nil)", ok, err)
-	}
-	if len(sent) != 2 {
-		t.Fatalf("focus-loss sent %d chars, want 2 (stopped before 3rd char)", len(sent))
-	}
-}
-
-func TestDesktopWindowTakeoverPiPOverlayHideAndRestoreLifecycle(t *testing.T) {
+func TestUserChromeUserRequestedCancelDoesNotLockOutAndReportsBusy(t *testing.T) {
 	b, m, op, run := testLiveViewportFixture(t)
-	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 30, G: 90, B: 160, A: 255})
-	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 400, Height: 300}
+	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 15, G: 90, B: 200, A: 255})
+	m.captureLiveViewportFrameFn = func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error) {
+		return jpg, 400, 300, nil
+	}
+	client, _ := newTestMCPClient(t, func(string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	})
+	ucSession := &userChromeSession{client: client}
+	chrome := &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	op.browser = client
+	op.userChromeSession = ucSession
+	op.pages.observe(json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/settings\n- Page Title: Settings\n"}]}`))
+	op.recordViewportUserChromeSession(chrome, ucSession)
+
+	done := make(chan json.RawMessage, 1)
+	go func() {
+		res, ok := op.offerRequestTakeover(t.Context(), json.RawMessage(`{"kind":"user_requested"}`))
+		if !ok {
+			done <- nil
+			return
+		}
+		done <- res
+	}()
+
+	var publishedID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		if b.current != nil && b.current.status == "pending" {
+			publishedID = b.current.id
+		}
+		b.mu.Unlock()
+		if publishedID != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if publishedID == "" {
+		t.Fatal("user_chrome offerRequestTakeover did not publish pending handoff")
+	}
+
+	// Concurrent request_takeover while occupied must return TAKEOVER_BUSY.
+	busyRes, ok := op.offerRequestTakeover(t.Context(), json.RawMessage(`{"kind":"user_requested"}`))
+	if !ok || !bytes.Contains(busyRes, []byte("TAKEOVER_BUSY")) {
+		t.Fatalf("occupied user_chrome offerRequestTakeover = (%v, %s), want TAKEOVER_BUSY", ok, busyRes)
+	}
+
+	// Cancelling a user_requested handoff must NOT set op.takeoverStopped or op.chromeBlocked.
+	cw := postBridge(b, "/browser-takeover", takeoverRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: publishedID, Runs: []takeoverRun{run},
+		Command: &takeoverCommand{Action: "cancel"},
+	}, true)
+	if cw.Code != http.StatusOK {
+		t.Fatalf("cancel pending user_chrome takeover = (%d, %s), want 200", cw.Code, cw.Body.String())
+	}
+	select {
+	case res := <-done:
+		if !bytes.Contains(res, []byte(`"takeover":"cancelled"`)) {
+			t.Fatalf("cancelled user_chrome result = %s, want takeover=cancelled", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cancelled user_chrome offerRequestTakeover")
+	}
+	op.mu.Lock()
+	stopped := op.takeoverStopped
+	blocked := op.chromeBlocked
+	op.mu.Unlock()
+	if stopped || blocked != "" {
+		t.Fatalf("user_requested cancel poisoned browser state: takeoverStopped=%v chromeBlocked=%q", stopped, blocked)
+	}
+}
+
+type blockingClaim409BPage struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingClaim409BPage) frame(context.Context) (takeoverFrame, error) {
+	return takeoverFrame{}, nil
+}
+
+func (p *blockingClaim409BPage) input(context.Context, string, float64, float64, float64, float64, string) error {
+	return nil
+}
+
+func (p *blockingClaim409BPage) validate(context.Context) error { return nil }
+
+func (p *blockingClaim409BPage) claim(context.Context, bool) error {
+	close(p.entered)
+	<-p.release
+	return newTakeoverReleaseErr("DESKTOP_LOCKED", "Your computer is locked; unlock it and retry")
+}
+
+func TestApplyClaim409BDoesNotResurrectTerminatedHandoff(t *testing.T) {
+	b, m, op, run := testLiveViewportFixture(t)
+	page := &blockingClaim409BPage{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	h := &handoff{
+		desktop:   m.lane(desktopLane),
+		ctx:       t.Context(),
+		run:       op.takeoverRunKey(),
+		id:        "to_claim_race_1",
+		kind:      "user_requested",
+		status:    "pending",
+		expires:   time.Now().Add(10 * time.Minute),
+		done:      make(chan struct{}),
+		page:      page,
+		sessionID: op.viewportSessionID,
+		appName:   "Calculator",
+		bundleID:  "com.apple.calculator",
+		source:    liveViewportSourceDesktopWindow,
+	}
+	b.mu.Lock()
+	b.current = h
+	b.mu.Unlock()
+
+	claimDone := make(chan int, 1)
+	go func() {
+		w := postBridge(b, "/browser-takeover", takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: h.id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "claim"},
+		}, true)
+		claimDone <- w.Code
+	}()
+
+	<-page.entered
+	// Concurrently terminate the handoff (e.g. Run stopped) while cp.claim is in flight.
+	b.revoke()
+	close(page.release)
+
+	select {
+	case code := <-claimDone:
+		if code != http.StatusGone {
+			t.Fatalf("claim after concurrent termination returned %d, want 410", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for claim response")
+	}
+
+	b.mu.Lock()
+	gotStatus := h.status
+	gotPage := h.page
+	b.mu.Unlock()
+	if gotStatus == "pending" || gotStatus == "controlled" || gotPage != nil {
+		t.Fatalf("handoff resurrected: status=%q page=%v, want terminal/nil", gotStatus, gotPage)
+	}
+	// Calling lifecycleSnapshot and revoke again must not panic (no double-close of h.done).
+	_ = b.lifecycleSnapshot(0, false)
+	b.revoke()
+}
+
+func TestRequestTakeoverAllowsOnceAlwaysApprovalAndReadsOnlyWindow(t *testing.T) {
+	origEveryday := everydayChromePID
+	origLookupApp := lookupPIDAppInfo
+	origLookupStart := lookupPIDStart
+	origOwner := lookupWindowOwnerPID
+	t.Cleanup(func() {
+		everydayChromePID = origEveryday
+		lookupPIDAppInfo = origLookupApp
+		lookupPIDStart = origLookupStart
+		lookupWindowOwnerPID = origOwner
+	})
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	lookupPIDStart = func(context.Context, int) (string, error) { return "Mon Dec 28 10:00:00 2026", nil }
+
+	// 1. macOS explicit (pid, wid) approved via "once"/"always" (not in ApprovedComputerApps
+	//    and not yet tracked in op.reads or computerUseWindows) resolves and publishes.
+	const (
+		pidOnceApp = 42001
+		widOnceApp = 9101
+	)
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		if pid == pidOnceApp {
+			return "com.example.onceapp", "OnceApp", true
+		}
+		return "", "", false
+	}
+	lookupWindowOwnerPID = func(_ context.Context, wid int) (int, bool, error) {
+		if wid == widOnceApp {
+			return pidOnceApp, true, nil
+		}
+		return 0, false, nil
+	}
+
+	b, m, op, run := testLiveViewportFixture(t)
+	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 30, G: 120, B: 200, A: 255})
 	backend := &fakeDesktopWindowBackend{
-		busy: true,
 		probeState: desktopWindowProbe{
 			Exists:       true,
 			OnScreen:     true,
-			Bounds:       bounds,
+			Bounds:       desktopWindowBounds{X: 0, Y: 0, Width: 400, Height: 300},
 			FrontAllowed: true,
 		},
 		frameJPEG: jpg,
 		frameW:    400,
 		frameH:    300,
 	}
-	m.desktopBusyFn = backend.checkDesktopBusy
 	m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
 
-	page := newDesktopWindowTakeoverPage(420, 9001, "Calculator", "com.apple.calculator", backend)
+	done := make(chan json.RawMessage, 1)
+	go func() {
+		res, ok := op.offerRequestTakeover(t.Context(), json.RawMessage(`{"kind":"user_requested","pid":42001,"window_id":9101}`))
+		if !ok {
+			done <- nil
+			return
+		}
+		done <- res
+	}()
+
+	var publishedID, publishedApp, publishedBundle string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		if b.current != nil && b.current.status == "pending" {
+			publishedID = b.current.id
+			publishedApp = b.current.appName
+			publishedBundle = b.current.bundleID
+		}
+		b.mu.Unlock()
+		if publishedID != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if publishedID == "" {
+		t.Fatal("offerRequestTakeover did not publish once/always approved explicit desktop window")
+	}
+	if publishedApp != "OnceApp" || publishedBundle != "com.example.onceapp" {
+		t.Fatalf("published metadata = (%q, %q), want (OnceApp, com.example.onceapp)", publishedApp, publishedBundle)
+	}
+	_ = postBridge(b, "/browser-takeover", takeoverRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: publishedID, Runs: []takeoverRun{run},
+		Command: &takeoverCommand{Action: "cancel"},
+	}, true)
+	select {
+	case res := <-done:
+		if !bytes.Contains(res, []byte(`"takeover":"cancelled"`)) {
+			t.Fatalf("cancelled result = %s, want takeover=cancelled", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for offerRequestTakeover return")
+	}
+
+	// 2. Non-darwin / Windows read-tracked window recorded only in op.reads (not in
+	//    computerUseWindows or viewportSnapshot) resolves via op.reads.hasWindow.
+	const (
+		pidWinRead = 42002
+		widWinRead = 9102
+	)
+	op.reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=9102 pid=42002\n- [1] Button OK"}],"structuredContent":{"snapshot_id":"snap_win_read_1"}}`))
+	res := op.resolveRequestTakeover(t.Context(), map[string]any{
+		"kind":      "user_requested",
+		"pid":       float64(pidWinRead),
+		"window_id": float64(widWinRead),
+	})
+	if res.mode != "desktop" || res.pid != pidWinRead || res.windowID != widWinRead || res.denyCode != "" {
+		t.Fatalf("reads-only resolveRequestTakeover = %+v, want desktop (%d, %d)", res, pidWinRead, widWinRead)
+	}
+}
+
+func TestDesktopTakeoverMetadataNotOverwrittenByUnrelatedSnapshotOrChromeDefault(t *testing.T) {
+	b, m, op, run := testLiveViewportFixture(t)
+	// Operation was previously observing an unrelated browser viewport.
+	op.recordViewportAgentBrowser(&nativeBrowser{}, nil)
 	h := &handoff{
-		desktop:            m.lane(desktopLane),
-		ctx:                t.Context(),
-		run:                op.takeoverRunKey(),
-		id:                 "to_pip_1",
-		kind:               "user_requested",
-		status:             "pending",
-		expires:            time.Now().Add(10 * time.Minute),
-		done:               make(chan struct{}),
-		page:               page,
-		sessionID:          op.viewportSessionID,
-		appName:            "Calculator",
-		bundleID:           "com.apple.calculator",
-		source:             liveViewportSourceDesktopWindow,
-		allowBlindKeyboard: true,
+		desktop:   m.lane(desktopLane),
+		ctx:       t.Context(),
+		run:       op.takeoverRunKey(),
+		id:        "to_meta_1",
+		kind:      "user_requested",
+		status:    "pending",
+		expires:   time.Now().Add(10 * time.Minute),
+		done:      make(chan struct{}),
+		sessionID: op.viewportSessionID,
+		appName:   "Calculator",
+		bundleID:  "com.apple.calculator",
+		source:    liveViewportSourceDesktopWindow,
 	}
 	b.mu.Lock()
 	b.current = h
 	b.mu.Unlock()
 
-	callCmd := func(cmd takeoverCommand) *httptest.ResponseRecorder {
-		return postBridge(b, "/browser-takeover", takeoverRequest{
-			PhoneID:   "phone_1",
-			SessionID: "sess_1",
-			RoomID:    "room_1",
-			ID:        h.id,
-			Runs:      []takeoverRun{run},
-			Command:   &cmd,
-		}, true)
+	resp := b.resolveViewportState(liveViewportRequest{Runs: []takeoverRun{run}, includeDesktopFields: true})
+	if resp.Viewport == nil || resp.Viewport.Takeover == nil {
+		t.Fatalf("expected active takeover viewport, got %+v", resp)
 	}
-	snapshotLog := func() ([]string, bool) {
-		backend.mu.Lock()
-		defer backend.mu.Unlock()
-		out := append([]string(nil), backend.overlayLog...)
-		backend.overlayLog = nil
-		return out, backend.overlayState
+	if resp.Viewport.AppName != "Calculator" || resp.Viewport.BundleID != "com.apple.calculator" {
+		t.Fatalf("viewport metadata = (%q, %q), want Calculator / com.apple.calculator", resp.Viewport.AppName, resp.Viewport.BundleID)
+	}
+	if resp.Viewport.Takeover.AppName != "Calculator" || resp.Viewport.Takeover.BundleID != "com.apple.calculator" {
+		t.Fatalf("takeover metadata = (%q, %q), want Calculator / com.apple.calculator", resp.Viewport.Takeover.AppName, resp.Viewport.Takeover.BundleID)
 	}
 
-	// 1. DESKTOP_USER_ACTIVE fails before bringToFront -> overlay never hidden.
-	w := callCmd(takeoverCommand{Action: "claim"})
-	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "DESKTOP_USER_ACTIVE" {
-		t.Fatalf("busy claim = (%d, %s), want 409 DESKTOP_USER_ACTIVE", w.Code, w.Body.String())
-	}
-	if log, hidden := snapshotLog(); len(log) != 0 || hidden {
-		t.Fatalf("busy claim touched overlay: log=%v hidden=%v", log, hidden)
-	}
+	// Empty appName/bundleID on a Windows desktop_window handoff must default to
+	// "Desktop" / "" instead of "Google Chrome" / "com.google.Chrome".
+	b.mu.Lock()
+	h.appName = ""
+	h.bundleID = ""
+	b.mu.Unlock()
 
-	// 2. bringToFront returning off-screen -> hides before bring, immediately restores on failure.
-	backend.mu.Lock()
-	backend.bringState = &desktopWindowProbe{Exists: true, OnScreen: false}
-	backend.mu.Unlock()
-	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
-	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "WINDOW_NOT_FRONT" {
-		t.Fatalf("off-screen claim = (%d, %s), want 409 WINDOW_NOT_FRONT", w.Code, w.Body.String())
+	resp = b.resolveViewportState(liveViewportRequest{Runs: []takeoverRun{run}, includeDesktopFields: true})
+	if resp.Viewport.AppName != "Desktop" || resp.Viewport.BundleID != "" {
+		t.Fatalf("empty desktop_window viewport metadata = (%q, %q), want (Desktop, \"\")", resp.Viewport.AppName, resp.Viewport.BundleID)
 	}
-	if log, hidden := snapshotLog(); hidden || len(log) != 3 || log[0] != "hide" || log[1] != "bring" || log[2] != "show" {
-		t.Fatalf("failed claim overlay trace = (%v, hidden=%v), want [hide bring show], hidden=false", log, hidden)
+	if resp.Viewport.Takeover.AppName != "Desktop" || resp.Viewport.Takeover.BundleID != "" {
+		t.Fatalf("empty desktop_window takeover metadata = (%q, %q), want (Desktop, \"\")", resp.Viewport.Takeover.AppName, resp.Viewport.Takeover.BundleID)
 	}
-
-	// 3. Successful claim hides overlay BEFORE bringToFront and keeps it hidden across refocus.
-	backend.mu.Lock()
-	backend.bringState = nil
-	backend.mu.Unlock()
-	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
-	if w.Code != http.StatusOK {
-		t.Fatalf("claim = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	var claimResp struct {
-		Lease string `json:"lease"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &claimResp)
-	if log, hidden := snapshotLog(); !hidden || len(log) != 2 || log[0] != "hide" || log[1] != "bring" {
-		t.Fatalf("successful claim overlay trace = (%v, hidden=%v), want [hide bring], hidden=true", log, hidden)
-	}
-
-	w = callCmd(takeoverCommand{Action: "refocus", Lease: claimResp.Lease})
-	if w.Code != http.StatusOK {
-		t.Fatalf("refocus = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	if log, hidden := snapshotLog(); !hidden || len(log) != 1 || log[0] != "bring" {
-		t.Fatalf("refocus overlay trace = (%v, hidden=%v), want [bring], hidden=true", log, hidden)
-	}
-
-	// 4. 409B DESKTOP_LOCKED reverts to pending and restores overlay.
-	backend.mu.Lock()
-	backend.probeState.DesktopLocked = true
-	backend.mu.Unlock()
-	w = callCmd(takeoverCommand{Action: "frame", Lease: claimResp.Lease})
-	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "DESKTOP_LOCKED" {
-		t.Fatalf("locked frame = (%d, %s), want 409 DESKTOP_LOCKED", w.Code, w.Body.String())
-	}
-	if log, hidden := snapshotLog(); hidden || len(log) != 1 || log[0] != "show" {
-		t.Fatalf("409B restore trace = (%v, hidden=%v), want [show], hidden=false", log, hidden)
-	}
-
-	// 5. Unlock, re-claim, and return -> hides then restores cleanly.
-	backend.mu.Lock()
-	backend.probeState.DesktopLocked = false
-	backend.mu.Unlock()
-	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
-	if w.Code != http.StatusOK {
-		t.Fatalf("re-claim = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &claimResp)
-	_, _ = snapshotLog()
-	w = callCmd(takeoverCommand{Action: "return", Lease: claimResp.Lease})
-	if w.Code != http.StatusOK {
-		t.Fatalf("return = (%d, %s), want 200", w.Code, w.Body.String())
-	}
-	if log, hidden := snapshotLog(); hidden || len(log) != 1 || log[0] != "show" {
-		t.Fatalf("return restore trace = (%v, hidden=%v), want [show], hidden=false", log, hidden)
+	snap := b.lifecycleSnapshot(0, false)
+	if snap.Active == nil || snap.Active.AppName != "Desktop" || snap.Active.BundleID != "" {
+		t.Fatalf("empty desktop_window lifecycle metadata = %+v, want (Desktop, \"\")", snap.Active)
 	}
 }

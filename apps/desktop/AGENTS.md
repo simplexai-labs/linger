@@ -93,28 +93,96 @@ Gateway and runs Agents. The daemon exits with the app.
   `linger-url-preview:<id>`. When that frame's final response refuses
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
-- Isolated HTML artifact preview proxy (`src/main/artifact-preview-proxy.ts`,
-  `src/main/artifact-preview-upgrade.ts`, `src/main/artifact-preview-upstream.ts`):
-  binds four scheme-pinned loopback listeners (`http`, `https`, `ws`, `wss`)
-  paired with an inline `data:` PAC script (`electronProxyConfig`) so concurrent
-  same-host `https`/`wss` traffic preserves its originating scheme for upstream
-  PAC/Clash routing. Linger's main `serverUrl` origin/port, `localhost` /
-  `*.localhost`, and all literal or alternate numeric non-public IPv4/IPv6
-  addresses (including literal `198.18.0.0/15`) are always rejected locally with
-  zero upstream proxy traffic. On direct routes (`DIRECT` / `NO_PROXY`), the
-  proxy resolves every hostname once fail-closed, rejects all non-public ranges
-  including `198.18.0.0/15`, pins the outbound TCP socket to the validated
-  public IP, and re-verifies `socket.remoteAddress`. On explicit upstream proxy
-  routes (`HTTP`, `HTTPS`, `SOCKS5`, `SOCKS4/4a`), real non-public DNS answers
-  (loopback, RFC 1918, link-local/metadata, CGNAT, ULA) are still blocked
-  locally before contacting the proxy; however, when an explicit upstream proxy
-  is active and host DNS returns only synthetic RFC 2544 Fake-IP addresses
-  (`198.18.0.0/15`, e.g., Clash/Surge default Fake-IP mode) for a non-literal
-  hostname, final domain resolution and loopback/private-target enforcement are
-  explicitly delegated to the user's configured upstream proxy (under that
-  combination, non-literal aliases such as `127.0.0.1.nip.io` or attacker
-  `A 127.0.0.1` records may be forwarded by hostname and are not claimed to have
-  local zero-SSRF enforcement).
+- HTML Document previews in the sidebar and document detail surface use a
+  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
+  for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
+  isolated session/network/permission/teardown control,
+  `src/main/artifact-preview-proxy.ts`, `src/main/artifact-preview-upgrade.ts`,
+  and `src/main/artifact-preview-upstream.ts` for dual-branch 4-port
+  scheme-separated loopback SSRF & upstream system-proxy HTTP/CONNECT/Upgrade/SOCKS
+  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
+  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
+  host/preview types, `src/main/artifact-preview-policy.ts` for pure
+  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
+  each open preview receives its own ephemeral in-memory Electron session
+  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
+  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
+  cross-document storage leakage on the shared preview origin and remaining
+  physically isolated from both Linger's `defaultSession` and
+  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
+  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
+  alternate numeric loopback/private/link-local/unspecified/benchmark
+  (`198.18.0.0/15`) IPv4/IPv6 addresses synchronously (serving as the mandatory
+  first gate before Chromium's implicit loopback/link-local PAC bypass), while
+  `session.setProxy(electronProxyConfig(previewOrigin))` installs an inline
+  `data:` PAC script (`mode: "pac_script"`) that returns `DIRECT` strictly for
+  the active `previewOrigin` and routes `http://`, `https://`, `ws://`, and
+  `wss://` to four dedicated scheme-pinned loopback listeners in
+  `ArtifactPreviewProxy` (so concurrent same-host `https`/`wss` connections
+  preserve their exact scheme for upstream PAC/Clash routing). On direct routes
+  (`DIRECT` / `NO_PROXY`), the proxy resolves every hostname once
+  (`dns.lookup(..., { all: true })`, fail-closed on lookup errors/timeouts),
+  rejects all non-public ranges including `198.18.0.0/15`, and pins the outbound
+  TCP socket directly to the validated public IP (plus re-verifying
+  `socket.remoteAddress` on connect) to eliminate DNS rebinding TOCTOU bypasses;
+  on explicit upstream proxy routes (`HTTP`, `HTTPS`, `SOCKS5`, `SOCKS4/4a`,
+  e.g. Clash), Linger's main `serverUrl` origin/port, `localhost` /
+  `*.localhost`, literal/alternate non-public IPs (including literal
+  `198.18.0.0/15`), and real non-public DNS answers (loopback, RFC 1918,
+  link-local/metadata, CGNAT, ULA) are still rejected locally before contacting
+  the upstream proxy, while under the explicit Fake-IP trust boundary (an active
+  explicit upstream proxy paired with host DNS returning only synthetic
+  `198.18.0.0/15` for a non-literal hostname, e.g., Clash/Surge default Fake-IP
+  mode) final domain resolution and loopback/private-target enforcement are
+  explicitly delegated to the user's configured upstream proxy (non-literal
+  aliases such as `127.0.0.1.nip.io` or attacker `A 127.0.0.1` records may be
+  forwarded by hostname under that combination and are not claimed to have local
+  zero-SSRF enforcement); external-link navigation (`isSafeExternalLink`) shares
+  this same DNS/Fake-IP contract before `openExternal`, approved local preview
+  origin discovery (`document-preview.env`, active only when
+  `localServer.ownsWindow()` is true) fails closed if unreadable, and remote
+  deployments verify isolated `DocumentPreviewPublicOrigin` directly against the
+  trusted `serverUrl` while rejecting protocol downgrades and client-loopback
+  origins from non-loopback servers; navigation stays inside the preview session
+  root while safe external links and `window.open` launch in the OS browser;
+  `<a download>` and Blob exports route through `will-download` into the OS
+  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
+  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
+  main-frame document while hardware and privacy requests (`camera`,
+  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
+  `midi`) are bound strictly to the requesting main frame and document URL,
+  require an explicit per-preview user confirmation dialog (plus macOS TCC
+  prompts via `com.apple.security.device.camera` / `NSCameraUsageDescription`),
+  and are revoked on sibling navigation, file/tab switch (which closes the view
+  and releases active capture), close-to-tray window hide (which tears down open
+  artifact views and sessions immediately and signals mounted surfaces to reopen
+  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
+  load errors, and renderer crashes hide the native view and report typed
+  failures so the SPA renders a recovery fallback instead of a blank surface.
+  Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
+  single shared transparent zero-preload `WebContentsView` hover pill
+  (`src/main/artifact-preview-overlay.ts` and
+  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
+  `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
+right: 10px`): hidden and fully pass-through while idle, fading in on pointer
+  hover/download/focus and out after a 200ms leave delay, and expanding the
+  transparent overlay to render a Linger-styled custom rounded dropdown menu
+  (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
+  with keyboard navigation and click-outside/blur dismissal) directly above the
+  active preview view instead of OS `Menu.popup()` so the HTML surface never
+  hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
+  fullscreen, failed session switches, or hiding the preview tear down the
+  overlay immediately. Screen-sharing (`getDisplayMedia`) uses an isolated
+  thumbnail picker window (`src/main/artifact-screen-picker.ts`, coordinated by
+  `ArtifactScreenPickerController`) that strips the default Electron menu bar on
+  Windows/Linux (`setMenu(null)` + `autoHideMenuBar: true`), focuses its
+  `WebContentsView` for immediate `Escape` / `Alt+F4` / `Cmd/Ctrl+W` dismissal,
+  omits `modal: true` on Linux X11 while keeping `parent` transient stacking so
+  titlebar close and `WM_DELETE_WINDOW` work under Openbox, and dismisses
+  automatically (with a `hideSeq` guard preventing post-hide permission grants)
+  whenever the owning preview tab hides, reloads, reopens, navigates, crashes,
+  closes, or suspends.
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
@@ -616,7 +684,7 @@ Gateway and runs Agents. The daemon exits with the app.
   Otherwise Desktop opens an authenticated HTTP proxy on a random IPv4
   loopback port per daemon. Desktop passes the relay in private
   `LINGER_RUNTIME_HTTPS_PROXY` and, unless HTTP is already configured,
-  `LINGER_RUNTIME_HTTP_PROXY`. Only the Runtime environment receives those
+  `LINGER_RUNTIME_HTTP_PROXY`. Only Runtimes and local plugins receive those
   as standard proxy variables, replacing empty aliases regardless of case.
   The daemon, detached downloads and managed services retain the existing
   host proxy settings. The proxy asks Chromium for the actual HTTP or CONNECT
@@ -624,7 +692,9 @@ Gateway and runs Agents. The daemon exits with the app.
   The first DIRECT, HTTP(S) or SOCKS route wins. The pinned proxy-chain patch
   removes IPv6 URL brackets at the socket boundary. SOCKS4 resolves HTTP
   and CONNECT names locally to IPv4 and rejects IPv6 literals. SOCKS5
-  resolves names upstream. A rejected, unsupported or timed-out (1.5 s)
+  resolves names upstream. The patch also gives each address of a directly
+  reached host 10 s to answer, for these connections only, because Node.js
+  gives up after 250 ms. A rejected, unsupported or timed-out (1.5 s)
   lookup fails that request without silently going direct.
   TLS stays end to end. Existing tunnels keep their route. An existing
   `HTTP_PROXY` is preserved. `NO_PROXY` keeps user entries, loopback and
@@ -907,10 +977,38 @@ Gateway and runs Agents. The daemon exits with the app.
   when outdated and sweeping legacy flat runtime files strictly after positive
   SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
-  `src/main/staged-update-store.ts`: once a shell package is verified,
-  extracted, and prepared, `UpdaterModule` atomically persists schema-1
-  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
-  digest/size) to `<userData>/updates/staged-update.json`. On startup,
+  `src/main/staged-update-store.ts` (with two-layer Windows staged digest
+  helpers in `src/main/windows-staged-digest.ts` and post-exit Windows apply
+  failure receipt recovery in `src/main/windows-apply-recovery.ts`): once a
+  shell package is verified, extracted, and prepared, `UpdaterModule`
+  atomically persists schema-1 metadata (`mode`, `version`, `path`, target
+  bundle/installDir, `pkg` digest/size, and optional Windows `archivePath`,
+  `treeSha256`, `criticalSha256`, `helperSha256` computed in bounded parallel
+  during background extraction) to `<userData>/updates/staged-update.json`
+  while keeping the signed archive retained until `apply-windows-update`
+  succeeds. On startup, `consumeWindowsApplyFailureReceipt` consumes any
+  `update-apply-result.json` receipt, surfaces structured `errorCode`
+  (`"locked"` | `"disk_full"` | `"permission"` | `"unknown"`), `lockingApps`,
+  and `failedVersion` to `DesktopUpdateSheet`, protects any rollback-failed
+  `app-*` directory from startup GC, and retains the confined signed archive so
+  Try Again authenticates and re-extracts it through `#applyResolvedPackage`
+  with 0 bytes re-downloaded; `UpdaterModule.clearFailure({ force,
+  clearRetainedStage })`, `handleCompatibleManifestShellState()` (called from
+  `BundleUpdater.onCompatibleManifest`), and `mergeDesktopUpdateState()`
+  (including custom V2 feeds with `bundleLastCheckSucceeded: true`) share
+  `isSuppressibleShellUpdateFailure()` so non-transient `phase: "install"`
+  failures stay visible across 60s background polls, manual Try Again
+  (`IPC.updateCheck`) routes retained Shell retries through `manifest.shell`
+  (or legacy `manifest.json` when `manifest.shell` is absent) with 0 bytes
+  re-downloaded, and `#retainedFailedWindowsStage` is only discarded on
+  successful Shell apply or `release.committed` (never by generic
+  `clearFailure({ force: true })` on a rolled-back/compatible feed). Before spawning the detached
+  Windows apply helper, `UpdaterModule` runs a sub-second critical-files
+  preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
+  and authenticates the copied helper binary (`computeWindowsFileSha256 ===
+helperSha256`), then delegates full parallel tree verification
+  (`ComputeStagedTreeSHA256`) to the authenticated Go helper immediately before
+  promotion. On startup,
   `UpdaterModule.start()` restores valid stages back to `ready` after strict
   regular-file, version (`> current`), path-confinement, exact
   `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty
@@ -1610,7 +1708,10 @@ Gateway and runs Agents. The daemon exits with the app.
   reused from `~/.cache/linger-desktop` or `PWSH_MIRROR`) into
   `resources/runtime/pwsh/` and a pinned PortableGit runtime
   (`PortableGit-2.56.0.4-64-bit.7z.exe`, verified by SHA-256 and reused from
-  `~/.cache/linger-desktop` or `GIT_BASH_MIRROR`, with GUI/doc files pruned)
+  `~/.cache/linger-desktop` or `GIT_BASH_MIRROR`, with GUI/doc files and
+  `git-credential-helper-selector.exe` pruned and
+  `[credential] helper = helper-selector` rewritten to `helper = manager` in
+  bundled `etc/gitconfig`)
   into `resources/runtime/git-bash/`; the Daemon appends those directories to
   the end of Windows Runtime `PATH` (and sets `MSYS_NO_PATHCONV=1`) so Agents
   resolve `pwsh.exe` and `bash.exe` without overriding user installs or system

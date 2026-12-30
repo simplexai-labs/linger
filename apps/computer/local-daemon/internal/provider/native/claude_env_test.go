@@ -54,6 +54,79 @@ func TestClaudeInvocationDefaultsAndPreservesCallerOverride(t *testing.T) {
 	}
 }
 
+func TestClaudeEnvironmentAndInvocationWindowsGitCredentialSelectorSafeguard(t *testing.T) {
+	writeGitBash := func(t *testing.T, root, config string) string {
+		t.Helper()
+		etcDir := filepath.Join(root, "etc")
+		if err := os.MkdirAll(etcDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", etcDir, err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "gitconfig"), []byte(config), 0o644); err != nil {
+			t.Fatalf("write gitconfig: %v", err)
+		}
+		return filepath.Join(root, "bin", "bash.exe")
+	}
+
+	brokenBash := writeGitBash(t, filepath.Join(t.TempDir(), "broken-git"), "[credential]\n\thelper = helper-selector\n")
+	cleanBash := writeGitBash(t, filepath.Join(t.TempDir(), "clean-git"), "[credential]\n\thelper = manager\n")
+
+	// Windows + unsanitized CLAUDE_CODE_GIT_BASH_PATH (including lowercase key) sets GIT_CONFIG_NOSYSTEM=1.
+	envWithBroken := map[string]string{"claude_code_git_bash_path": brokenBash}
+	gotBroken := claudeEnvironmentForOS(envWithBroken, "windows")
+	if gotBroken[gitConfigNoSystemKey] != "1" {
+		t.Fatalf("claudeEnvironmentForOS(windows, broken) = %+v, want %s=1", gotBroken, gitConfigNoSystemKey)
+	}
+	if _, mutated := envWithBroken[gitConfigNoSystemKey]; mutated {
+		t.Fatal("claudeEnvironmentForOS mutated caller map")
+	}
+
+	invBroken := claudeInvocationForOS(Invocation{Program: "claude", Env: []string{claudeGitBashPathKey + "=" + brokenBash}}, "windows")
+	if !slices.Contains(invBroken.Env, gitConfigNoSystemKey+"=1") {
+		t.Fatalf("claudeInvocationForOS(windows, broken) = %q, want %s=1", invBroken.Env, gitConfigNoSystemKey)
+	}
+
+	// Clean Git Bash leaves Claude env untouched.
+	gotClean := claudeEnvironmentForOS(map[string]string{claudeGitBashPathKey: cleanBash}, "windows")
+	if _, set := gotClean[gitConfigNoSystemKey]; set {
+		t.Fatalf("claudeEnvironmentForOS(windows, clean) unexpectedly set %s: %+v", gitConfigNoSystemKey, gotClean)
+	}
+	invClean := claudeInvocationForOS(Invocation{Program: "claude", Env: []string{claudeGitBashPathKey + "=" + cleanBash}}, "windows")
+	if slices.Contains(invClean.Env, gitConfigNoSystemKey+"=1") {
+		t.Fatalf("claudeInvocationForOS(windows, clean) unexpectedly set %s: %q", gitConfigNoSystemKey, invClean.Env)
+	}
+
+	// Non-Windows never injects GIT_CONFIG_NOSYSTEM.
+	gotLinux := claudeEnvironmentForOS(map[string]string{claudeGitBashPathKey: brokenBash}, "linux")
+	if _, set := gotLinux[gitConfigNoSystemKey]; set {
+		t.Fatalf("claudeEnvironmentForOS(linux) unexpectedly set %s: %+v", gitConfigNoSystemKey, gotLinux)
+	}
+	invLinux := claudeInvocationForOS(Invocation{Program: "claude", Env: []string{claudeGitBashPathKey + "=" + brokenBash}}, "linux")
+	if slices.Contains(invLinux.Env, gitConfigNoSystemKey+"=1") {
+		t.Fatalf("claudeInvocationForOS(linux) unexpectedly set %s: %q", gitConfigNoSystemKey, invLinux.Env)
+	}
+
+	// Explicit GIT_CONFIG_NOSYSTEM and GIT_CONFIG_SYSTEM overrides are preserved case-insensitively.
+	for _, overrideEnv := range []map[string]string{
+		{claudeGitBashPathKey: brokenBash, "git_config_nosystem": "0"},
+		{claudeGitBashPathKey: brokenBash, "GIT_CONFIG_SYSTEM": `C:\custom\gitconfig`},
+		{claudeGitBashPathKey: brokenBash, "git_config_system": `C:\custom\gitconfig`},
+	} {
+		got := claudeEnvironmentForOS(overrideEnv, "windows")
+		if _, dup := got[gitConfigNoSystemKey]; dup {
+			t.Fatalf("override %+v unexpectedly gained %s: %+v", overrideEnv, gitConfigNoSystemKey, got)
+		}
+	}
+	for _, overrideSlice := range [][]string{
+		{claudeGitBashPathKey + "=" + brokenBash, "git_config_nosystem=0"},
+		{claudeGitBashPathKey + "=" + brokenBash, "git_config_system=C:\\custom\\gitconfig"},
+	} {
+		got := claudeInvocationForOS(Invocation{Program: "claude", Env: overrideSlice}, "windows")
+		if slices.Contains(got.Env, gitConfigNoSystemKey+"=1") {
+			t.Fatalf("invocation override %q unexpectedly gained %s=1: %q", overrideSlice, gitConfigNoSystemKey, got.Env)
+		}
+	}
+}
+
 func TestClaudeCatalogDisablesNonessentialTrafficAndPreservesOverride(t *testing.T) {
 	if _, err := DiscoverModels(context.Background(), "claude", fixtureInvocation(t, "claude-catalog", map[string]string{
 		"FIXTURE_WANT_NONESSENTIAL_DISABLED": "1",

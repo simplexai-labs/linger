@@ -109,24 +109,63 @@ func takeoverOrigin(raw string) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host)
 }
 
+var errTakeoverDrainTimeout = errors.New("browser action still in flight")
+
 // The caller holds the desktop lane. Retain this Operation's browser call
 // slot and the Agent's browser lane until the Human gives back control.
 // A Chrome extension, an OS window or a URL alone cannot prove page identity.
 func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*takeoverPage, error) {
 	origin := takeoverOrigin(reportedURL)
-	if origin == "" || op.live {
+	if origin == "" {
 		return nil, errTakeoverPageLost
 	}
-	releaseCalls, err := op.holdBrowserCalls(ctx)
+	return op.attachTakeoverPage(ctx, ctx, func() (string, string, bool) {
+		return op.pages.currentTargetID(), origin, true
+	})
+}
+
+// pinObserveTakeoverPage acquires this Operation's browser call slot and the
+// Agent's browser lane BEFORE inspecting op.pages or op.browser so an in-flight
+// nativeBrowserCall (which temporarily clears op.pages.targetID without holding
+// desktopLane) drains cleanly instead of failing prematurely. Once both locks
+// are held, it either drops the active Playwright session and pins the current
+// tab or re-attaches directly to op.pages.returnedTarget() when Playwright was
+// already dropped by a prior observe-takeover release.
+func (op *operation) pinObserveTakeoverPage(drainCtx, attachCtx context.Context) (*takeoverPage, error) {
+	return op.attachTakeoverPage(drainCtx, attachCtx, func() (string, string, bool) {
+		observedURL, _ := op.pages.current()
+		currentTargetID := op.pages.currentTargetID()
+		if currentOrigin := takeoverOrigin(observedURL); currentOrigin != "" && currentTargetID != "" && op.browser != nil && !op.browser.closed() {
+			return currentTargetID, currentOrigin, true
+		}
+		returnedID, returnedOrigin := op.pages.returnedTarget()
+		if origin := takeoverOrigin(returnedOrigin); returnedID != "" && origin != "" {
+			return returnedID, origin, false
+		}
+		return "", "", false
+	})
+}
+
+func (op *operation) attachTakeoverPage(drainCtx, attachCtx context.Context, resolveTarget func() (targetID, rawOrigin string, dropExistingSession bool)) (*takeoverPage, error) {
+	if op.live {
+		return nil, errTakeoverPageLost
+	}
+	releaseCalls, err := op.holdBrowserCalls(drainCtx)
 	if err != nil {
+		if drainCtx.Err() != nil {
+			return nil, errors.Join(errTakeoverPageLost, errTakeoverDrainTimeout)
+		}
 		return nil, errTakeoverPageLost
 	}
-	_, releaseLane, err := op.manager.holdLane(ctx, browserLane(op.spec.AgentID))
+	_, releaseLane, err := op.manager.holdLane(drainCtx, browserLane(op.spec.AgentID))
 	if err != nil {
 		releaseCalls()
+		if drainCtx.Err() != nil {
+			return nil, errors.Join(errTakeoverPageLost, errTakeoverDrainTimeout)
+		}
 		return nil, errTakeoverPageLost
 	}
-	p := &takeoverPage{origin: origin, targetID: op.pages.currentTargetID(), release: func() {
+	p := &takeoverPage{release: func() {
 		releaseLane()
 		releaseCalls()
 	}}
@@ -136,17 +175,33 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 			p.close()
 		}
 	}()
+	targetID, rawOrigin, dropExistingSession := resolveTarget()
+	origin := takeoverOrigin(rawOrigin)
+	if targetID == "" || origin == "" {
+		return nil, errTakeoverPageLost
+	}
+	p.targetID = targetID
+	p.origin = origin
 	op.mu.Lock()
 	// A task that also opened this site through the OS window tools
 	// cannot identify which of the two pages raised the challenge.
 	ambiguous := op.chromeSites[siteOf(origin)] || op.chromeBlocked == "rate_limited"
 	unknown := op.browserUnknown != nil || op.unknown || op.closing || op.takeoverStopped
 	op.mu.Unlock()
-	observed, _ := op.pages.current()
-	if ambiguous || unknown || op.userChromeSession != nil || op.nativeBrowser == nil || op.nativeProxy == nil ||
-		p.targetID == "" || p.targetID != op.nativeProxy.solePage() || takeoverOrigin(observed) != origin ||
-		op.browser == nil || op.browser.closed() || !op.nativeProxy.pause() {
+	if ambiguous || unknown || op.userChromeSession != nil || op.nativeBrowser == nil {
 		return nil, errTakeoverPageLost
+	}
+	if dropExistingSession {
+		observed, _ := op.pages.current()
+		if op.nativeProxy == nil || p.targetID != op.nativeProxy.solePage() ||
+			takeoverOrigin(observed) != origin || op.browser == nil || op.browser.closed() ||
+			!op.nativeProxy.pause() {
+			return nil, errTakeoverPageLost
+		}
+	} else if op.nativeProxy != nil {
+		if !op.nativeProxy.pause() {
+			return nil, errTakeoverPageLost
+		}
 	}
 	journal, err := op.manager.namedJournal(browserLane(op.spec.AgentID))
 	if err != nil || journal.blocked() || op.manager.journal.blocksFocus() {
@@ -157,30 +212,32 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		return nil, errTakeoverPageLost
 	default:
 	}
-	// Stop Playwright's passive network and console observers before any
-	// Human input. The independently owned browser and its page stay alive.
-	if op.dropBrowserSession() != nil {
-		return nil, errTakeoverPageLost
+	if dropExistingSession {
+		// Stop Playwright's passive network and console observers before any
+		// Human input. The independently owned browser and its page stay alive.
+		if op.dropBrowserSession() != nil {
+			return nil, errTakeoverPageLost
+		}
+		op.pages.forgetBeforeReturn()
 	}
-	op.pages.forgetBeforeReturn()
 	// Wait for any in-flight read-only live-viewport screenshot to detach from
 	// Chrome before checking tab.Attached == false and attaching for takeover.
-	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	releaseObserve, err := op.acquireViewportCaptureSlot(attachCtx)
 	if err != nil {
 		return nil, errTakeoverPageLost
 	}
 	defer releaseObserve()
-	if err := p.connect(ctx, op.nativeBrowser); err != nil {
+	if err := p.connect(attachCtx, op.nativeBrowser); err != nil {
 		return nil, err
 	}
 	p.wsEndpoint = op.nativeBrowser.webSocketEndpoint
 	var attached struct{ SessionID string }
-	if p.call(ctx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
+	if p.call(attachCtx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
 		return nil, errTakeoverPageLost
 	}
 	p.sessionID = attached.SessionID
-	if p.call(ctx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
-		p.validate(ctx) != nil {
+	if p.call(attachCtx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
+		p.validate(attachCtx) != nil {
 		return nil, errTakeoverPageLost
 	}
 	op.pages.setReturnedTarget(p.targetID, p.origin)
@@ -250,12 +307,6 @@ func (p *browserPages) setReturnedTarget(id, origin string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.returnedID, p.returnedOrigin = id, origin
-}
-
-func (p *browserPages) clearReturnedTarget() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.returnedID, p.returnedOrigin = "", ""
 }
 
 func (p *browserPages) forgetBeforeReturn() {
@@ -556,7 +607,7 @@ func (p *takeoverPage) measure(ctx context.Context, loader, expression string, f
 	}
 	if p.call(ctx, "Runtime.evaluate", map[string]any{
 		"expression": expression, "contextId": p.worldID, "returnByValue": true,
-		"silent": true, "timeout": 250, "allowUnsafeEvalBlockedByCSP": false,
+		"silent": true, "timeout": 500, "allowUnsafeEvalBlockedByCSP": false,
 	}, &response) != nil {
 		return 0, errTakeoverPageLost
 	}
@@ -599,15 +650,20 @@ func (p *takeoverPage) validate(ctx context.Context) error {
 	return err
 }
 
-// snapshotLayout records visible viewport element geometry, a 5x5 hit-test
-// grid, and visible modal dialogs inside the isolated world before a frame
-// capture. Only a monotonic generation number crosses CDP; no text, selectors,
-// or form values leave the page.
-func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float64, error) {
-	const snapshot = `(() => {
-		const state = globalThis[Symbol.for("linger-layout")] ??= {generation: 0};
-		const vw = innerWidth, vh = innerHeight;
-		if (vw <= 0 || vh <= 0) return 0;
+// takeoverLayoutHelperJS defines the shared isolated-world hit-test,
+// visibility, and modal-dialog helpers used across layout snapshot and
+// verification scripts so all three checks apply identical geometry rules.
+const takeoverLayoutHelperJS = `
+		const normalizeSvg = (el) => {
+			if (!el) return el;
+			// Normalize to the outermost <svg> ancestor in this tree so nested
+			// <svg> icons match snapshotLayout's skip-svg-descendants rule.
+			let topSvg = null;
+			for (let cur = el; cur; cur = cur.parentElement) {
+				if ((cur.localName || "").toLowerCase() === "svg") topSvg = cur;
+			}
+			return topSvg || el;
+		};
 		const deepHit = (x, y) => {
 			let el = document.elementFromPoint(x, y);
 			for (let d = 0; el && d < 12; d++) {
@@ -617,33 +673,128 @@ func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float
 				if (!inner || inner === el) break;
 				el = inner;
 			}
-			if (el && el.closest) {
-				const svg = el.closest("svg");
-				if (svg) el = svg;
-			}
-			return el;
+			return normalizeSvg(el);
 		};
-		const hitVisible = (cs) =>
+		const hitTestable = (cs) =>
 			cs.display !== "none" &&
 			cs.visibility !== "hidden" &&
 			cs.visibility !== "collapse" &&
-			cs.pointerEvents !== "none" &&
+			cs.pointerEvents !== "none";
+		const hitVisible = (cs) =>
+			hitTestable(cs) &&
 			parseFloat(cs.opacity) > 0;
+		const collectDialogs = (vw, vh, onDialog) => {
+			const out = [];
+			const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+			for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
+				const d = dialogNodes[i];
+				const r = d.getBoundingClientRect();
+				if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
+				const cs = getComputedStyle(d);
+				if (!hitVisible(cs)) continue;
+				if (onDialog) onDialog(d);
+				out.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+			}
+			return out;
+		};`
+
+// snapshotLayout records visible viewport element geometry, a 5x5 hit-test
+// grid, and visible modal dialogs inside the isolated world before a frame
+// capture. Only a monotonic generation number crosses CDP; no text, selectors,
+// or form values leave the page.
+func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float64, error) {
+	const snapshot = `(() => {
+		const state = globalThis[Symbol.for("linger-layout")] ??= {generation: 0};
+		const vw = innerWidth, vh = innerHeight;
+		if (vw <= 0 || vh <= 0) return 0;
+		const deadline = performance.now() + 120;` + takeoverLayoutHelperJS + `
 		const rects = new WeakMap();
 		const boxes = [];
 		let domOrder = 0;
 		const record = (el) => {
-			if (!el || rects.has(el)) return;
+			if (!el) return false;
+			if (rects.has(el)) return true;
 			const r = el.getBoundingClientRect();
-			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return;
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return false;
 			const cs = getComputedStyle(el);
-			if (!hitVisible(cs)) return;
-			const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
+			if (!hitTestable(cs)) return false;
+			const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: 0};
 			rects.set(el, rec);
 			boxes.push(rec);
+			return true;
+		};
+		const skip = {head: 1, script: 1, style: 1, noscript: 1, template: 1, meta: 1, link: 1};
+		const seenSeed = new WeakSet();
+		let seedVisited = 0;
+		const walkSeedRoot = (root, perRootLimit, totalLimit, boxLimit) => {
+			if (!root || seenSeed.has(root) || boxes.length >= boxLimit || seedVisited >= totalLimit) return;
+			const localStack = [root];
+			let localVisited = 0;
+			while (localStack.length > 0 && boxes.length < boxLimit && seedVisited < totalLimit && localVisited < perRootLimit) {
+				if ((seedVisited & 31) === 31 && performance.now() >= deadline) break;
+				const el = localStack.pop();
+				if (!el || seenSeed.has(el)) continue;
+				seenSeed.add(el);
+				seedVisited++;
+				localVisited++;
+				const tag = el.localName;
+				if (skip[tag]) continue;
+				const r = el.getBoundingClientRect();
+				const onScreen = r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+				if (onScreen) {
+					const cs = getComputedStyle(el);
+					if (cs.display === "none") continue;
+					if (hitTestable(cs) && !rects.has(el)) {
+						const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: 0};
+						rects.set(el, rec);
+						boxes.push(rec);
+					}
+				} else if (r.width === 0 && r.height === 0) {
+					if (getComputedStyle(el).display === "none") continue;
+				}
+				if (tag === "svg") continue;
+				if (el.shadowRoot) {
+					const sc = el.shadowRoot.children;
+					for (let i = sc.length - 1; i >= 0; i--) localStack.push(sc[i]);
+				}
+				const ch = el.children;
+				for (let i = ch.length - 1; i >= 0; i--) localStack.push(ch[i]);
+			}
+		};
+		const dialogRootSet = new WeakSet();
+		const dialogRoots = [];
+		const addDialogRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el)) return;
+			dialogRootSet.add(el);
+			dialogRoots.push(el);
+		};
+		// Walk visible dialog subtrees FIRST (before interactive and grid passes)
+		// so a dense background page or SPA #root can never squeeze or starve modals.
+		const dialogs = collectDialogs(vw, vh, (d) => {
+			record(d);
+			addDialogRoot(d);
+		});
+		for (let i = 0; i < dialogRoots.length; i++) {
+			walkSeedRoot(dialogRoots[i], 300, 900, 900);
+		}
+		const nearSeedSet = new WeakSet();
+		const nearSeedRoots = [];
+		const addNearSeedRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el) || nearSeedSet.has(el)) return;
+			nearSeedSet.add(el);
+			nearSeedRoots.push(el);
+		};
+		const outerSeedSet = new WeakSet();
+		const outerSeedRoots = [];
+		const addOuterSeedRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el) || nearSeedSet.has(el) || outerSeedSet.has(el)) return;
+			outerSeedSet.add(el);
+			outerSeedRoots.push(el);
 		};
 		const grid = [];
-		const frac = [0.1, 0.3, 0.5, 0.7, 0.9];
+		// Sample center-outward so centered non-ARIA modals/portals seed ahead of
+		// corner background wrappers like an SPA #root painting (0.1, 0.1).
+		const frac = [0.5, 0.3, 0.7, 0.1, 0.9];
 		for (let i = 0; i < frac.length; i++) {
 			for (let j = 0; j < frac.length; j++) {
 				const gx = Math.min(vw - 1, Math.max(0, frac[i] * (vw - 1)));
@@ -655,43 +806,98 @@ func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float
 					const r = el.getBoundingClientRect();
 					l = r.left;
 					t = r.top;
+					if (el.children.length > 0 || el.shadowRoot) addNearSeedRoot(el);
+					let anc = el;
+					for (let up = 0; anc && up < 5; up++) {
+						if (anc === document.body || anc === document.documentElement) break;
+						let parent = anc.parentElement;
+						if (!parent) {
+							const root = anc.getRootNode && anc.getRootNode();
+							if (root && root.host) parent = root.host;
+						}
+						// Seed closer containers (up <= 2) ahead of outer wrappers so
+						// an in-#root modal/portal is walked before #root itself.
+						if (up >= 1 && up <= 2) addNearSeedRoot(anc);
+						if (!parent || parent === document.body || parent === document.documentElement || parent.children.length > 64) {
+							addOuterSeedRoot(anc);
+							break;
+						}
+						anc = parent;
+					}
+					if (anc && anc !== document.body && anc !== document.documentElement) addOuterSeedRoot(anc);
+				}
+				if (typeof document.elementsFromPoint === "function") {
+					const hits = document.elementsFromPoint(gx, gy);
+					for (let h = 0; h < Math.min(hits.length, 6); h++) {
+						const hit = normalizeSvg(hits[h]);
+						if (!hit || hit === document.body || hit === document.documentElement) continue;
+						record(hit);
+						if (h <= 2 && (hit.children.length > 0 || hit.shadowRoot)) addNearSeedRoot(hit);
+						const parent = hit.parentElement;
+						if (parent === document.body || (parent && parent.children.length > 64)) addOuterSeedRoot(hit);
+					}
 				}
 				grid.push({x: gx, y: gy, el, l, t});
 			}
 		}
-		const dialogs = [];
-		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
-		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
-			const d = dialogNodes[i];
-			const r = d.getBoundingClientRect();
-			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
-			const cs = getComputedStyle(d);
-			if (!hitVisible(cs)) continue;
-			record(d);
-			dialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+		// Walk closer hit containers ahead of background interactive nodes and outer wrappers.
+		for (let i = 0; i < nearSeedRoots.length; i++) {
+			walkSeedRoot(nearSeedRoots[i], 80, 1600, 1600);
 		}
 		const interactive = document.querySelectorAll('a,button,input,textarea,select,label,[role],[tabindex]');
-		for (let i = 0; i < Math.min(interactive.length, 512); i++) {
-			record(interactive[i]);
+		let interactiveRecorded = 0;
+		for (let i = 0; i < interactive.length && interactiveRecorded < 512 && boxes.length < 2100; i++) {
+			if ((i & 63) === 63 && performance.now() >= deadline) break;
+			const el = normalizeSvg(interactive[i]);
+			if (!record(el)) continue;
+			interactiveRecorded++;
+			if ((el.localName || "").toLowerCase() === "svg") continue;
+			const inner = el.children;
+			for (let k = 0; k < inner.length && k < 16 && boxes.length < 2100; k++) {
+				const child = normalizeSvg(inner[k]);
+				record(child);
+				if ((child.localName || "").toLowerCase() === "svg") continue;
+				const grand = child.children;
+				for (let m = 0; m < grand.length && m < 8 && boxes.length < 2100; m++) {
+					record(normalizeSvg(grand[m]));
+				}
+			}
 		}
-		const skip = {head: 1, script: 1, style: 1, noscript: 1, template: 1, meta: 1, link: 1};
-		const stack = document.documentElement ? [document.documentElement] : [];
-		while (stack.length > 0 && boxes.length < 2500) {
+		for (let i = 0; i < outerSeedRoots.length; i++) {
+			walkSeedRoot(outerSeedRoots[i], 80, 2000, 2250);
+		}
+		const seenDFS = new WeakSet();
+		const stack = [];
+		if (document.documentElement) stack.push(document.documentElement);
+		let visited = 0;
+		const maxVisited = 8000;
+		while (stack.length > 0 && boxes.length < 2500 && visited < maxVisited) {
+			if ((visited & 63) === 63 && performance.now() >= deadline) break;
 			const el = stack.pop();
+			if (!el || seenDFS.has(el)) continue;
+			seenDFS.add(el);
+			visited++;
 			const tag = el.localName;
 			if (skip[tag]) continue;
 			const r = el.getBoundingClientRect();
-			const cs = getComputedStyle(el);
-			if (cs.display === "none" || parseFloat(cs.opacity) === 0) continue;
-			if (r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh && hitVisible(cs)) {
-				const existing = rects.get(el);
-				if (existing) {
-					existing.ord = ++domOrder;
-				} else {
-					const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
-					rects.set(el, rec);
-					boxes.push(rec);
+			const onScreen = r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+			if (onScreen) {
+				const cs = getComputedStyle(el);
+				if (cs.display === "none") continue;
+				if (hitTestable(cs)) {
+					const existing = rects.get(el);
+					if (existing) {
+						existing.ord = ++domOrder;
+					} else {
+						const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
+						rects.set(el, rec);
+						boxes.push(rec);
+					}
 				}
+			} else if (r.width === 0 && r.height === 0) {
+				// Prune display:none subtrees without calling getComputedStyle on
+				// every offscreen non-zero-rect node.
+				if (getComputedStyle(el).display === "none") continue;
 			}
 			if (tag === "svg") continue;
 			if (el.shadowRoot) {
@@ -718,28 +924,7 @@ func (p *takeoverPage) verifyFrameLayout(ctx context.Context, loader string, gen
 	expr := fmt.Sprintf(`((expected) => {
 		const state = globalThis[Symbol.for("linger-layout")];
 		if (!state || state.generation !== expected) return 0;
-		const vw = innerWidth, vh = innerHeight;
-		const deepHit = (x, y) => {
-			let el = document.elementFromPoint(x, y);
-			for (let d = 0; el && d < 12; d++) {
-				const sr = el.shadowRoot;
-				if (!sr || typeof sr.elementFromPoint !== "function") break;
-				const inner = sr.elementFromPoint(x, y);
-				if (!inner || inner === el) break;
-				el = inner;
-			}
-			if (el && el.closest) {
-				const svg = el.closest("svg");
-				if (svg) el = svg;
-			}
-			return el;
-		};
-		const hitVisible = (cs) =>
-			cs.display !== "none" &&
-			cs.visibility !== "hidden" &&
-			cs.visibility !== "collapse" &&
-			cs.pointerEvents !== "none" &&
-			parseFloat(cs.opacity) > 0;
+		const vw = innerWidth, vh = innerHeight;`+takeoverLayoutHelperJS+`
 		for (let i = 0; i < state.grid.length; i++) {
 			const g = state.grid[i];
 			const cur = deepHit(g.x, g.y);
@@ -749,16 +934,7 @@ func (p *takeoverPage) verifyFrameLayout(ctx context.Context, loader string, gen
 				if (Math.abs(r.left - g.l) > 2 || Math.abs(r.top - g.t) > 2) return 0;
 			}
 		}
-		const curDialogs = [];
-		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
-		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
-			const d = dialogNodes[i];
-			const r = d.getBoundingClientRect();
-			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
-			const cs = getComputedStyle(d);
-			if (!hitVisible(cs)) continue;
-			curDialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
-		}
+		const curDialogs = collectDialogs(vw, vh, null);
 		if (curDialogs.length !== state.dialogs.length) return 0;
 		for (let i = 0; i < curDialogs.length; i++) {
 			const a = state.dialogs[i], b = curDialogs[i];
@@ -791,43 +967,13 @@ func (p *takeoverPage) verifyPointerLayout(ctx context.Context, loader string, g
 	expr := fmt.Sprintf(`((expected, points) => {
 		const state = globalThis[Symbol.for("linger-layout")];
 		if (!state || state.generation !== expected) return 0;
-		const vw = innerWidth, vh = innerHeight;
-		const deepHit = (x, y) => {
-			let el = document.elementFromPoint(x, y);
-			for (let d = 0; el && d < 12; d++) {
-				const sr = el.shadowRoot;
-				if (!sr || typeof sr.elementFromPoint !== "function") break;
-				const inner = sr.elementFromPoint(x, y);
-				if (!inner || inner === el) break;
-				el = inner;
-			}
-			if (el && el.closest) {
-				const svg = el.closest("svg");
-				if (svg) el = svg;
-			}
-			return el;
-		};
-		const hitVisible = (cs) =>
-			cs.display !== "none" &&
-			cs.visibility !== "hidden" &&
-			cs.visibility !== "collapse" &&
-			cs.pointerEvents !== "none" &&
-			parseFloat(cs.opacity) > 0;
+		const vw = innerWidth, vh = innerHeight;`+takeoverLayoutHelperJS+`
 		const sameBox = (r, rec) =>
 			Math.abs(r.left - rec.l) <= 2 &&
 			Math.abs(r.top - rec.t) <= 2 &&
 			Math.abs(r.right - rec.r) <= 2 &&
 			Math.abs(r.bottom - rec.b) <= 2;
-		const curDialogs = [];
-		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
-		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
-			const d = dialogNodes[i];
-			const r = d.getBoundingClientRect();
-			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
-			const cs = getComputedStyle(d);
-			if (!hitVisible(cs)) continue;
-			curDialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
-		}
+		const curDialogs = collectDialogs(vw, vh, null);
 		if (curDialogs.length !== state.dialogs.length) return 0;
 		for (let i = 0; i < curDialogs.length; i++) {
 			const a = state.dialogs[i], b = curDialogs[i];
@@ -841,18 +987,22 @@ func (p *takeoverPage) verifyPointerLayout(ctx context.Context, loader string, g
 			if (!rec) return 0;
 			const cr = cur.getBoundingClientRect();
 			const ccs = getComputedStyle(cur);
-			if (!hitVisible(ccs) || ccs.zIndex !== rec.zi || ccs.position !== rec.pos || !sameBox(cr, rec)) return 0;
+			if (!hitTestable(ccs) || ccs.zIndex !== rec.zi || ccs.position !== rec.pos || !sameBox(cr, rec)) return 0;
 			for (let j = 0; j < state.boxes.length; j++) {
 				const box = state.boxes[j];
 				if (px < box.l || px > box.r || py < box.t || py > box.b) continue;
 				if (!box.el.isConnected) return 0;
 				const br = box.el.getBoundingClientRect();
 				const bcs = getComputedStyle(box.el);
-				if (!hitVisible(bcs) || bcs.zIndex !== box.zi || bcs.position !== box.pos || !sameBox(br, box)) return 0;
-				if (box.el !== cur) {
+				if (!hitTestable(bcs) || bcs.zIndex !== box.zi || bcs.position !== box.pos || !sameBox(br, box)) return 0;
+				if (box.el !== cur && box.ord > 0 && rec.ord > 0) {
 					const rel = cur.compareDocumentPosition(box.el);
-					if ((rel & 4) && box.ord < rec.ord) return 0;
-					if ((rel & 2) && box.ord > rec.ord) return 0;
+					// Only compare DOM order when both nodes share a root (skip
+					// cross-shadow-root disconnected bit 1, which is order-arbitrary).
+					if ((rel & 1) === 0) {
+						if ((rel & 4) && box.ord < rec.ord) return 0;
+						if ((rel & 2) && box.ord > rec.ord) return 0;
+					}
 				}
 			}
 		}
@@ -883,6 +1033,9 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	}
 	layoutGen, err := p.snapshotLayout(ctx, v.loader)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return takeoverFrame{}, errTakeoverStale
+		}
 		return takeoverFrame{}, err
 	}
 	if layoutGen <= 0 {

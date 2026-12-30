@@ -63,9 +63,9 @@ for runtime, connector, Skill and credential declarations.
 
 Supply a root `manifest.json` with an id, a name, a version and one or more
 `channels` entries. Each entry names an id, a display name, the `stdio`
-transport and a command bundled in `bin/`. Use `allowed_env` for required
-credentials. No provider registration, catalog entry or platform-specific
-host code is required.
+transport and a command bundled in `bin/`. Ask for credentials the owner must
+enter, such as a bot token, while pairing. No provider registration, catalog
+entry or platform-specific host code is required.
 
 The daemon checks local consent and the package fingerprint before launch.
 It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
@@ -82,8 +82,9 @@ replacement removes only that session directory when its Computer is online.
 Before that, the daemon calls `channel/disconnect` so that the plugin can end
 the login at the provider. It also calls it when the owner abandons a pairing,
 which may have linked the account already. The call is optional and best
-effort. The daemon ignores its result and skips it when the plugin is disabled,
-blocked, changed or uninstalled. An older Linger never sends it.
+effort. The daemon also calls it for each paired session before it uninstalls
+the plugin. It ignores the result, waits up to 18 seconds and skips the call
+when the plugin is disabled, blocked or changed. An older Linger never sends it.
 
 A newer version from the same marketplace keeps the paired sessions once the
 owner enables it. It gets the same `LINGER_CHANNEL_HOME`, so keep reading what
@@ -154,7 +155,9 @@ on each `channel/pair` call. The client renders components in order. For example
 
 Use one to eight components. A `qr` takes the QR payload in `value` (up to
 2048 bytes). A `link` takes an HTTPS URL without credentials. The host shows
-the destination and waits for a click. A `notice` displays plain text from
+the destination and waits for a click. Add a `link` with the same `value` as a
+`qr` when the owner can also open that address. Without it, the host offers the
+code only for scanning. A `notice` displays plain text from
 `label`, an optional prominent `value` and optional `tone` of `info` or `error`.
 Components and options can override their default label with a
 `translations` map keyed by locale (for example `{"es":"Continuar"}`).
@@ -163,7 +166,8 @@ The host does not execute HTML, CSS or scripts supplied in a view.
 Passive views keep polling. Add at most one of these controls to pause
 polling for an owner response:
 
-- `input` asks for text. Use `secret: true` to mask sensitive input.
+- `input` asks for text. Use `secret: true` to mask sensitive input. Save a
+  credential in `LINGER_CHANNEL_HOME`, readable only by its owner.
 - `confirm` displays a label, an optional value and two options, primary first.
 - `select` offers up to 32 options. An option has a label and a unique,
   non-empty opaque value of up to 128 bytes.
@@ -171,8 +175,9 @@ polling for an owner response:
 The next pair call carries the chosen option value or trimmed input (up to
 512 bytes) in the existing `verify_code` field. The host restricts replies
 to the pending action. The plugin must bind option values to the exact
-request and recheck authorization before acting. Never echo or persist input
-secrets. Keep pending messages local until the owner approves.
+request and recheck authorization before acting. Never echo an input secret.
+Save only a credential that the plugin needs after a restart, never a one-time
+code. Keep pending messages local until the owner approves.
 Only `paired` with a non-empty `peer` creates a local binding. `peer` is the only
 account whose messages Another Me accepts. If Another Me uses an account of its
 own, return its name or number in `account`, up to 192 bytes. Settings shows both.

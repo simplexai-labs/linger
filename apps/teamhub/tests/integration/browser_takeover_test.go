@@ -635,3 +635,93 @@ func TestBrowserTakeoverDecisionSettlementAcrossDeadlineOrderings(t *testing.T) 
 		}
 	})
 }
+
+func TestBrowserTakeoverCardDoesNotSatisfyRunReplyDelivered(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+
+	submitted, err := env.service.SubmitTrustedTurn(ctx, agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("takeover-reply-check", "trusted_turn", "room:"+testRuntimeInboxRoom, "work")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.ClaimLocalRun(ctx, agentruntimestate.ClaimLocalRunInput{
+		ClaimID:    "takeover-reply-claim",
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cards := typedcard.New(env.pool)
+	decisionID, err := cards.EnsureBrowserTakeoverDecision(
+		ctx,
+		"tenant_acme",
+		testRuntimeInboxRoom,
+		"actor_acme_official",
+		"actor_acme_alice",
+		submitted.RunID,
+		"",
+		typedcard.BrowserTakeoverDecision{
+			TakeoverID:   "to_reply_guard_1",
+			AgentActorID: "actor_acme_official",
+			RunID:        submitted.RunID,
+			Origin:       "https://github.com/login",
+			Kind:         "login_required",
+			Source:       "agent_browser",
+			AppName:      "Google Chrome",
+			CanTakeover:  true,
+		},
+		time.Now().Add(5*time.Minute),
+	)
+	if err != nil || decisionID == "" {
+		t.Fatalf("EnsureBrowserTakeoverDecision = (%q, %v)", decisionID, err)
+	}
+
+	q := store.New(env.pool)
+	// Test both the local_run_id IS NULL path (as inserted by EnsureBrowserTakeoverDecision)
+	// and the local_run_id = run_id path.
+	for _, tc := range []struct {
+		name      string
+		bindRunID bool
+	}{
+		{"null_local_run_id", false},
+		{"matching_local_run_id", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.bindRunID {
+				if _, err := env.pool.Exec(ctx, `UPDATE messages SET local_run_id=$1 WHERE id=(SELECT message_id FROM decisions WHERE id=$2)`, submitted.RunID, decisionID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := env.pool.Exec(ctx, `UPDATE messages SET local_run_id=NULL WHERE id=(SELECT message_id FROM decisions WHERE id=$1)`, decisionID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replied, err := q.GetAgentLocalRunReplyDelivered(ctx, store.GetAgentLocalRunReplyDeliveredParams{
+				ContextKey: env.contextKey,
+				RunID:      submitted.RunID,
+			})
+			if err != nil {
+				t.Fatalf("GetAgentLocalRunReplyDelivered: %v", err)
+			}
+			if replied {
+				t.Fatalf("browser_takeover decision card must not mark Run reply delivered (%s)", tc.name)
+			}
+			inboxes, err := q.ListAgentLocalRunReplyInboxes(ctx, store.ListAgentLocalRunReplyInboxesParams{
+				ContextKey: env.contextKey,
+				RunID:      submitted.RunID,
+			})
+			if err != nil {
+				t.Fatalf("ListAgentLocalRunReplyInboxes: %v", err)
+			}
+			if len(inboxes) != 0 {
+				t.Fatalf("browser_takeover decision card must not satisfy reply inboxes (%s): %v", tc.name, inboxes)
+			}
+		})
+	}
+}

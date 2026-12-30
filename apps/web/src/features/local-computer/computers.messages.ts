@@ -308,7 +308,6 @@ export const computersMessages = defineMessages("computers", {
   acpBrowserSignedIn: "Signed in on {computer}.",
   acpOrApiKey: "Or use an API key",
   acpGetKeyLink: "Get a key ↗",
-  acpSavedBadge: "Saved",
   acpReplaceValue: "Saved. Type to replace the saved value.",
   acpRemoveValue: "Remove {label}",
   acpConfirmRemoval: "Remove {label}?",

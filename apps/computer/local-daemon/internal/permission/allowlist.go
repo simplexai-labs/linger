@@ -44,7 +44,6 @@ var appAgnosticComputerReadTools = map[string]bool{
 	"mcp__computer__list_windows":      true,
 	"mcp__computer__check_permissions": true,
 	"mcp__computer__report_blocker":    true,
-	"mcp__computer__request_takeover":  true,
 }
 
 // AppAgnosticComputerReadTool reports whether tool is an app-agnostic desktop

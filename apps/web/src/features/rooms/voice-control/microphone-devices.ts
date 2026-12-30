@@ -56,6 +56,7 @@ export class VoiceMicrophoneError extends Error {
 }
 
 const voiceMediaAbortRetryDelaysMs = [0, 120, 240] as const;
+const DEFAULT_MICROPHONE_DEVICE_TIMEOUT_MS = 10_000;
 
 /** The one set of audio constraints every voice input opens with. */
 export const voiceMicrophoneConstraints = {
@@ -191,7 +192,7 @@ export async function discoverVoiceMicrophones(
 ) {
   const mediaDevices = input.mediaDevices ?? navigator.mediaDevices;
   if (!mediaDevices) throw new Error(translate(m.microphoneUnavailable));
-  const enumerated = await mediaDevices.enumerateDevices();
+  const enumerated = await enumerateVoiceDevices(mediaDevices, input.timeoutMs);
   const labeled = enumerated.filter(isLabeledAudioInput);
   const defaultEntry = findLabeledDefaultAudioInput(enumerated);
   // Without a remembered device, ask the browser which microphone it grants:
@@ -251,7 +252,7 @@ export async function requestVoiceMicrophones(input: {
     ?.getSettings().deviceId;
   for (const track of permissionStream.getTracks()) track.stop();
   return selectVoiceMicrophones(
-    await listVoiceMicrophones(mediaDevices),
+    await listVoiceMicrophones(mediaDevices, input.timeoutMs),
     input.preferredDeviceId,
     grantedDeviceId,
   );
@@ -259,8 +260,32 @@ export async function requestVoiceMicrophones(input: {
 
 export async function listVoiceMicrophones(
   mediaDevices: Pick<MediaDevices, "enumerateDevices"> = navigator.mediaDevices,
+  timeoutMs?: number,
 ) {
-  return normalizeVoiceMicrophones(await mediaDevices.enumerateDevices());
+  return normalizeVoiceMicrophones(
+    await enumerateVoiceDevices(mediaDevices, timeoutMs),
+  );
+}
+
+async function enumerateVoiceDevices(
+  mediaDevices: Pick<MediaDevices, "enumerateDevices">,
+  timeoutMs = DEFAULT_MICROPHONE_DEVICE_TIMEOUT_MS,
+) {
+  // Device enumeration can stall independently of getUserMedia. Bound the
+  // wait without retrying or requesting permission, and ignore late results.
+  let timeout: ReturnType<typeof globalThis.setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      mediaDevices.enumerateDevices(),
+      new Promise<never>((_resolve, reject) => {
+        timeout = globalThis.setTimeout(() => {
+          reject(new VoiceMicrophoneError("timeout"));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) globalThis.clearTimeout(timeout);
+  }
 }
 
 function normalizeVoiceMicrophones(
@@ -378,7 +403,7 @@ function getUserMediaAttempt(input: {
   timeoutMs?: number;
 }) {
   const pending = input.getUserMedia(input.constraints);
-  const timeoutMs = input.timeoutMs ?? 10_000;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_MICROPHONE_DEVICE_TIMEOUT_MS;
   let expired = false;
   return new Promise<MediaStream>((resolve, reject) => {
     const timeout = globalThis.setTimeout(() => {

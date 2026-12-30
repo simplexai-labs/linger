@@ -73,6 +73,7 @@ func TestCuaCursorThemeDirDetection(t *testing.T) {
 		t.Fatalf("cuaCursorThemeDir = %q, want %q", got, themeDir)
 	}
 }
+
 func TestReleaseOperationComputerUseKeepsOperationAliveAndAllowsReattach(t *testing.T) {
 	m, err := New(Options{StateDirectory: t.TempDir()})
 	if err != nil {

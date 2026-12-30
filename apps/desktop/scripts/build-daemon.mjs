@@ -36,6 +36,10 @@ const windowSharePipSource = path.join(
   desktop,
   "packaging/mac/FloatingPIP.swift",
 );
+const windowShareDesktopTakeoverSource = path.join(
+  desktop,
+  "packaging/mac/DesktopTakeover.swift",
+);
 const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
 const DEFAULT_WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
 const DEFAULT_DISPLAY_NAME = "Linger";
@@ -213,6 +217,12 @@ async function stageWindowShareHelper(target, go, version) {
     await mkdir(resourcesDir, { recursive: true });
     await copyFile(prebuilt, output);
     await chmod(output, 0o755);
+    const compiledHelper = await readFile(output);
+    if (!compiledHelper.includes("linger-window-share-capture-frame-v1")) {
+      throw new Error(
+        `Compiled ${output} is missing capture_frame capability marker`,
+      );
+    }
   } else {
     if (process.platform !== "darwin" || !go.swiftTarget) return;
     await mkdir(macosDir, { recursive: true });
@@ -223,10 +233,17 @@ async function stageWindowShareHelper(target, go, version) {
       go.swiftTarget,
       windowShareSource,
       windowSharePipSource,
+      windowShareDesktopTakeoverSource,
       "-o",
       output,
     ]);
     await chmod(output, 0o755);
+    const compiledHelper = await readFile(output);
+    if (!compiledHelper.includes("linger-window-share-capture-frame-v1")) {
+      throw new Error(
+        `Compiled ${output} is missing capture_frame capability marker`,
+      );
+    }
   }
   await writeFile(
     path.join(bundleContents, "Info.plist"),

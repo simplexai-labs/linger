@@ -18,6 +18,7 @@ import { UpdateError } from "./update-download.js";
 import { compareVersions, type UpdatePackage } from "./update-manifest.js";
 
 export const STAGED_METADATA_FILE = "staged-update.json";
+export const WINDOWS_APPLY_RESULT_FILE = "update-apply-result.json";
 export const STAGED_PREFIX = ".Linger-update-";
 export const WINDOWS_RM_RETRY = { maxRetries: 10, retryDelay: 200 } as const;
 
@@ -36,9 +37,13 @@ export type StagedUpdate =
   | {
       readonly mode: "windows-archive";
       readonly path: string;
+      readonly archivePath?: string;
       readonly installDir: string;
       readonly version: string;
       readonly pkg: UpdatePackage;
+      readonly treeSha256?: string;
+      readonly helperSha256?: string;
+      readonly criticalSha256?: string;
     }
   | {
       readonly mode: "windows-setup";
@@ -54,6 +59,10 @@ export interface PersistedStagedUpdate {
   readonly path: string;
   readonly targetBundle?: string;
   readonly installDir?: string;
+  readonly archivePath?: string;
+  readonly treeSha256?: string;
+  readonly helperSha256?: string;
+  readonly criticalSha256?: string;
   readonly pkg: UpdatePackage;
 }
 
@@ -95,6 +104,46 @@ export function stagedRootPath(staged: StagedUpdate): string {
 
 export function stagedMetadataPath(downloadDirectory: string): string {
   return path.join(downloadDirectory, STAGED_METADATA_FILE);
+}
+
+/**
+ * Resolves `filePath` only when it is an absolute path directly inside
+ * `downloadDirectory` and does not point to internal updater state files
+ * (`staged-update.json` or `update-apply-result.json`).
+ */
+export function resolveConfinedDownloadFile(options: {
+  readonly filePath: string;
+  readonly downloadDirectory: string;
+  readonly platform: string;
+}): string | undefined {
+  if (!path.isAbsolute(options.filePath)) return undefined;
+  const resolved = path.resolve(options.filePath);
+  const normalizedDownloadDir = normalizeCleanupPath(
+    options.platform,
+    options.downloadDirectory,
+  );
+  if (
+    normalizeCleanupPath(options.platform, path.dirname(resolved)) !==
+    normalizedDownloadDir
+  ) {
+    return undefined;
+  }
+  const normalizedResolved = normalizeCleanupPath(options.platform, resolved);
+  if (
+    normalizedResolved ===
+      normalizeCleanupPath(
+        options.platform,
+        stagedMetadataPath(options.downloadDirectory),
+      ) ||
+    normalizedResolved ===
+      normalizeCleanupPath(
+        options.platform,
+        path.join(options.downloadDirectory, WINDOWS_APPLY_RESULT_FILE),
+      )
+  ) {
+    return undefined;
+  }
+  return resolved;
 }
 
 export async function verifyPackageStream(
@@ -185,7 +234,15 @@ export async function writeStagedMetadata(options: {
       ? { targetBundle: options.targetBundle }
       : {}),
     ...(staged.mode === "windows-archive"
-      ? { installDir: staged.installDir }
+      ? {
+          installDir: staged.installDir,
+          ...(staged.archivePath ? { archivePath: staged.archivePath } : {}),
+          ...(staged.treeSha256 ? { treeSha256: staged.treeSha256 } : {}),
+          ...(staged.helperSha256 ? { helperSha256: staged.helperSha256 } : {}),
+          ...(staged.criticalSha256
+            ? { criticalSha256: staged.criticalSha256 }
+            : {}),
+        }
       : {}),
     pkg: staged.pkg,
   };
@@ -331,12 +388,49 @@ export function parsePersistedStagedUpdate(options: {
       path.dirname(install.installDir),
     );
     if (wrapperParent !== installParent) return undefined;
+    let archivePath: string | undefined;
+    if (record.archivePath !== undefined) {
+      if (typeof record.archivePath !== "string") {
+        return undefined;
+      }
+      const resolvedArchive = resolveConfinedDownloadFile({
+        filePath: record.archivePath,
+        downloadDirectory,
+        platform,
+      });
+      if (!resolvedArchive) {
+        return undefined;
+      }
+      archivePath = resolvedArchive;
+    }
+    const optionalSha256 = (value: unknown): string | null | undefined => {
+      if (value === undefined) return undefined;
+      if (typeof value !== "string" || !SHA256_HEX_RE.test(value)) return null;
+      return value;
+    };
+    const treeSha256 = optionalSha256(record.treeSha256);
+    const helperSha256 = optionalSha256(record.helperSha256);
+    const criticalSha256 = optionalSha256(record.criticalSha256);
+    if (
+      treeSha256 === null ||
+      helperSha256 === null ||
+      criticalSha256 === null
+    ) {
+      return undefined;
+    }
+    if (!treeSha256 && (helperSha256 || criticalSha256)) {
+      return undefined;
+    }
     return {
       mode: "windows-archive",
       path: resolvedStagedPath,
       installDir: install.installDir,
       version,
       pkg,
+      ...(archivePath ? { archivePath } : {}),
+      ...(treeSha256 ? { treeSha256 } : {}),
+      ...(helperSha256 ? { helperSha256 } : {}),
+      ...(criticalSha256 ? { criticalSha256 } : {}),
     };
   }
 
@@ -373,6 +467,18 @@ export async function verifyRestoredStagedUpdate(
     const wrapper = path.dirname(staged.path);
     const wrapperStat = await lstat(wrapper).catch(() => undefined);
     if (!wrapperStat?.isDirectory()) return false;
+    if (staged.archivePath) {
+      const archiveStat = await lstat(staged.archivePath).catch(
+        () => undefined,
+      );
+      if (
+        !archiveStat?.isFile() ||
+        archiveStat.isSymbolicLink() ||
+        archiveStat.size !== staged.pkg.size
+      ) {
+        return false;
+      }
+    }
     try {
       await verifyStagedWindowsApp(staged.path);
       return true;

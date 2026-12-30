@@ -2,9 +2,8 @@ import { defineMessages } from "@/i18n/messages";
 
 export const pluginsMessages = defineMessages("plugins", {
   title: "Plugins",
+  newBadge: "New",
   markets: "Marketplaces",
-  browse: "Browse catalog",
-  catalog: "Plugin catalog",
   add: "Add",
   addMarket: "Add marketplace",
   official: "Official marketplace",
@@ -16,12 +15,16 @@ export const pluginsMessages = defineMessages("plugins", {
   refresh: "Refresh",
   removeMarket: "Remove marketplace",
   keepInstalled: "Installed plugins will stay on this Computer.",
-  allSources: "All sources",
-  searchMarket: "Search marketplaces",
+  searchInMarket: "Search in marketplace…",
+  openOnGithub: "Open on GitHub",
+  clearSearch: "Clear search",
   emptyCatalog: "No plugins published yet",
+  emptyCategory: "No {category} plugins",
+  emptyCatalogCategory: "No {category} plugins in this marketplace",
   offlineCache: "Refresh failed. Showing the last saved catalog.",
   noCatalog: "Catalog unavailable",
   install: "Install",
+  installAction: "Install {name}",
   installed: "Installed",
   update: "Update",
   added: "New in this version",
@@ -45,10 +48,11 @@ export const pluginsMessages = defineMessages("plugins", {
   modified: "The installed plugin changed. Your local files were kept.",
   corrupt: "Download or verification failed. Your installation is unchanged.",
   failed: "Could not complete this action. Try again.",
-  subtitle: "Manage runtimes, tools, skills and channels",
   all: "All",
   search: "Search plugins",
   noResults: "No matching plugins",
+  moreOptions: "More options",
+  searchInMarketplaces: "Search in marketplaces",
   about: "About",
   category: "Category",
   version: "Version",
@@ -61,11 +65,8 @@ export const pluginsMessages = defineMessages("plugins", {
   upgrade: "Update Linger on this Computer before managing plugins.",
   importPlugin: "Import plugin",
   importingPlugin: "Importing…",
-  computerLabel: "Computer",
   inventoryUnavailable: "Plugin list unavailable",
-  marketEmptyDescription: "Browse the catalog or import a local ZIP.",
   emptyTitle: "No plugins installed yet",
-  emptyDescription: "Import a ZIP in Linger Desktop.",
   desktopOnlyHint:
     "Open Linger Desktop on {computer} to import a local .zip plugin bundle.",
   offlineHint:
@@ -79,8 +80,10 @@ export const pluginsMessages = defineMessages("plugins", {
   skill: "Skill",
   channel: "Channel",
   openChannels: "Open Channels",
+  enablePluginToPair: "Enable plugin to pair",
   authorize: "Sign in",
   connect: "Connect",
+  connectProgress: "Connect ({connected}/{total})",
   connected: "Connected to {app}",
   disconnectLocal: "Disconnect on this Computer",
   statusDisabled: "Disabled",
@@ -105,11 +108,14 @@ export const pluginsMessages = defineMessages("plugins", {
   unlockHint: "Unlock the credential store on this Computer and retry.",
   statusNeedsAttention: "Needs attention",
   configureButton: "Configure",
+  setupGuide: "Setup guide \u2197",
   uninstall: "Uninstall",
   uninstallRecoveryNotice:
     "Settings and credentials will be removed. The unverified package will be kept at {path} for recovery. Separate plugin data is kept.",
   uninstallNotice:
     "Removes the plugin, settings and credentials. Data stored inside its installation folder will be lost. Separate plugin data is kept.",
+  uninstallChannelsNotice:
+    "Its channels are disconnected too. After a new install, pair them again.",
   unavailable:
     "This Agent’s runtime plugin is not ready. Check the plugin or choose another runtime.",
   manage: "Manage plugins",
@@ -118,5 +124,12 @@ export const pluginsMessages = defineMessages("plugins", {
   allowUnverifiedTitle: "Allow unverified local plugins",
   allowUnverifiedDescription:
     "Plugins from outside the official marketplace can run programs on this Computer.",
+  unverifiedBlockedNotice:
+    "Unverified local plugins cannot run programs on this Computer.",
+  allowUnverifiedAction: "Allow",
+  allowUnverifiedConfirm: "Allow",
+  allowUnverifiedRiskBody:
+    "Plugins imported from local ZIP files or third-party marketplaces are not verified by Linger and can run programs on this Computer. Allow only if you trust the source.",
+  unverifiedOff: "Unverified local plugins are turned off.",
   importFailedFallback: "Could not import plugin bundle.",
 });

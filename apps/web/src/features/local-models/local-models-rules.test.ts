@@ -1953,6 +1953,82 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     ]);
   });
 
+  it("shows a ranked memory shortfall only when the whole group is blocked and the host preference is clear", () => {
+    const tooLarge = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          need_bytes: gb(15),
+          have_bytes: gb(5),
+        },
+      },
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini:Q4",
+      name: "Inkling 2 Mini",
+      pool: undefined,
+      suitability_rank: 1,
+    });
+    const driver = localModel({
+      ...tooLarge,
+      availability: {
+        downloadable: false,
+        reason: { code: "DRIVER_UPDATE_REQUIRED" },
+      },
+      id: "inkling-2-mini-poly:Q4",
+      memory_bytes: gb(6),
+      suitability_rank: 2,
+    });
+    const pick = (...models: (typeof tooLarge)[]) => {
+      const entries = modelEntries(
+        labView({ models: models.map((m) => modelView(m)) }),
+      );
+      const group = buildModelGroups(entries).spotlight!;
+      expect(featuredInklingEntry(entries)).toBe(group.defaultEntry);
+      expect(group.variants[0]).toBe(group.defaultEntry);
+      return group.defaultEntry.model;
+    };
+    for (const code of [
+      "DRIVER_UPDATE_REQUIRED",
+      "RUNTIME_DEPENDENCY_MISSING",
+      "PLATFORM_UNSUPPORTED",
+      "UNAVAILABLE",
+    ] as const) {
+      const other = {
+        ...driver,
+        availability: { downloadable: false, reason: { code } },
+      };
+      expect(pick(other, tooLarge)).toBe(tooLarge);
+    }
+    const upgrade = { ...driver, suitability_rank: 1 };
+    expect(pick({ ...tooLarge, suitability_rank: 2 }, upgrade)).toBe(upgrade);
+    expect(pick(tooLarge, upgrade)).toBe(upgrade);
+    const unranked = { ...driver, suitability_rank: undefined };
+    expect(pick(tooLarge, unranked)).toBe(unranked);
+    const fitting = { ...driver, fit: "gpu" as const };
+    expect(pick(tooLarge, fitting)).toBe(fitting);
+    const legacy = {
+      ...tooLarge,
+      availability: { ...tooLarge.availability, downloadable: false },
+    };
+    expect(pick(legacy, driver)).toBe(driver);
+    expect(
+      pick({ ...tooLarge, availability: { downloadable: true } }, driver),
+    ).toBe(driver);
+    const disk = localModel({
+      ...driver,
+      fit: "gpu",
+      availability: {
+        downloadable: false,
+        reason: { code: "DISK_INSUFFICIENT" },
+      },
+    });
+    expect(pick(tooLarge, disk)).toBe(disk);
+    const active = { ...driver, state: "downloading" as const };
+    expect(pick(tooLarge, active)).toBe(active);
+  });
+
   it("features a driver-blocked Inkling variant, keeps it out of the Market until installed, then lists it in My Models", () => {
     const driverBlockedPoly = localModel({
       availability: {

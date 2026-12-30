@@ -146,7 +146,8 @@ activity` past the recent block limit rather than pinning permanently; only
   preserve the source and highlight headings, list markers, and bold spans.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Another Me's own account, the only account it accepts messages from, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views), and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
   The optional manifest scan hint sets dialog instructions and retry wording.
-  The plugin view alone determines the active controls. A verification step
+  The plugin view alone determines the active controls. Offer Try again when it
+  holds only notices and one is an error. Confirm before Disconnect. A verification step
   can keep the original QR and copy action visible alongside the input.
   A plugin deep link pins one channel to a Computer. Otherwise prefer its
   bound Computer and show an available alternative for explicit re-pairing.
@@ -154,12 +155,18 @@ activity` past the recent block limit rather than pinning permanently; only
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.
-  Show the execution policy switch only when its own value is reported.
+  The Computer reports whether unverified plugins may run programs. While that
+  is off, offer to allow it only when such a plugin is installed, and ask first.
+  While it is on, always show the switch that turns it off. Enabling waits for it
+  only when `runtimeBlockedByPolicy` says that nothing in the package can work
+  without it. Skills and HTTP connectors need no program.
   With the marketplace bridge on the selected local Desktop, keep installed
   inventory separate from catalog browsing. Add supports a public GitHub
-  marketplace or the native ZIP picker. Marketplace refresh and removal change
-  only subscriptions and cached catalogs. The official badge follows the
-  built-in repository, never catalog text. Show the icon the catalog publishes,
+  marketplace or the native ZIP picker. A search on the Marketplaces page covers
+  every source and names each repository. Marketplace refresh and removal change
+  only subscriptions and cached catalogs. Show the catalog's own name with its
+  repository. The official badge beside it follows the built-in repository, never
+  catalog text, and explains itself on hover. Show the icon the catalog publishes,
   or one for the first capability. Display the actual repository before
   installation, keep equal IDs from different sources distinct, and require
   review for an update. Compare the new capabilities, program requirements,
@@ -168,6 +175,9 @@ activity` past the recent block limit rather than pinning permanently; only
   must not invite a second install. Never auto-enable or initiate authorization. A source
   receipt is provenance only. TeamHub inventory still owns operational status.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
+  Apps and Agent connectors also list an enabled CLI Skill that reports
+  `authorization_origins`, because it uses an outside account. Only the CLI
+  knows whether it is signed in, so never show that row as connected.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
   Use the connector's tool count for listing availability. Only the Agent
@@ -220,7 +230,8 @@ activity` past the recent block limit rather than pinning permanently; only
   progress like a built-in runtime. Closing the dialog leaves the install running, and only its Cancel
   button stops it. An install changes the package, so the dialog adopts the
   new fingerprint only after it has watched that install finish. Group `docs_url` and `subscription_url` beside the first
-  primary field or in the footer when there is none. Hide Subscription
+  primary field or in the footer when there is none. A plugin with nothing to
+  configure links `docs_url` as Setup guide in its details instead. Hide Subscription
   without a plan URL. A plugin that reports `sign_in` gets a browser sign-in
   button above its fields, with `subscription_url` beside it. Either an account
   or a key is enough. The button sends `sign_in` with the reviewed fingerprint
@@ -228,11 +239,12 @@ activity` past the recent block limit rather than pinning permanently; only
   Computer and a CLI can take a minute to open it, so say at once that it is
   opening, disable the button, offer Cancel and poll the inventory while an
   attempt is `pending`. No step after Sign in counts as done until the attempt
-  ends. Saved secrets use a masked placeholder. Type
+  ends. The placeholder of a saved field says that it is saved. Type
   directly to replace them. Empty fields and checks preserve stored values
   without sending them. Saving enables the plugin. Removing one saved value
-  requires separate confirmation and must never activate a disabled plugin.
-  Keep the enable switch on the plugin row only.
+  requires separate confirmation, keeps the dialog open for a new value and
+  must never activate a disabled plugin.
+  Keep the enable switch on the plugin's row and page, never in setup.
   Following a link never changes authorization. For a CLI with no input
   fields, show its login instruction when it requests authentication.
   Owner changes carry the reviewed fingerprint. The setup dialog keeps the one
@@ -251,7 +263,8 @@ activity` past the recent block limit rather than pinning permanently; only
   skills. Show the Computer's reason for a failed plugin or connector in
   details. Configuration and uninstall live there too. Keep first-time
   setup directly accessible on the list.
-  Confirm removal before deleting installation files. Direct chats keep drafts
+  Confirm removal before deleting installation files, and say that it also
+  disconnects the plugin's channels. Direct chats keep drafts
   editable, block sending and link to Plugins when an online Computer reports an
   ACP binding that is removed or not ready, because it cannot start the run.
   Local Skill suggestions insert a slash shortcut in chat. Exclude local-only
@@ -343,7 +356,11 @@ activity` past the recent block limit rather than pinning permanently; only
   models only short of disk space), and a collapsed `Not available on this
 computer` group. An absent model is downloadable unless the Computer refuses
   it or its `fit` is `none` (judged on total capacity); memory merely in use
-  never blocks a download. `blockedReason` reports a stated hardware or
+  never blocks a download. When every variant is unavailable with `fit: none`,
+  the card prefers the Computer's top-ranked memory shortfall over an engine
+  rejection if that variant allows prefetch. This requires a shared `group_id`,
+  ranks for every variant and a unique first choice. Otherwise the usual
+  order applies. `blockedReason` reports a stated hardware or
   software reason first (`Not supported`), then a model too large for the
   computer, and short of disk only for a model that fits, so freeing disk never
   leads to a model that cannot run. Rows show one short status (`Running`,
@@ -427,7 +444,16 @@ computer` group. An absent model is downloadable unless the Computer refuses
   weights-preserved reassurance, NVIDIA driver dialog link when blocked by CUDA
   driver, live `staging`/`waiting_for_idle`/`restarting` progress, and
   non-destructive `rolled_back` warning with Retry while keeping the model
-  `Running`), idle models upgrade immediately without a modal, and loaded models
+  `Running`). When the library snapshot reports `engine_auto_update_enabled: true`,
+  routine eligible upgrades, current-engine labels, and transient silent
+  rollbacks or failures without a hardware/environment blocker stay completely
+  hidden so engine maintenance is transparent to users; offline snapshots also
+  suppress routine upgrade prompts. Online snapshots with
+  `engine_auto_update_enabled` absent or `false` preserve the prominent manual
+  action. Hardware/environment blockers, combined blocker failures, and
+  explicit progress remain visible, and open confirmations follow live
+  eligibility. Idle models upgrade immediately without a modal, and loaded
+  models
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
@@ -1002,6 +1028,20 @@ preload="metadata">`, 34-bar interactive waveform scrubbing (deterministic first
   `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
   the expanded rail and Web directory modal off the initial JS bundle budget.
   The rail steps by at most the number of previews that fit in its viewport.
+- HTML artifact previews on Desktop run inside the shell's isolated
+  `WebContentsView` via `NativeArtifactPreview` and `NativeViewSurface`
+  (`window.lingerDesktop.artifactPreview`, only for `http(s)` document-preview
+  capability URLs; `blob:` snapshots stay in the sandboxed iframe). Capacity
+  overflow, HTTP errors, and load/policy failures fail closed to an alert
+  recovery surface and never fall back to an executable main-window `<iframe>`.
+  Temporary DOM overlays hide the native view while preserving state, whereas
+  tab deactivation or sidebar collapse (`hidden || !sidebarOpen`) closes the
+  native view immediately so per-preview permissions and capture streams stop.
+  In the sidebar, HTML documents omit the duplicate `UnifiedDocumentPageHeader`
+  so the viewport stays zero-chrome at rest; Desktop hosts actions through the
+  native hover pill and custom dropdown overlay (following `useTheme()`), while
+  Web, loading, error, and download-only fallback states keep a DOM floating
+  action bar with document actions and gated Download/Retry controls.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

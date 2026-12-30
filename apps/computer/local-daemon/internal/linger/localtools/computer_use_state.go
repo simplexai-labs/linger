@@ -304,6 +304,7 @@ func (op *operation) releaseComputerUseOverlay(reason string, expectedGen *uint6
 		slog.Info("computer.window_share.overlay_released", "reason", reason, "task_id", taskID, "operation_id", op.identity.OperationID)
 	}
 }
+
 // ActiveComputerUseApps returns the deduplicated list of desktop applications
 // currently operated by active Computer Use Operations.
 func (m *Manager) ActiveComputerUseApps() []ComputerUseApp {
@@ -524,8 +525,8 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 		op       *operation
 		fallback *activeComputerUseWindow
 	}
-	var removed []removedWindow
 	var (
+		removed     []removedWindow
 		canceledOps []*operation
 		clearedOps  []*operation
 	)
@@ -556,11 +557,11 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 		}
 	}
 	m.computerUseMu.Unlock()
-	for _, entry := range removed {
-		entry.op.removeViewportDesktopWindow(event.WindowID, entry.fallback)
-	}
 	for _, op := range clearedOps {
 		op.stopCuaOverlayIdleTimer()
+	}
+	for _, entry := range removed {
+		entry.op.removeViewportDesktopWindow(event.WindowID, entry.fallback)
 	}
 	for _, op := range canceledOps {
 		op.stopCuaOverlayIdleTimer()
@@ -593,23 +594,11 @@ func (m *Manager) handleWindowSharePauseToggled(paused bool) {
 		op.cuaOverlayMu.Unlock()
 	}
 }
-
 func (op *operation) syncWindowSharePaused(paused bool) {
 	if op == nil || op.manager == nil {
 		return
 	}
-	if shared := op.manager.sharedWindowShareIfStarted(); shared != nil {
-		shared.setPaused(paused)
-	}
-	var watcher *windowShareWatcher
-	var isShared bool
-	op.cuaMu.Lock()
-	if op.cua != nil {
-		watcher = op.cua.windowShare
-		isShared = op.cua.windowShareShared
-	}
-	op.cuaMu.Unlock()
-	if watcher != nil && !isShared {
+	if watcher := op.manager.sharedWindowShareIfStarted(); watcher != nil {
 		watcher.setPaused(paused)
 	}
 }

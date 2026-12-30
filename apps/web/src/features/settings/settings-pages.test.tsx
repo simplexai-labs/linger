@@ -1,3 +1,4 @@
+import { Plug01Icon, PuzzleIcon } from "@hugeicons/core-free-icons";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -11,6 +12,7 @@ import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineGlobalProperty } from "@/test/global-properties";
 
+import { PLUGINS_ENTRY_SEEN_STORAGE_KEY } from "@/features/plugins/first-visit-badge";
 import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
@@ -320,11 +322,17 @@ describe("Settings surfaces", () => {
     });
     const aiAndVoice =
       within(settingsNav).getByText("AI & Voice").parentElement!;
-    expect(
-      within(aiAndVoice)
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toEqual(["Models", "Plugins", "Voice", "Third party"]);
+    const aiLinks = within(aiAndVoice).getAllByRole("link");
+    expect(aiLinks.map((link) => link.getAttribute("href"))).toEqual([
+      "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/plugins",
+      "/t/tenant-northstar/settings/voice",
+      "/t/tenant-northstar/settings/services",
+    ]);
+    expect(aiLinks[0]).toHaveAccessibleName("Models");
+    expect(aiLinks[1]).toHaveAccessibleName("Plugins");
+    expect(aiLinks[2]).toHaveAccessibleName("Voice");
+    expect(aiLinks[3]).toHaveAccessibleName("Third party");
     const services = within(aiAndVoice).getByRole("link", {
       name: "Third party",
     });
@@ -341,6 +349,50 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/services",
     );
     expect(services).toHaveAttribute("aria-current", "page");
+  });
+
+  it("distinguishes Plugins with PuzzleIcon and dismisses its first-visit New badge once visited", async () => {
+    const runtime = await testRuntime();
+    const { unmount } = renderSettings(runtime);
+
+    const settingsNav = await screen.findByRole("complementary", {
+      name: "Settings navigation",
+    });
+    const pluginsLink = within(settingsNav).getByRole("link", {
+      name: "Plugins",
+    });
+    const iconPaths = Array.from(pluginsLink.querySelectorAll("svg path")).map(
+      (path) => path.getAttribute("d"),
+    );
+    expect(iconPaths).toEqual([PuzzleIcon[0]![1].d]);
+    expect(iconPaths).not.toContain(Plug01Icon[0]![1].d);
+
+    expect(within(pluginsLink).getByText("New")).toBeVisible();
+    expect(localStorage.getItem(PLUGINS_ENTRY_SEEN_STORAGE_KEY)).toBeNull();
+
+    fireEvent.click(pluginsLink);
+    expect(await screen.findByText("Plugins page")).toBeVisible();
+    expect(within(pluginsLink).queryByText("New")).toBeNull();
+    expect(localStorage.getItem(PLUGINS_ENTRY_SEEN_STORAGE_KEY)).toBe("1");
+
+    // Navigating away does not re-show the New badge.
+    fireEvent.click(within(settingsNav).getByRole("link", { name: "General" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "General" }),
+    ).toBeVisible();
+    expect(within(pluginsLink).queryByText("New")).toBeNull();
+    unmount();
+
+    // A returning mount with the stored flag never renders the badge.
+    renderSettings(runtime);
+    const reloadedNav = await screen.findByRole("complementary", {
+      name: "Settings navigation",
+    });
+    expect(
+      within(
+        within(reloadedNav).getByRole("link", { name: "Plugins" }),
+      ).queryByText("New"),
+    ).toBeNull();
   });
 
   it("shows the Services heading above the service API keys list", async () => {
@@ -449,6 +501,7 @@ function renderSettings(
                 children: [
                   { element: <AccountSettingsPage />, path: "general" },
                   { element: <p>Models page</p>, path: "models" },
+                  { element: <p>Plugins page</p>, path: "plugins" },
                   { element: <p>Voice page</p>, path: "voice" },
                   { element: <ServicesSettingsPage />, path: "services" },
                 ],

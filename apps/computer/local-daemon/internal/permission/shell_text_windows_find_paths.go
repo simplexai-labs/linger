@@ -66,11 +66,12 @@ func classifyWordTokens(tokens []wordToken, depth int) (windowsFindTargetKind, b
 		return windowsFindTargetSafe, false
 	}
 	if len(tokens) == 1 && tokens[0].part == nil {
-		target := classifyLiteralWindowsPath(tokens[0].lit)
+		stripped := stripTrailingWildcardSegment(tokens[0].lit)
+		target := classifyLiteralWindowsPath(stripped)
 		if target != windowsFindTargetSafe {
 			return target, true
 		}
-		return windowsFindTargetSafe, !isRelativeWindowsGitBashPath(tokens[0].lit)
+		return windowsFindTargetSafe, !isRelativeWindowsGitBashPath(stripped)
 	}
 	if tokens[0].part != nil {
 		baseKind, isBase := classifyDynamicBasePart(tokens[0].part, depth)
@@ -87,6 +88,40 @@ func classifyWordTokens(tokens []wordToken, depth int) (windowsFindTargetKind, b
 	return windowsFindTargetSafe, false
 }
 
+func resolveRelativePathFromTarget(relPath string, cwd windowsFindTargetKind) windowsFindTargetKind {
+	stripped := stripTrailingWildcardSegment(relPath)
+	switch cwd {
+	case windowsFindTargetHome:
+		return classifyRelativeDepthFromHome("/" + stripped)
+	case windowsFindTargetUsers:
+		depth, dipped := relativePathDepth(stripped)
+		if dipped {
+			return windowsFindTargetRoot
+		}
+		switch depth {
+		case 0:
+			return windowsFindTargetUsers
+		case 1:
+			return windowsFindTargetHome
+		default:
+			return windowsFindTargetSafe
+		}
+	case windowsFindTargetRoot:
+		depth, dipped := relativePathDepth(stripped)
+		if dipped || depth == 0 {
+			return windowsFindTargetRoot
+		}
+		rooted := "/" + strings.ReplaceAll(stripped, `\`, "/")
+		if target := classifyLiteralWindowsPath(rooted); target != windowsFindTargetSafe {
+			return target
+		}
+		cleaned := strings.TrimPrefix(path.Clean(rooted), "/")
+		return classifyAfterDrivePath(cleaned)
+	default:
+		return windowsFindTargetSafe
+	}
+}
+
 func resolveRelativeTokensFromCWD(tokens []wordToken, cwd windowsFindTargetKind) windowsFindTargetKind {
 	if cwd == windowsFindTargetSafe || len(tokens) == 0 {
 		return windowsFindTargetSafe
@@ -94,31 +129,17 @@ func resolveRelativeTokensFromCWD(tokens []wordToken, cwd windowsFindTargetKind)
 	if tokens[0].part == nil && !isRelativeWindowsGitBashPath(tokens[0].lit) {
 		return windowsFindTargetSafe
 	}
+	if len(tokens) == 1 && tokens[0].part == nil {
+		return resolveRelativePathFromTarget(tokens[0].lit, cwd)
+	}
 	switch cwd {
 	case windowsFindTargetHome:
-		if len(tokens) == 1 && tokens[0].part == nil {
-			return classifyRelativeDepthFromHome("/" + tokens[0].lit)
-		}
-		if tokens[0].part == nil && classifyRelativeDepthFromHome("/"+tokens[0].lit) == windowsFindTargetRoot {
+		if tokens[0].part == nil && classifyRelativeDepthFromHome("/"+stripTrailingWildcardSegment(tokens[0].lit)) == windowsFindTargetRoot {
 			return windowsFindTargetRoot
 		}
 		return windowsFindTargetSafe
 
 	case windowsFindTargetUsers:
-		if len(tokens) == 1 && tokens[0].part == nil {
-			depth, dipped := relativePathDepth(tokens[0].lit)
-			if dipped {
-				return windowsFindTargetRoot
-			}
-			switch depth {
-			case 0:
-				return windowsFindTargetUsers
-			case 1:
-				return windowsFindTargetHome
-			default:
-				return windowsFindTargetSafe
-			}
-		}
 		rest := tokens
 		if rest[0].part == nil {
 			depth, dipped := relativePathDepth(rest[0].lit)
@@ -137,18 +158,6 @@ func resolveRelativeTokensFromCWD(tokens []wordToken, cwd windowsFindTargetKind)
 		return windowsFindTargetSafe
 
 	case windowsFindTargetRoot:
-		if len(tokens) == 1 && tokens[0].part == nil {
-			depth, dipped := relativePathDepth(tokens[0].lit)
-			if dipped || depth == 0 {
-				return windowsFindTargetRoot
-			}
-			rooted := "/" + strings.ReplaceAll(tokens[0].lit, `\`, "/")
-			if target := classifyLiteralWindowsPath(rooted); target != windowsFindTargetSafe {
-				return target
-			}
-			cleaned := strings.TrimPrefix(path.Clean(rooted), "/")
-			return classifyAfterDrivePath(cleaned)
-		}
 		if tokens[0].part == nil {
 			_, dipped := relativePathDepth(tokens[0].lit)
 			if dipped {
@@ -204,21 +213,21 @@ func classifyTildeRemainder(word *syntax.Word, firstSuffix string) windowsFindTa
 	var prefix strings.Builder
 	writeUnescapedBashLit(&prefix, firstSuffix, false)
 	if len(word.Parts) == 1 {
-		return classifyRelativeDepthFromHome(prefix.String())
+		return classifyRelativeDepthFromHome(stripTrailingWildcardSegment(prefix.String()))
 	}
 	rest := flattenWordParts(word.Parts[1:])
 	if len(rest) == 0 {
-		return classifyRelativeDepthFromHome(prefix.String())
+		return classifyRelativeDepthFromHome(stripTrailingWildcardSegment(prefix.String()))
 	}
 	if rest[0].part == nil {
 		prefix.WriteString(rest[0].lit)
 		if len(rest) == 1 {
-			return classifyRelativeDepthFromHome(prefix.String())
+			return classifyRelativeDepthFromHome(stripTrailingWildcardSegment(prefix.String()))
 		}
 	}
 	// Dynamic segment after ~/... — block only if static segments before it
 	// already climbed above home (e.g. ~/../$SUB).
-	if classifyRelativeDepthFromHome(prefix.String()) == windowsFindTargetRoot {
+	if classifyRelativeDepthFromHome(stripTrailingWildcardSegment(prefix.String())) == windowsFindTargetRoot {
 		return windowsFindTargetRoot
 	}
 	return windowsFindTargetSafe
@@ -410,6 +419,39 @@ func relativePathDepth(raw string) (int, bool) {
 		}
 	}
 	return depth, false
+}
+
+// stripTrailingWildcardSegment peels trailing glob segments (containing '*' or
+// '?') off a path so root/drive/Users/home globs (such as /*, /c/*, C:/*, C:\*,
+// ~/*, or bare *) resolve to their parent directory while explicit
+// subdirectories (such as ~/Downloads/* or ./playground/room1/*.log) remain safe.
+func stripTrailingWildcardSegment(raw string) string {
+	if !strings.ContainsAny(raw, "*?") {
+		return raw
+	}
+	cur := strings.ReplaceAll(raw, `\`, "/")
+	for strings.ContainsAny(cur, "*?") {
+		trimmed := strings.TrimRight(cur, "/")
+		if trimmed == "" {
+			return "/"
+		}
+		slash := strings.LastIndexByte(trimmed, '/')
+		if slash < 0 {
+			if len(trimmed) >= 2 && isASCIILetter(trimmed[0]) && trimmed[1] == ':' {
+				return trimmed[:2]
+			}
+			return "."
+		}
+		last := trimmed[slash+1:]
+		if !strings.ContainsAny(last, "*?") {
+			return cur
+		}
+		if slash == 0 {
+			return "/"
+		}
+		cur = trimmed[:slash]
+	}
+	return cur
 }
 
 // classifyRelativeDepthFromHome evaluates a suffix rooted at a user home

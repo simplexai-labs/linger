@@ -11,12 +11,16 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
@@ -58,35 +62,252 @@ func SharedTaskKey(id string) string {
 	return hex.EncodeToString(sum[:])[:48]
 }
 
+// SharedTaskRoomKey is the compact directory key of a Room's shared Task
+// storage: the first 32 lowercase hex characters of the SHA-256 over the
+// NUL-separated tenant, Agent, and origin Room IDs.
+func SharedTaskRoomKey(tenantID, agentID, originRoomID string) string {
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + agentID + "\x00" + originRoomID))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
 // SharedTaskStorage resolves shared Task scopes on one endpoint.
 type SharedTaskStorage struct {
-	root string
+	root       string
+	legacyRoot string
 }
 
 // LocalSharedTaskStorage lays Task directories out under a daemon-owned root:
-// tenants/<key>/agents/<key>/rooms/<key>/tasks/<taskId>. The daemon creates
-// the directories a scope owns.
+// <roomKey>/<taskId>. The daemon creates the directories a scope owns.
 func LocalSharedTaskStorage(root string) SharedTaskStorage {
 	return SharedTaskStorage{root: root}
 }
 
-func (storage SharedTaskStorage) roomTasks(scope SharedTaskScope) string {
-	return filepath.Join(storage.root, "tenants", SharedTaskKey(scope.TenantID), "agents", SharedTaskKey(scope.AgentID),
-		"rooms", SharedTaskKey(scope.OriginRoomID), "tasks")
+// WithLegacyRoot configures an alternate root holding nested
+// tenants/<key>/agents/<key>/rooms/<key>/tasks/<taskId> Room directories, so
+// existing Rooms stay in place while new Rooms use the compact layout.
+func (storage SharedTaskStorage) WithLegacyRoot(legacyRoot string) SharedTaskStorage {
+	storage.legacyRoot = legacyRoot
+	return storage
 }
 
-func (storage SharedTaskStorage) taskDirectory(scope SharedTaskScope, taskID string) string {
-	return filepath.Join(storage.roomTasks(scope), taskID)
+func (storage SharedTaskStorage) effectiveLegacyRoot() string {
+	if storage.legacyRoot != "" {
+		return storage.legacyRoot
+	}
+	return storage.root
 }
 
-// prepare makes the scope's directories ready.
-func (storage SharedTaskStorage) prepare(scope SharedTaskScope) error {
-	components := []string{"tenants", SharedTaskKey(scope.TenantID), "agents", SharedTaskKey(scope.AgentID),
-		"rooms", SharedTaskKey(scope.OriginRoomID), "tasks"}
+func (storage SharedTaskStorage) compactRoomComponents(scope SharedTaskScope) []string {
+	return []string{SharedTaskRoomKey(scope.TenantID, scope.AgentID, scope.OriginRoomID)}
+}
+
+func (storage SharedTaskStorage) legacyRoomComponents(scope SharedTaskScope) []string {
+	return []string{
+		"tenants", SharedTaskKey(scope.TenantID),
+		"agents", SharedTaskKey(scope.AgentID),
+		"rooms", SharedTaskKey(scope.OriginRoomID),
+		"tasks",
+	}
+}
+
+func sharedTaskRoomDir(baseRoot string, roomComponents []string) string {
+	parts := make([]string, 0, 1+len(roomComponents))
+	parts = append(parts, baseRoot)
+	parts = append(parts, roomComponents...)
+	return filepath.Join(parts...)
+}
+
+// prepareRoom makes the scope's resolved Room directories ready.
+func (storage SharedTaskStorage) prepareRoom(baseRoot string, roomComponents []string, scope SharedTaskScope) error {
+	components := slices.Clone(roomComponents)
 	if scope.Role == sharedTaskRoleAlterEgo {
 		components = append(components, scope.TaskID)
 	}
-	return ensureOwnedDirectories(storage.root, components)
+	return ensureOwnedDirectories(baseRoot, components)
+}
+
+func sameSharedTaskPath(left, right string) bool {
+	return sameSharedTaskPathForOS(left, right, runtime.GOOS)
+}
+
+func normalizeWindowsSharedTaskPath(value string) string {
+	value = finalpath.TrimWindowsExtendedPrefix(value)
+	slashed := strings.ReplaceAll(value, `\`, "/")
+	if strings.HasPrefix(slashed, "//") {
+		cleaned := path.Clean("/" + strings.TrimLeft(slashed, "/"))
+		return "/" + cleaned
+	}
+	cleaned := path.Clean(slashed)
+	if len(cleaned) == 2 && cleaned[1] == ':' && len(slashed) >= 3 && slashed[2] == '/' {
+		return cleaned + "/"
+	}
+	return cleaned
+}
+
+func sameSharedTaskPathForOS(left, right, goos string) bool {
+	if goos == "windows" {
+		return strings.EqualFold(normalizeWindowsSharedTaskPath(left), normalizeWindowsSharedTaskPath(right))
+	}
+	return filepath.Clean(left) == filepath.Clean(right)
+}
+
+type ownedDirectoryState int
+
+const (
+	ownedDirMissing ownedDirectoryState = iota
+	ownedDirReal
+	ownedDirConflict
+)
+
+// probeOwnedDirectory walks root and each component with os.Lstat so an
+// intermediate regular file, symlink, or Windows junction is detected on every
+// platform rather than collapsing into os.ErrNotExist.
+func probeOwnedDirectory(root string, components []string) (ownedDirectoryState, error) {
+	current := root
+	for index := -1; index < len(components); index++ {
+		if index >= 0 {
+			current = filepath.Join(current, components[index])
+		}
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return ownedDirMissing, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("%w: %w", ErrSharedTaskStorageUnavailable, err)
+		}
+		if !realDirectory(info) {
+			return ownedDirConflict, fmt.Errorf("%w: %s", ErrSharedTaskPathConflict, current)
+		}
+	}
+	return ownedDirReal, nil
+}
+
+// verifyOwnedDirectory validates root and every component as real directories.
+// When allowMissing is true, an absent directory is allowed while links, files,
+// and storage errors still fail.
+func verifyOwnedDirectory(root string, components []string, allowMissing bool) error {
+	state, err := probeOwnedDirectory(root, components)
+	if err != nil {
+		return err
+	}
+	if state == ownedDirMissing && !allowMissing {
+		return fmt.Errorf("%w: %w", ErrSharedTaskStorageUnavailable, os.ErrNotExist)
+	}
+	return nil
+}
+
+type sharedTaskRoomLayout int
+
+const (
+	sharedTaskRoomLayoutUnknown sharedTaskRoomLayout = iota
+	sharedTaskRoomLayoutLegacy
+	sharedTaskRoomLayoutCompact
+)
+
+func (s *ViewStore) registeredSharedTaskRoomLayout(ctx context.Context, scope SharedTaskScope, compactRoomDir, legacyRoomDir string) (sharedTaskRoomLayout, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registeredSharedTaskRoomLayoutLocked(ctx, scope, compactRoomDir, legacyRoomDir)
+}
+
+func (s *ViewStore) registeredSharedTaskRoomLayoutLocked(ctx context.Context, scope SharedTaskScope, compactRoomDir, legacyRoomDir string) (sharedTaskRoomLayout, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return sharedTaskRoomLayoutUnknown, err
+	}
+	if s.closed {
+		return sharedTaskRoomLayoutUnknown, ErrContextClosed
+	}
+	if s.db == nil {
+		return sharedTaskRoomLayoutUnknown, ErrSharedTaskStorageUnavailable
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT l.target_path
+		FROM shared_task_links l
+		JOIN shared_task_scopes s ON s.execution_context_key = l.execution_context_key
+		WHERE json_extract(s.scope_json,'$.tenant_id')=?
+			AND json_extract(s.scope_json,'$.agent_id')=?
+			AND json_extract(s.scope_json,'$.origin_room_id')=?`,
+		scope.TenantID, scope.AgentID, scope.OriginRoomID)
+	if err != nil {
+		return sharedTaskRoomLayoutUnknown, err
+	}
+	defer rows.Close()
+	layout := sharedTaskRoomLayoutUnknown
+	for rows.Next() {
+		var targetPath string
+		if err := rows.Scan(&targetPath); err != nil {
+			return sharedTaskRoomLayoutUnknown, err
+		}
+		parent := filepath.Dir(filepath.Clean(targetPath))
+		switch {
+		case sameSharedTaskPath(parent, legacyRoomDir):
+			layout = sharedTaskRoomLayoutLegacy
+		case layout == sharedTaskRoomLayoutUnknown && sameSharedTaskPath(parent, compactRoomDir):
+			layout = sharedTaskRoomLayoutCompact
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sharedTaskRoomLayoutUnknown, err
+	}
+	return layout, nil
+}
+
+// resolveSharedTaskRoom selects a sticky Room directory layout for scope.
+// Registered SQLite links take precedence so active Rooms never flip layouts or
+// depend on the alternate root; otherwise an existing real compact directory
+// wins, then an existing real legacy directory, and brand-new Rooms default to
+// compact. Storage, context, and path-conflict errors fail closed.
+func (s *ViewStore) resolveSharedTaskRoom(ctx context.Context, storage *SharedTaskStorage, scope SharedTaskScope) (string, []string, error) {
+	return s.resolveSharedTaskRoomWithLayout(ctx, storage, scope, s.registeredSharedTaskRoomLayout)
+}
+
+func (s *ViewStore) resolveSharedTaskRoomLocked(ctx context.Context, storage *SharedTaskStorage, scope SharedTaskScope) (string, []string, error) {
+	return s.resolveSharedTaskRoomWithLayout(ctx, storage, scope, s.registeredSharedTaskRoomLayoutLocked)
+}
+
+func (s *ViewStore) resolveSharedTaskRoomWithLayout(
+	ctx context.Context,
+	storage *SharedTaskStorage,
+	scope SharedTaskScope,
+	lookup func(context.Context, SharedTaskScope, string, string) (sharedTaskRoomLayout, error),
+) (string, []string, error) {
+	legacyRoot := storage.effectiveLegacyRoot()
+	legacyComponents := storage.legacyRoomComponents(scope)
+	legacyRoomDir := sharedTaskRoomDir(legacyRoot, legacyComponents)
+
+	compactComponents := storage.compactRoomComponents(scope)
+	compactRoomDir := sharedTaskRoomDir(storage.root, compactComponents)
+
+	layout, err := lookup(ctx, scope, compactRoomDir, legacyRoomDir)
+	if err != nil {
+		return "", nil, err
+	}
+	switch layout {
+	case sharedTaskRoomLayoutLegacy:
+		return legacyRoot, legacyComponents, nil
+	case sharedTaskRoomLayoutCompact:
+		return storage.root, compactComponents, nil
+	}
+
+	compactState, err := probeOwnedDirectory(storage.root, compactComponents)
+	if err != nil {
+		return "", nil, err
+	}
+	if compactState == ownedDirReal {
+		return storage.root, compactComponents, nil
+	}
+
+	legacyState, err := probeOwnedDirectory(legacyRoot, legacyComponents)
+	if err != nil {
+		return "", nil, err
+	}
+	if legacyState == ownedDirReal {
+		return legacyRoot, legacyComponents, nil
+	}
+
+	return storage.root, compactComponents, nil
 }
 
 // ensureOwnedDirectories creates root and each component as a private real
@@ -241,35 +462,41 @@ func (s *ViewStore) sharedTaskStorage() *SharedTaskStorage {
 	return s.shared.storage
 }
 
+type preparedSharedTask struct {
+	roomDir string
+	tasks   []string
+}
+
 // prepareSharedTask readies the scope's directories and reads the Room's
 // current Tasks. The caller holds s.mu through linkSharedTasks, so a Task
 // created meanwhile is either listed here or links itself into this View
 // once the View is ready.
-func (s *ViewStore) prepareSharedTask(scope SharedTaskScope) ([]string, error) {
+func (s *ViewStore) prepareSharedTask(ctx context.Context, scope SharedTaskScope) (preparedSharedTask, error) {
 	storage := s.sharedTaskStorage()
 	if storage == nil {
-		return nil, ErrSharedTaskStorageUnavailable
+		return preparedSharedTask{}, ErrSharedTaskStorageUnavailable
 	}
-	if err := storage.prepare(scope); err != nil {
-		return nil, err
-	}
-	names, err := listSharedTaskNames(storage.roomTasks(scope))
+	baseRoot, roomComponents, err := s.resolveSharedTaskRoomLocked(ctx, storage, scope)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSharedTaskStorageUnavailable, err)
+		return preparedSharedTask{}, err
 	}
-	return names, nil
+	if err := storage.prepareRoom(baseRoot, roomComponents, scope); err != nil {
+		return preparedSharedTask{}, err
+	}
+	roomDir := sharedTaskRoomDir(baseRoot, roomComponents)
+	names, err := listSharedTaskNames(roomDir)
+	if err != nil {
+		return preparedSharedTask{}, fmt.Errorf("%w: %w", ErrSharedTaskStorageUnavailable, err)
+	}
+	return preparedSharedTask{roomDir: roomDir, tasks: names}, nil
 }
 
 // linkSharedTasks registers the scope and links the Room's Tasks into the
 // published workspace. An alter_ego fails on a conflict at its own Task; a
 // conflict at any other Task is reported and the rest are linked. The caller
 // holds s.mu.
-func (s *ViewStore) linkSharedTasks(ctx context.Context, command View, workspace string, tasks []string) error {
+func (s *ViewStore) linkSharedTasks(ctx context.Context, command View, workspace string, prepared preparedSharedTask) error {
 	scope := *command.SharedTaskScope
-	storage := s.sharedTaskStorage()
-	if storage == nil {
-		return ErrSharedTaskStorageUnavailable
-	}
 	encoded, err := json.Marshal(scope)
 	if err != nil {
 		return err
@@ -279,15 +506,15 @@ func (s *ViewStore) linkSharedTasks(ctx context.Context, command View, workspace
 		return err
 	}
 	if scope.Role == sharedTaskRoleAlterEgo {
-		if err := s.ensureSharedTaskLink(ctx, command.ExecutionContextKey, workspace, scope.TaskID, storage.taskDirectory(scope, scope.TaskID), true); err != nil {
+		if err := s.ensureSharedTaskLink(ctx, command.ExecutionContextKey, workspace, scope.TaskID, filepath.Join(prepared.roomDir, scope.TaskID), true); err != nil {
 			return err
 		}
 	}
-	for _, taskID := range tasks {
+	for _, taskID := range prepared.tasks {
 		if scope.Role == sharedTaskRoleAlterEgo && taskID == scope.TaskID {
 			continue
 		}
-		err := s.ensureSharedTaskLink(ctx, command.ExecutionContextKey, workspace, taskID, storage.taskDirectory(scope, taskID), false)
+		err := s.ensureSharedTaskLink(ctx, command.ExecutionContextKey, workspace, taskID, filepath.Join(prepared.roomDir, taskID), false)
 		if errors.Is(err, ErrSharedTaskPathConflict) {
 			s.sharedTaskLogger().Warn("runner.shared_task.link_conflict", "execution_context_key", command.ExecutionContextKey,
 				"task_id", taskID, "role", scope.Role, "stage", "activation", "error", err)
@@ -339,7 +566,7 @@ func (s *ViewStore) sharedTaskLinkState(ctx context.Context, key, workspace, tas
 		return "", "", false, fmt.Errorf("%w: %s", ErrSharedTaskPathConflict, link)
 	}
 	current, err := os.Readlink(link)
-	if err != nil || filepath.Clean(current) != filepath.Clean(registered) {
+	if err != nil || !sameSharedTaskPath(current, registered) {
 		return "", "", false, fmt.Errorf("%w: %s", ErrSharedTaskPathConflict, link)
 	}
 	return link, registered, true, nil
@@ -362,7 +589,7 @@ func (s *ViewStore) ensureSharedTaskLink(ctx context.Context, key, workspaceDir,
 	if err != nil {
 		return err
 	}
-	if exists && registered == target {
+	if exists && sameSharedTaskPath(registered, target) {
 		return nil
 	}
 	if err := os.Mkdir(filepath.Dir(link), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -410,14 +637,26 @@ func (s *ViewStore) SharedTaskAccess(ctx context.Context, executionContextKey, v
 	if storage == nil {
 		return provider.SharedTaskAccess{}, ErrSharedTaskStorageUnavailable
 	}
+	baseRoot, roomComponents, err := s.resolveSharedTaskRoom(ctx, storage, *scope)
+	if err != nil {
+		return provider.SharedTaskAccess{}, err
+	}
+	verifyComponents := roomComponents
+	if scope.Role == sharedTaskRoleAlterEgo {
+		verifyComponents = append(slices.Clone(roomComponents), scope.TaskID)
+	}
+	if err := verifyOwnedDirectory(baseRoot, verifyComponents, true); err != nil {
+		return provider.SharedTaskAccess{}, err
+	}
+	roomDir := sharedTaskRoomDir(baseRoot, roomComponents)
 	if scope.Role == sharedTaskRoleAlterEgo {
 		return provider.SharedTaskAccess{
-			WritableTaskRoot:  storage.taskDirectory(*scope, scope.TaskID),
+			WritableTaskRoot:  filepath.Join(roomDir, scope.TaskID),
 			WritableTaskLink:  filepath.Join(sharedTaskPlayground, scope.TaskID),
-			ReadableTasksRoot: storage.roomTasks(*scope),
+			ReadableTasksRoot: roomDir,
 		}, nil
 	}
-	return provider.SharedTaskAccess{ReadableTasksRoot: storage.roomTasks(*scope)}, nil
+	return provider.SharedTaskAccess{ReadableTasksRoot: roomDir}, nil
 }
 
 func (s *ViewStore) sharedTaskLogger() *slog.Logger {
@@ -549,7 +788,17 @@ func (s *ViewStore) linkIntoSiblingTasks(key string, scope SharedTaskScope) {
 		logger.Warn("runner.shared_task.link_failed", "execution_context_key", key, "task_id", scope.TaskID, "role", scope.Role, "stage", "siblings", "error", err)
 		return
 	}
-	target := storage.taskDirectory(scope, scope.TaskID)
+	baseRoot, roomComponents, err := s.resolveSharedTaskRoomLocked(ctx, storage, scope)
+	if err != nil {
+		logger.Warn("runner.shared_task.link_failed", "execution_context_key", key, "task_id", scope.TaskID, "role", scope.Role, "stage", "siblings", "error", err)
+		return
+	}
+	taskComponents := append(slices.Clone(roomComponents), scope.TaskID)
+	if err := verifyOwnedDirectory(baseRoot, taskComponents, false); err != nil {
+		logger.Warn("runner.shared_task.link_failed", "execution_context_key", key, "task_id", scope.TaskID, "role", scope.Role, "stage", "siblings", "error", err)
+		return
+	}
+	target := filepath.Join(sharedTaskRoomDir(baseRoot, roomComponents), scope.TaskID)
 	for _, sibling := range siblings {
 		record, err := s.read(ctx, sibling)
 		// An unready View links every Task of its Room when it is next applied.
@@ -649,16 +898,27 @@ type metaDiscoveryProgress struct {
 	reported map[string]bool
 	failing  bool
 	// The last full pass that linked every listed Task.
-	workspace string
-	linked    []string
-	verified  time.Time
+	workspace      string
+	baseRoot       string
+	roomComponents []string
+	roomDir        string
+	linked         []string
+	verified       time.Time
+}
+
+func (p *metaDiscoveryProgress) markFailing() {
+	p.failing = true
+	p.baseRoot = ""
+	p.roomComponents = nil
+	p.roomDir = ""
+	p.verified = time.Time{}
 }
 
 // current reports, without s.mu, that the last full pass linked exactly these
 // Tasks and that every link still points at its Task. A full pass runs at
 // least every sharedTaskFullCheckInterval, which also catches a moved workspace.
-func (p *metaDiscoveryProgress) current(names []string, scope SharedTaskScope, storage *SharedTaskStorage, now time.Time) bool {
-	if p.workspace == "" || now.Sub(p.verified) >= sharedTaskFullCheckInterval || !slices.Equal(p.linked, names) {
+func (p *metaDiscoveryProgress) current(names []string, roomDir string, now time.Time) bool {
+	if p.workspace == "" || !sameSharedTaskPath(p.roomDir, roomDir) || now.Sub(p.verified) >= sharedTaskFullCheckInterval || !slices.Equal(p.linked, names) {
 		return false
 	}
 	for _, taskID := range names {
@@ -668,7 +928,7 @@ func (p *metaDiscoveryProgress) current(names []string, scope SharedTaskScope, s
 			return false
 		}
 		target, err := os.Readlink(link)
-		if err != nil || filepath.Clean(target) != filepath.Clean(storage.taskDirectory(scope, taskID)) {
+		if err != nil || !sameSharedTaskPath(target, filepath.Join(roomDir, taskID)) {
 			return false
 		}
 	}
@@ -684,23 +944,52 @@ func (s *ViewStore) discoverMetaTasks(ctx context.Context, key string, scope Sha
 		return false
 	}
 	logger := s.sharedTaskLogger()
-	names, err := listSharedTaskNames(storage.roomTasks(scope))
+	now := time.Now()
+	var (
+		baseRoot       string
+		roomComponents []string
+		roomDir        string
+	)
+	if progress.baseRoot != "" && !progress.failing && now.Sub(progress.verified) < sharedTaskFullCheckInterval {
+		baseRoot, roomComponents, roomDir = progress.baseRoot, progress.roomComponents, progress.roomDir
+	} else {
+		var err error
+		baseRoot, roomComponents, err = s.resolveSharedTaskRoom(ctx, storage, scope)
+		if errors.Is(err, ErrContextClosed) || ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			if !progress.failing {
+				logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "resolve", "error", err)
+			}
+			progress.markFailing()
+			return true
+		}
+		roomDir = sharedTaskRoomDir(baseRoot, roomComponents)
+	}
+	if err := verifyOwnedDirectory(baseRoot, roomComponents, false); err != nil {
+		if !progress.failing {
+			logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "verify", "error", err)
+		}
+		progress.markFailing()
+		return true
+	}
+	names, err := listSharedTaskNames(roomDir)
 	if err != nil {
 		if !progress.failing {
 			logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "list", "error", err)
 		}
-		progress.failing = true
+		progress.markFailing()
 		return true
 	}
 	if progress.failing {
 		logger.Info("runner.shared_task.discovery_recovered", "execution_context_key", key, "role", scope.Role)
 		progress.failing = false
 	}
-	now := time.Now()
-	if progress.current(names, scope, storage, now) {
+	if progress.current(names, roomDir, now) {
 		return true
 	}
-	workspace, results, err := s.linkMetaTasks(ctx, key, scope, names, storage)
+	workspace, results, err := s.linkMetaTasks(ctx, key, scope, names, roomDir)
 	if errors.Is(err, errMetaDiscoveryStopped) {
 		return false
 	}
@@ -722,7 +1011,7 @@ func (s *ViewStore) discoverMetaTasks(ctx context.Context, key string, scope Sha
 			delete(progress.reported, taskID)
 		}
 	}
-	progress.workspace, progress.linked, progress.verified = workspace, nil, now
+	progress.workspace, progress.baseRoot, progress.roomComponents, progress.roomDir, progress.linked, progress.verified = workspace, baseRoot, roomComponents, roomDir, nil, now
 	if !slices.ContainsFunc(results, func(err error) bool { return err != nil }) {
 		progress.linked = names
 	}
@@ -748,7 +1037,7 @@ func (s *ViewStore) metaViewActive(ctx context.Context, key string, scope Shared
 // linkMetaTasks makes every listed Task's entry current under one s.mu hold.
 // Each check is idempotent, so an entry removed from the workspace returns on
 // the next pass. It reports the workspace and one result per Task.
-func (s *ViewStore) linkMetaTasks(ctx context.Context, key string, scope SharedTaskScope, taskIDs []string, storage *SharedTaskStorage) (string, []error, error) {
+func (s *ViewStore) linkMetaTasks(ctx context.Context, key string, scope SharedTaskScope, taskIDs []string, roomDir string) (string, []error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
@@ -766,7 +1055,7 @@ func (s *ViewStore) linkMetaTasks(ctx context.Context, key string, scope SharedT
 	}
 	results := make([]error, len(taskIDs))
 	for index, taskID := range taskIDs {
-		results[index] = s.ensureSharedTaskLink(ctx, key, record.WorkspacePath, taskID, storage.taskDirectory(scope, taskID), false)
+		results[index] = s.ensureSharedTaskLink(ctx, key, record.WorkspacePath, taskID, filepath.Join(roomDir, taskID), false)
 	}
 	return record.WorkspacePath, results, nil
 }

@@ -39,10 +39,30 @@ func TestMacCGQueryEmbeddedSwiftMatchesWindowShareQueryHandler(t *testing.T) {
 		t.Fatal("shared query-daemon block drifted between linger-window-share.swift and mac_cg_query_darwin.swift")
 	}
 
+	wsTakeoverPath := filepath.Join("..", "..", "..", "..", "..", "desktop", "packaging", "mac", "DesktopTakeover.swift")
+	wsTakeoverRaw, err := os.ReadFile(wsTakeoverPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", wsTakeoverPath, err)
+	}
+	wsTakeoverSrc := string(wsTakeoverRaw)
+
 	for _, forbidden := range []string{"ScreenCaptureKit", "SCStream", "NSApplication.shared"} {
 		if strings.Contains(embeddedSrc, forbidden) {
 			t.Fatalf("mac_cg_query_darwin.swift must not reference %q", forbidden)
 		}
+		if strings.Contains(wsTakeoverSrc, forbidden) {
+			t.Fatalf("DesktopTakeover.swift must not reference %q", forbidden)
+		}
+	}
+	if strings.Contains(embeddedSrc, "desktop_takeover_v1") || strings.Contains(embeddedSrc, "macCGQueryDesktopTakeoverCapability") {
+		t.Fatal("mac_cg_query_darwin.swift fallback must not advertise desktop_takeover_v1")
+	}
+	if strings.Contains(embeddedSrc, "@main") {
+		t.Fatal("mac_cg_query_darwin.swift is compiled as a single-file script and must use top-level entry point instead of @main")
+	}
+	if !strings.Contains(wsSrc, "extraCapabilities: [macCGQueryDesktopTakeoverCapability]") ||
+		!strings.Contains(wsSrc, "extraHandler: handleMacDesktopTakeoverQueryOp") {
+		t.Fatal("linger-window-share.swift must pass desktop takeover capability and handler to runMacCGQueryDaemon")
 	}
 	if !strings.Contains(embeddedSrc, "(w[kCGWindowIsOnscreen as String] as? Bool) == true") {
 		t.Fatal("queryWindowDisplayInfo must treat omitted kCGWindowIsOnscreen as off-screen")
@@ -93,6 +113,13 @@ func TestMacCGQueryEmbeddedSwiftMatchesWindowShareQueryHandler(t *testing.T) {
 		`"window_mismatch"`,
 		`"tree_truncated"`,
 		"insetBy(dx: -4, dy: -4).contains(pt)",
+	} {
+		if !strings.Contains(embeddedSrc, want) {
+			t.Fatalf("mac_cg_query_darwin.swift missing AX safety invariant %q", want)
+		}
+	}
+	// Verify desktop takeover frontmost/occlusion safety invariants in DesktopTakeover.swift.
+	for _, want := range []string{
 		"CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.0, true)",
 		"queryLiveFrontmostApplication(",
 		`"com.apple.dock"`,
@@ -100,8 +127,8 @@ func TestMacCGQueryEmbeddedSwiftMatchesWindowShareQueryHandler(t *testing.T) {
 		`"com.apple.windowmanager"`,
 		"AXUIElementCopyElementAtPosition(",
 	} {
-		if !strings.Contains(embeddedSrc, want) {
-			t.Fatalf("mac_cg_query_darwin.swift missing AX/frontmost safety invariant %q", want)
+		if !strings.Contains(wsTakeoverSrc, want) {
+			t.Fatalf("DesktopTakeover.swift missing frontmost/occlusion safety invariant %q", want)
 		}
 	}
 }

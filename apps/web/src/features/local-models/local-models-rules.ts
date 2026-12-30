@@ -297,14 +297,44 @@ function memoryShortfallBytes(model: LocalModel): number {
   return reason?.need_bytes ?? model.memory_bytes;
 }
 
+function orderGroupVariants(members: ModelEntry[], isInklingGroup: boolean) {
+  members.sort((a, b) => compareGroupVariants(a, b, isInklingGroup));
+  const first = members[0];
+  if (
+    first?.status !== "unavailable" ||
+    first.model.availability.downloadable ||
+    blockedReason(first.model) !== "unsupported"
+  )
+    return members;
+
+  // A driver or runtime error alone doesn't establish that an upgrade
+  // would suffice. Ranks are comparable only within one reported group.
+  const leaders = members.filter(({ model }) => model.suitability_rank === 1);
+  const [preferred] = leaders;
+  if (
+    leaders.length === 1 &&
+    preferred?.model.group_id &&
+    preferred.model.availability.downloadable &&
+    preferred.model.availability.reason?.code === "MEMORY_INSUFFICIENT" &&
+    members.every(
+      ({ model }) =>
+        model.group_id === preferred.model.group_id &&
+        model.suitability_rank !== undefined &&
+        model.fit === "none",
+    )
+  ) {
+    return [preferred, ...members.filter((entry) => entry !== preferred)];
+  }
+  return members;
+}
+
 /**
  * Picks the best Inkling 2 Mini entry from a Computer's library for the
  * featured spotlight: highest status first, then better hardware fit, then the
  * catalog's per-tier pick (`best_for_tier`), then Computer `best_for_host` /
  * `recommended` / `suitability_rank`, falling back to `fallbackInklingRank`
- * only for older Computers that omit structured ranks. When all variants are
- * unavailable, actionable driver/runtime upgrades come first, followed by the
- * smallest memory shortfall.
+ * only for older Computers that omit structured ranks. Blocked variants use
+ * the same explanation as other Model Market cards.
  */
 export function featuredInklingEntry(
   entries: readonly ModelEntry[],
@@ -314,8 +344,7 @@ export function featuredInklingEntry(
       isInkling2MiniModelId(entry.model.id) ||
       entry.model.group_id === "inkling-2-mini",
   );
-  if (matching.length <= 1) return matching[0];
-  return [...matching].sort((a, b) => compareGroupVariants(a, b, true))[0];
+  return orderGroupVariants(matching, true)[0];
 }
 
 /**
@@ -458,12 +487,7 @@ export function buildModelGroups(
 
   for (const [key, members] of grouped.entries()) {
     const isInklingGroup = key === FEATURED_INKLING_GROUP_KEY;
-    const ordered =
-      members.length > 1
-        ? [...members].sort((a, b) =>
-            compareGroupVariants(a, b, isInklingGroup),
-          )
-        : members;
+    const ordered = orderGroupVariants(members, isInklingGroup);
     const best = ordered[0]!;
     const extraActive = ordered
       .slice(1)

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmod,
   link,
@@ -192,26 +192,35 @@ async function repairCorruptBrowserTakeoverSecret(
  * Returns the deterministic private local IPC endpoint for TeamHub <-> Daemon
  * browser takeover & live viewport communication:
  * - macOS / Linux: a private Unix socket path (`<instanceRoot>/run/bt.sock`,
- *   falling back to a short user-owned directory under `tempDir` when it would
- *   exceed the 100-byte `sun_path` budget).
- * - Windows: a deterministic Named Pipe (`\\.\pipe\linger-bt-<32hex>`), secured
- *   with an owner-only DACL by the Computer Daemon and verified by server PID
- *   owner SID on TeamHub.
+ *   falling back to a short user-owned directory under `tempDir` keyed with an
+ *   HMAC-SHA256 of `root` using `secret` when it would exceed the 100-byte
+ *   `sun_path` budget).
+ * - Windows: a secret-keyed Named Pipe (`\\.\pipe\linger-bt-<32hex>` derived
+ *   via HMAC-SHA256(secret, normalizedRoot)) so another local user cannot
+ *   predict and pre-create (squat) the pipe name before the daemon starts,
+ *   secured with an owner-only DACL by the Computer Daemon and verified by
+ *   server PID owner SID on TeamHub.
  */
 export function browserTakeoverSocketPath(
   root: string,
   options: {
     readonly platform?: NodeJS.Platform;
     readonly tempDir?: string;
+    readonly secret?: string;
   } = {},
 ): string | undefined {
   const platform = options.platform ?? process.platform;
   if (platform === "win32") {
+    if (!options.secret || !validBrowserTakeoverSecret(options.secret)) {
+      throw new Error(
+        "browserTakeoverSocketPath requires a valid takeover secret on win32",
+      );
+    }
     const normalizedRoot = path.win32
       .resolve(root)
       .replace(/\\/g, "/")
       .toLowerCase();
-    const digest = createHash("sha256")
+    const digest = createHmac("sha256", options.secret)
       .update(normalizedRoot)
       .digest("hex")
       .slice(0, 32);
@@ -223,7 +232,12 @@ export function browserTakeoverSocketPath(
   if (Buffer.byteLength(primary, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
     return primary;
   }
-  const digest = createHash("sha256")
+  if (!options.secret || !validBrowserTakeoverSecret(options.secret)) {
+    throw new Error(
+      "browserTakeoverSocketPath requires a valid takeover secret for tempDir fallback",
+    );
+  }
+  const digest = createHmac("sha256", options.secret)
     .update(resolvedRoot)
     .digest("hex")
     .slice(0, 12);
@@ -248,12 +262,19 @@ export async function ensureBrowserTakeoverBridgeEnv(
   } = {},
 ): Promise<BrowserTakeoverBridgeEnv | undefined> {
   const platform = options.platform ?? process.platform;
-  const socket = browserTakeoverSocketPath(root, options);
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") {
+    return undefined;
+  }
+  const secret = await ensureBrowserTakeoverSecret(root);
+  const socket = browserTakeoverSocketPath(root, {
+    platform,
+    tempDir: options.tempDir,
+    secret,
+  });
   if (!socket) return undefined;
   if (platform !== "win32") {
     await privateDirectory(path.dirname(socket));
   }
-  const secret = await ensureBrowserTakeoverSecret(root);
   return {
     LINGER_BROWSER_TAKEOVER_SOCKET: socket,
     LINGER_BROWSER_TAKEOVER_SECRET: secret,
@@ -424,9 +445,7 @@ export async function initializeInstance(
           throw new Error(`Port ${options.port} is occupied or unavailable`);
         const port =
           options.port ??
-          (await freePort(reserved, {
-            preferred: defaultPreferredWebPort(),
-          }));
+          (await freePort(reserved, { preferred: defaultPreferredWebPort() }));
         const releaseDir = options.releaseDir
           ? path.resolve(options.releaseDir)
           : "";

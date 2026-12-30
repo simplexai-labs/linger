@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -303,9 +302,9 @@ func (op *codexOperation) openThread(ctx context.Context, expectedProvider strin
 		config["tool_output_token_limit"] = limit
 	}
 	hooks := map[string]any{}
-	// Codex runs a Windows command under PowerShell, whose quoting the shell
-	// text rule does not describe.
-	if spec.ShellTextHook != "" && runtime.GOOS != "windows" {
+	// On POSIX, Codex runs shell commands under bash/zsh; on Windows it runs
+	// PowerShell and invokes the hook's commandWindows entry (--shell powershell).
+	if spec.ShellTextHook != "" {
 		hooks["PreToolUse"] = permission.CodexShellTextHooks(spec.ShellTextHook)
 	}
 	if hook := spec.CodexPermissionHook; hook != nil {

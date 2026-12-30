@@ -351,6 +351,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_engine_auto_update",
         "local_models_inactive",
         "self_hosted_models",
         "byok_concurrency",
@@ -4158,6 +4159,11 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 64,
+        },
+        engine_auto_update_enabled: {
+          description:
+            "True only when automatic engine maintenance is active and supported.",
+          type: "boolean",
         },
         host: {
           description: "Present when available.",

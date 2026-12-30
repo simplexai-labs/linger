@@ -9,10 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilepush"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
@@ -197,7 +195,7 @@ func (a *App) startBrowserTakeoverAlerts(push *mobilepush.Worker) {
 // card and collapse it to a single-line receipt on settlement.
 func (a *App) startBrowserTakeoverLifecycle() {
 	cfg := a.cfg.Mobile
-	if !liveViewportBridgeConfigured(cfg) || a.typedCards == nil || a.pool == nil {
+	if !liveViewportBridgeConfigured(cfg) || a.typedCards == nil {
 		return
 	}
 	consumer := &takeoverLifecycleConsumer{
@@ -227,11 +225,13 @@ type takeoverLifecycleConsumer struct {
 	initialRetry           time.Duration
 	maxRetry               time.Duration
 
-	syncedSeq     uint64
-	hasSynced     bool
-	pendingActive *takeoverLifecycleActive
-	pendingEnded  map[string]pendingTakeoverSettlement
-	retry         time.Duration
+	syncedSeq           uint64
+	hasSynced           bool
+	lastEnsuredActiveID string
+	lastLegacyEndedID   string
+	pendingActive       *takeoverLifecycleActive
+	pendingEnded        map[string]pendingTakeoverSettlement
+	retry               time.Duration
 }
 
 func (c *takeoverLifecycleConsumer) run(ctx context.Context) {
@@ -275,9 +275,13 @@ func (c *takeoverLifecycleConsumer) mergeEnded(ev pendingTakeoverSettlement) {
 	if c.pendingActive != nil && c.pendingActive.ID == ev.ID {
 		c.pendingActive = nil
 	}
+	if c.lastEnsuredActiveID == ev.ID {
+		c.lastEnsuredActiveID = ""
+	}
 }
 
 func (c *takeoverLifecycleConsumer) mergeSnapshot(snap takeoverLifecycleSnapshot) {
+	daemonRestarted := c.hasSynced && snap.Sequence < c.syncedSeq
 	if len(snap.EndedEvents) > 0 {
 		for _, ev := range snap.EndedEvents {
 			c.mergeEnded(pendingTakeoverSettlement{
@@ -287,19 +291,29 @@ func (c *takeoverLifecycleConsumer) mergeSnapshot(snap takeoverLifecycleSnapshot
 			})
 		}
 	} else if snap.Ended != nil && snap.Ended.ID != "" {
-		c.mergeEnded(pendingTakeoverSettlement{
-			ID:            snap.Ended.ID,
-			Status:        snap.Ended.Status,
-			StoppedByUser: snap.Ended.StoppedByUser,
-		})
+		unseen := !c.hasSynced || daemonRestarted ||
+			(snap.Ended.Sequence > 0 && snap.Ended.Sequence > c.syncedSeq) ||
+			(snap.Ended.Sequence == 0 && snap.Ended.ID != c.lastLegacyEndedID)
+		if unseen {
+			if snap.Ended.Sequence == 0 {
+				c.lastLegacyEndedID = snap.Ended.ID
+			}
+			c.mergeEnded(pendingTakeoverSettlement{
+				ID:            snap.Ended.ID,
+				Status:        snap.Ended.Status,
+				StoppedByUser: snap.Ended.StoppedByUser,
+			})
+		}
 	}
 	if snap.Active != nil && snap.Active.ID != "" && snap.Active.RunID != "" && !snap.Active.OriginatedFromObserve {
-		if _, alreadyEnded := c.pendingEnded[snap.Active.ID]; !alreadyEnded {
+		if _, alreadyEnded := c.pendingEnded[snap.Active.ID]; !alreadyEnded &&
+			(snap.Active.ID != c.lastEnsuredActiveID || daemonRestarted) {
 			activeCopy := *snap.Active
 			c.pendingActive = &activeCopy
 		}
 	} else {
 		c.pendingActive = nil
+		c.lastEnsuredActiveID = ""
 	}
 }
 
@@ -331,6 +345,7 @@ func (c *takeoverLifecycleConsumer) flushPending(ctx context.Context) bool {
 				c.logger.Warn("mobile.takeover_card_ensure_failed", "takeover_id", c.pendingActive.ID, "error", err)
 			}
 		} else {
+			c.lastEnsuredActiveID = c.pendingActive.ID
 			c.pendingActive = nil
 		}
 	}
@@ -435,34 +450,14 @@ func (a *App) ensureTakeoverCardForLifecycle(ctx context.Context, active takeove
 	if active.OriginatedFromObserve {
 		return nil
 	}
-	target, err := store.New(a.pool).GetBrowserTakeoverCardTarget(ctx, active.RunID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	taskID := active.TaskID
-	if taskID == "" {
-		taskID = target.TaskID
-	}
-	agentActorID := target.AgentActorID
-	if agentActorID == "" {
-		agentActorID = active.AgentActorID
-	}
-	_, err = a.typedCards.EnsureBrowserTakeoverDecision(
+	_, err := a.typedCards.EnsureBrowserTakeoverDecisionForRun(
 		ctx,
-		target.TenantID,
-		target.RoomID,
-		agentActorID,
-		target.OwnerActorID,
 		active.RunID,
-		taskID,
 		typedcard.BrowserTakeoverDecision{
 			TakeoverID:   active.ID,
-			AgentActorID: agentActorID,
+			AgentActorID: active.AgentActorID,
 			RunID:        active.RunID,
-			TaskID:       taskID,
+			TaskID:       active.TaskID,
 			SessionID:    active.SessionID,
 			Origin:       active.Origin,
 			Kind:         active.Kind,

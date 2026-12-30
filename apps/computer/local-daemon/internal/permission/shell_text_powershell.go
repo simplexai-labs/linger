@@ -41,7 +41,8 @@ type psTokenKind uint8
 
 const (
 	psTokenBare psTokenKind = iota
-	psTokenQuoted
+	psTokenSingleQuoted
+	psTokenDoubleQuoted
 )
 
 type psToken struct {
@@ -52,6 +53,18 @@ type psToken struct {
 	hasEscapedBareQuote       bool
 }
 
+func (t psToken) isQuoted() bool {
+	return t.kind != psTokenBare
+}
+
+func (t psToken) isSingleQuoted() bool {
+	return t.kind == psTokenSingleQuoted
+}
+
+func (t psToken) isBare(text string) bool {
+	return t.kind == psTokenBare && t.text == text
+}
+
 type psDoubleQuote struct {
 	text            string
 	hasEscapedQuote bool
@@ -59,10 +72,19 @@ type psDoubleQuote struct {
 
 type psSegment struct {
 	pipelineID         int
+	fromPipe           bool
+	toPipe             bool
 	tokens             []psToken
 	singleQuotes       []string
 	doubleQuotes       []psDoubleQuote
 	hasCorruptedDollar bool
+}
+
+type psScanResult struct {
+	segments              []psSegment
+	hasUnquotedHeredoc    bool
+	hasUnquotedPosixChain bool
+	hasUnquotedDevNull    bool
 }
 
 // PowerShellTextProblem reports a refusal reason when a PowerShell command
@@ -72,14 +94,24 @@ type psSegment struct {
 // passes embedded double quotes in native teamhub arguments that Windows
 // PowerShell 5.1 strips before teamhub reads them. Clean commands return "".
 func PowerShellTextProblem(command string, powerShell51 bool) string {
-	if !strings.Contains(strings.ToLower(command), "teamhub") ||
-		(!strings.Contains(command, "<<") && !strings.Contains(command, "$") && (!powerShell51 || !strings.Contains(command, `"`))) {
+	if !mayHavePowerShellTeamHubTextProblem(command, powerShell51) {
 		return ""
 	}
-	segments, hasUnquotedHeredoc := scanPowerShellSegments(command)
+	return powerShellTextProblemFromScan(command, scanPowerShellSegments(command), powerShell51)
+}
+
+func mayHavePowerShellTeamHubTextProblem(command string, powerShell51 bool) bool {
+	return strings.Contains(strings.ToLower(command), "teamhub") &&
+		(strings.Contains(command, "<<") || strings.Contains(command, "$") || (powerShell51 && strings.Contains(command, `"`)))
+}
+
+func powerShellTextProblemFromScan(command string, scan psScanResult, powerShell51 bool) string {
+	if !mayHavePowerShellTeamHubTextProblem(command, powerShell51) {
+		return ""
+	}
 	var teamHubSegments []psSegment
 	teamHubPipelines := map[int]bool{}
-	for _, segment := range segments {
+	for _, segment := range scan.segments {
 		if hasPowerShellTeamHubInvocation(segment.tokens) {
 			teamHubSegments = append(teamHubSegments, segment)
 			teamHubPipelines[segment.pipelineID] = true
@@ -88,10 +120,10 @@ func PowerShellTextProblem(command string, powerShell51 bool) string {
 	if len(teamHubSegments) == 0 {
 		return ""
 	}
-	if hasUnquotedHeredoc {
+	if scan.hasUnquotedHeredoc {
 		return PowerShellHeredocMessage
 	}
-	for _, segment := range segments {
+	for _, segment := range scan.segments {
 		if teamHubPipelines[segment.pipelineID] && segment.hasCorruptedDollar {
 			return PowerShellDollarMessage
 		}
@@ -273,9 +305,8 @@ func skipPSSubexpression(script string, start int) int {
 	return i
 }
 
-func scanPowerShellSegments(script string) ([]psSegment, bool) {
-	var segments []psSegment
-	hasUnquotedHeredoc := false
+func scanPowerShellSegments(script string) psScanResult {
+	var res psScanResult
 	pipelineID := 0
 	current := psSegment{pipelineID: pipelineID}
 	var tokenText strings.Builder
@@ -287,6 +318,7 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 	afterPipe := false
 	scriptBlockDepth := 0
 	literalBraceDepth := 0
+	literalBracketDepth := 0
 
 	flushToken := func() {
 		if !inToken {
@@ -313,16 +345,20 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			kind: psTokenBare,
 		})
 	}
-	flushSegment := func(endPipeline bool) {
+	flushSegment := func(endPipeline, nextFromPipe bool) {
 		flushToken()
 		literalBraceDepth = 0
+		literalBracketDepth = 0
 		if len(current.tokens) > 0 || len(current.singleQuotes) > 0 || len(current.doubleQuotes) > 0 || current.hasCorruptedDollar {
-			segments = append(segments, current)
+			if nextFromPipe {
+				current.toPipe = true
+			}
+			res.segments = append(res.segments, current)
 		}
 		if endPipeline {
 			pipelineID++
 		}
-		current = psSegment{pipelineID: pipelineID}
+		current = psSegment{pipelineID: pipelineID, fromPipe: nextFromPipe}
 	}
 
 	for i := 0; i < len(script); i++ {
@@ -342,6 +378,13 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				i = end - 1
 				continue
 			}
+		}
+		if !inToken && strings.HasPrefix(script[i:], "<#") {
+			if end := strings.Index(script[i+2:], "#>"); end >= 0 {
+				i += 2 + end + 1
+				continue
+			}
+			break
 		}
 		if ch == '#' && !inToken {
 			nl := strings.IndexByte(script[i:], '\n')
@@ -367,6 +410,9 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				if r == '"' {
 					tokenHasEscapedBareQuote = true
 				}
+				if inToken && tokenKind == psTokenSingleQuoted {
+					tokenKind = psTokenDoubleQuoted
+				}
 				tokenText.WriteRune(r)
 				inToken = true
 				afterPipe = false
@@ -377,25 +423,69 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 		if ch == '\n' {
 			// PowerShell allows a newline directly after a pipe operator to
 			// continue the same pipeline on the next line.
-			flushSegment(!afterPipe)
+			flushSegment(!afterPipe, afterPipe)
 			continue
 		}
 		if ch == ';' || ch == '|' {
 			if ch == '|' && i+1 < len(script) && (script[i+1] == '|' || script[i+1] == '&') {
 				endPipeline := script[i+1] == '|'
-				flushSegment(endPipeline)
+				if endPipeline {
+					res.hasUnquotedPosixChain = true
+				}
+				flushSegment(endPipeline, !endPipeline)
 				afterPipe = !endPipeline
 				i++
 			} else {
-				flushSegment(ch == ';')
-				afterPipe = ch == '|'
+				isPipe := ch == '|'
+				flushSegment(!isPipe, isPipe)
+				afterPipe = isPipe
 			}
+			continue
+		}
+		if ch == '&' {
+			if i+1 < len(script) && script[i+1] == '&' {
+				res.hasUnquotedPosixChain = true
+				flushSegment(true, false)
+				afterPipe = false
+				i++
+				continue
+			}
+			if i+1 < len(script) && script[i+1] == '>' {
+				flushToken()
+				afterPipe = false
+				nextIdx, isDevNull := consumePSRedirect(script, i+1)
+				if isDevNull {
+					res.hasUnquotedDevNull = true
+				}
+				i = nextIdx - 1
+				continue
+			}
+			// In PowerShell, bare '&' is the call operator (for example & teamhub ...).
+			afterPipe = false
+			pushBareToken("&")
+			continue
+		}
+		if ch == '>' {
+			// Discard a bare stream selector (1..6 or *) so redirections like
+			// 2>$null do not add stray positional arguments.
+			if inToken && tokenKind == psTokenBare && isPSRedirectStreamPrefix(tokenText.String()) {
+				tokenText.Reset()
+				inToken = false
+			} else {
+				flushToken()
+			}
+			afterPipe = false
+			nextIdx, isDevNull := consumePSRedirect(script, i)
+			if isDevNull {
+				res.hasUnquotedDevNull = true
+			}
+			i = nextIdx - 1
 			continue
 		}
 		afterPipe = false
 		if ch == '{' {
 			if !inToken && !hasPowerShellTeamHubInvocation(current.tokens) {
-				flushSegment(true)
+				flushSegment(true, false)
 				scriptBlockDepth++
 				continue
 			}
@@ -413,11 +503,29 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			}
 			if scriptBlockDepth > 0 {
 				scriptBlockDepth--
-				flushSegment(true)
+				flushSegment(true, false)
 				continue
 			}
 			tokenText.WriteByte(ch)
 			inToken = true
+			continue
+		}
+		if ch == '[' {
+			literalBracketDepth++
+			tokenText.WriteByte(ch)
+			inToken = true
+			continue
+		}
+		if ch == ']' {
+			if literalBracketDepth > 0 {
+				literalBracketDepth--
+			}
+			tokenText.WriteByte(ch)
+			inToken = true
+			continue
+		}
+		if ch == ',' && literalBraceDepth == 0 && literalBracketDepth == 0 {
+			pushBareToken(",")
 			continue
 		}
 		if strings.HasPrefix(script[i:], "$(") {
@@ -425,6 +533,11 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				current.hasCorruptedDollar = true
 			}
 			pushBareToken("$(")
+			i++
+			continue
+		}
+		if strings.HasPrefix(script[i:], "@(") {
+			pushBareToken("@(")
 			i++
 			continue
 		}
@@ -437,20 +550,10 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			flushToken()
 			continue
 		}
-		if ch == '&' {
-			if i+1 < len(script) && script[i+1] == '&' {
-				flushSegment(true)
-				i++
-				continue
-			}
-			// In PowerShell, bare '&' is the call operator (for example & teamhub ...).
-			pushBareToken("&")
-			continue
-		}
 		if strings.HasPrefix(script[i:], "<<") && !strings.HasPrefix(script[i:], "<<<") {
 			flushToken()
 			if loc := psPosixHeredocPattern.FindStringIndex(script[i:]); loc != nil {
-				hasUnquotedHeredoc = true
+				res.hasUnquotedHeredoc = true
 				i += loc[1] - 1
 				continue
 			}
@@ -476,7 +579,7 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			current.singleQuotes = append(current.singleQuotes, innerText)
 			tokenText.WriteString(innerText)
 			if !inToken {
-				tokenKind = psTokenQuoted
+				tokenKind = psTokenSingleQuoted
 			}
 			inToken = true
 			continue
@@ -538,8 +641,8 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				tokenHasBackslashQuoteBoundary = true
 			}
 			tokenText.WriteString(innerText)
-			if !inToken {
-				tokenKind = psTokenQuoted
+			if !inToken || tokenKind == psTokenSingleQuoted {
+				tokenKind = psTokenDoubleQuoted
 			}
 			inToken = true
 			continue
@@ -547,14 +650,101 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 		if ch == '$' && isPowerShellCorruptedDollarAt(script, i) {
 			current.hasCorruptedDollar = true
 		}
+		if inToken && tokenKind == psTokenSingleQuoted {
+			tokenKind = psTokenDoubleQuoted
+		}
 		tokenText.WriteByte(ch)
 		inToken = true
 	}
-	flushSegment(true)
-	return segments, hasUnquotedHeredoc
+	flushSegment(true, false)
+	return res
 }
 
-func hasPowerShellTeamHubInvocation(tokens []psToken) bool {
+func isPSRedirectStreamPrefix(s string) bool {
+	if len(s) != 1 {
+		return false
+	}
+	c := s[0]
+	return (c >= '1' && c <= '6') || c == '*'
+}
+
+// consumePSRedirect consumes a PowerShell output redirection operator starting
+// at '>' (index pos) and its immediately following target word, reporting
+// whether that target is POSIX /dev/null.
+func consumePSRedirect(script string, pos int) (int, bool) {
+	i := pos + 1
+	if i < len(script) && script[i] == '>' {
+		i++
+	}
+	// Stream merge such as 2>&1 is not a file path target.
+	if i < len(script) && script[i] == '&' {
+		i++
+		for i < len(script) && script[i] >= '0' && script[i] <= '9' {
+			i++
+		}
+		return i, false
+	}
+	for i < len(script) && (script[i] == ' ' || script[i] == '\t') {
+		i++
+	}
+	if i >= len(script) {
+		return i, false
+	}
+	var target strings.Builder
+	switch script[i] {
+	case '\'':
+		i++
+		for i < len(script) {
+			if script[i] == '\'' {
+				if i+1 < len(script) && script[i+1] == '\'' {
+					target.WriteByte('\'')
+					i += 2
+					continue
+				}
+				i++
+				break
+			}
+			target.WriteByte(script[i])
+			i++
+		}
+	case '"':
+		i++
+		for i < len(script) {
+			if script[i] == '`' && i+1 < len(script) {
+				r, size := utf8.DecodeRuneInString(script[i+1:])
+				target.WriteRune(r)
+				i += 1 + size
+				continue
+			}
+			if script[i] == '"' {
+				if i+1 < len(script) && script[i+1] == '"' {
+					target.WriteByte('"')
+					i += 2
+					continue
+				}
+				i++
+				break
+			}
+			target.WriteByte(script[i])
+			i++
+		}
+	default:
+		for i < len(script) {
+			c := script[i]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || strings.IndexByte(";|&(){}<>", c) >= 0 {
+				break
+			}
+			target.WriteByte(c)
+			i++
+		}
+	}
+	return i, strings.EqualFold(target.String(), "/dev/null")
+}
+
+// skipPSCommandLead advances past leading call operators (&, .), grouping
+// tokens, shell prefix keywords, and variable/env assignments, returning the
+// index of the candidate command token and whether a call operator was seen.
+func skipPSCommandLead(tokens []psToken) (int, bool) {
 	i := 0
 	sawCallOperator := false
 	for i < len(tokens) {
@@ -565,7 +755,7 @@ func hasPowerShellTeamHubInvocation(tokens []psToken) bool {
 				i++
 				continue
 			}
-			if token.text == "(" || token.text == "$(" ||
+			if token.text == "(" || token.text == "$(" || token.text == "@(" ||
 				psPrefixKeywords[token.text] ||
 				psEnvAssignPattern.MatchString(token.text) ||
 				psVarAssignTokenPattern.MatchString(token.text) {
@@ -573,22 +763,28 @@ func hasPowerShellTeamHubInvocation(tokens []psToken) bool {
 				continue
 			}
 			if psVarNamePattern.MatchString(token.text) &&
-				i+1 < len(tokens) && tokens[i+1].kind == psTokenBare && tokens[i+1].text == "=" {
+				i+1 < len(tokens) && tokens[i+1].isBare("=") {
 				i += 2
 				continue
 			}
 		}
 		break
 	}
+	return i, sawCallOperator
+}
+
+func hasPowerShellTeamHubInvocation(tokens []psToken) bool {
+	i, sawCallOperator := skipPSCommandLead(tokens)
 	if i >= len(tokens) {
 		return false
 	}
 	target := tokens[i]
-	if target.kind != psTokenBare && !sawCallOperator {
+	if target.isQuoted() && !sawCallOperator {
 		return false
 	}
 	candidate := psVarAssignPrefixPattern.ReplaceAllString(target.text, "")
 	candidate = strings.TrimPrefix(candidate, "$(")
+	candidate = strings.TrimPrefix(candidate, "@(")
 	candidate = strings.TrimPrefix(candidate, "(")
 	return isPowerShellTeamHubWord(candidate)
 }

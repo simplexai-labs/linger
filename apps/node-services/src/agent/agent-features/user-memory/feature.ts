@@ -1,3 +1,4 @@
+import { sha256Hex } from "@linger/service-kit/node";
 import type { AgentUserMemory } from "../../executor/types.js";
 import { encodeExecutionContextRef } from "../../executor/context-ref.js";
 import type { InstructionTier } from "../../prompt/instruction-tier.js";
@@ -16,26 +17,24 @@ export const USER_MEMORY_MINIMAL_SLICE_MAX_BYTES = 1400;
 export interface UserMemoryTracker {
   record(agentId: string, memory: AgentUserMemory | undefined): void;
   latest(agentId: string): AgentUserMemory | undefined;
-  /** memory.md a Context already holds in its prefix or appended inputs. */
-  held(contextKey: string): AgentUserMemory | undefined;
-  hold(contextKey: string, memory: AgentUserMemory): void;
   setInstructionTier(contextKey: string, tier: InstructionTier): void;
   instructionTier(contextKey: string): InstructionTier | undefined;
 }
 
 export function createUserMemoryTracker(): UserMemoryTracker {
   const latest = new Map<string, AgentUserMemory>();
-  const held = new Map<string, AgentUserMemory>();
   const tiers = new Map<string, InstructionTier>();
   return {
     record(agentId, memory) {
+      if (!memory) {
+        latest.delete(agentId);
+        return;
+      }
       const known = latest.get(agentId);
-      if (memory && (!known || memory.version >= known.version))
+      if (!known || memory.version >= known.version)
         latest.set(agentId, memory);
     },
     latest: (agentId) => latest.get(agentId),
-    held: (contextKey) => held.get(contextKey),
-    hold: (contextKey, memory) => void held.set(contextKey, memory),
     setInstructionTier: (contextKey, tier) => void tiers.set(contextKey, tier),
     instructionTier: (contextKey) => tiers.get(contextKey),
   };
@@ -102,17 +101,49 @@ function sliceUserMemoryForMinimal(markdown: string, maxBytes: number): string {
   return lead ? `${lead}\n\n${styleSlice}` : styleSlice;
 }
 
+function normalizedUserMemoryBody(
+  memory: AgentUserMemory | undefined,
+  tier: InstructionTier = "full",
+): {
+  readonly raw: string;
+  readonly body: string;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+} {
+  const raw =
+    memory && memory.markdown.trim().length > 0
+      ? memory.markdown
+      : "No memory yet.";
+  const totalBytes = Buffer.byteLength(raw, "utf8");
+  const truncated =
+    tier === "minimal" && totalBytes > USER_MEMORY_MINIMAL_INLINE_MAX_BYTES;
+  const body = truncated
+    ? sliceUserMemoryForMinimal(raw, USER_MEMORY_MINIMAL_SLICE_MAX_BYTES)
+    : raw;
+  return { raw, body, totalBytes, truncated };
+}
+
+/**
+ * Canonical SHA-256 watermark for rendered memory content at `tier`. Omits
+ * `version` so a rollback republishing identical text skips redundant delivery.
+ */
+export function computeUserMemorySha256(
+  memory: AgentUserMemory | undefined,
+  tier: InstructionTier = "full",
+): string {
+  const { body } = normalizedUserMemoryBody(memory, tier);
+  return sha256Hex(JSON.stringify([tier, body]));
+}
+
 export function renderUserMemory(
   memory: AgentUserMemory | undefined,
   tier?: InstructionTier,
 ): string {
-  const raw = memory?.markdown || "No memory yet.";
+  const { raw, body, totalBytes, truncated } = normalizedUserMemoryBody(
+    memory,
+    tier,
+  );
   if (tier === "minimal") {
-    const totalBytes = Buffer.byteLength(raw, "utf8");
-    const truncated = totalBytes > USER_MEMORY_MINIMAL_INLINE_MAX_BYTES;
-    const body = truncated
-      ? sliceUserMemoryForMinimal(raw, USER_MEMORY_MINIMAL_SLICE_MAX_BYTES)
-      : raw;
     const notice = truncated
       ? `Human's memory.md (truncated from ${totalBytes} bytes for compact context; read ./memory/me/memory.md on demand if ./memory/ is present). Follow "Communication & Working Style" unless current chat overrides; explicit user correction wins; never claim changes are saved.`
       : `Human's memory.md. Follow "Communication & Working Style" unless current chat overrides; explicit user correction wins; never claim changes are saved.`;
@@ -132,15 +163,11 @@ export function renderUserMemoryUpdate(
   latest: AgentUserMemory,
   tier?: InstructionTier,
 ): string {
+  const { raw, body, totalBytes, truncated } = normalizedUserMemoryBody(
+    latest,
+    tier,
+  );
   if (tier === "minimal") {
-    const totalBytes = Buffer.byteLength(latest.markdown, "utf8");
-    const truncated = totalBytes > USER_MEMORY_MINIMAL_INLINE_MAX_BYTES;
-    const body = truncated
-      ? sliceUserMemoryForMinimal(
-          latest.markdown,
-          USER_MEMORY_MINIMAL_SLICE_MAX_BYTES,
-        )
-      : latest.markdown;
     const notice = truncated
       ? `Human's memory.md updated (truncated from ${totalBytes} bytes; if ./memory/ is present, read ./memory/me/memory.md for the full file). Current conversation still wins.`
       : `Human's memory.md updated; replaces the earlier version. Current conversation still wins.`;
@@ -151,15 +178,15 @@ ${label} (JSON-encoded text): ${serializePromptData(body)}
 </user-memory-update>`;
   }
   return `<user-memory-update version="${latest.version}">
-The Human's memory.md changed after nightly maintenance or an administrative rollback. This complete version replaces the one in your instructions and any earlier update; the guidance given there still applies, and an explicit request in the current conversation still wins.
-memory.md (JSON-encoded text): ${serializePromptData(latest.markdown)}
+The Human's memory.md changed after nightly maintenance or an administrative rollback. This complete version replaces any earlier user memory in this conversation; the guidance given there still applies, and an explicit request in the current conversation still wins.
+memory.md (JSON-encoded text): ${serializePromptData(raw)}
 </user-memory-update>`;
 }
 
 /**
- * AnotherMe memory.md at activation: the version current now goes into the
- * developer instructions, so the Runtime prefix stays stable until the next
- * activation. Newer versions reach a live Context through user-memory-update.
+ * Refreshes AnotherMe memory.md at activation and before each new ordinary Run
+ * without injecting it into developer instructions, keeping the Runtime prefix
+ * stable across activations. Append-only delivery happens in user-memory-update.
  */
 export function createUserMemoryFeature(deps: {
   readonly memories: UserMemoryTracker;
@@ -178,21 +205,12 @@ export function createUserMemoryFeature(deps: {
               await deps.resolveUserMemory(view.agentId, signal),
             );
           await refresh(input.signal);
-          const latest = deps.memories.latest(view.agentId);
           const contextKey = encodeExecutionContextRef(view.ref);
-          deps.memories.hold(
-            contextKey,
-            latest ?? { version: 0, markdown: "" },
-          );
           deps.memories.setInstructionTier(
             contextKey,
             input.instructionTier ?? "full",
           );
           return {
-            developerInstructions: renderUserMemory(
-              latest,
-              input.instructionTier,
-            ),
             // The read only refreshes what user-memory-update delivers; a
             // new version never needs a new activation.
             checkNextRun: async (signal) => {

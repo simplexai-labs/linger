@@ -1,3 +1,14 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -5,12 +16,19 @@ import {
   type DesktopChangelogFeed,
   type DesktopSettings,
 } from "../shared/api.js";
-import type { BundleUpdaterState } from "./bundle-updater.js";
+import { BundleStoreModule } from "./bundle-store.js";
+import {
+  BundleUpdaterModule,
+  type BundleUpdaterState,
+} from "./bundle-updater.js";
 import type { ChangelogReader } from "./changelog.js";
 import type { DesktopConfig } from "./config.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupTelemetryHost } from "./setup-telemetry.js";
-import type { UpdateState } from "./updater.js";
+import { compareVersions, type AppManifestV3 } from "./update-manifest.js";
+import { handleCompatibleManifestShellState } from "./update-state.js";
+import { UpdaterModule, type UpdateState } from "./updater.js";
+import { WINDOWS_APPLY_RESULT_FILE } from "./windows-apply-recovery.js";
 
 const handlers = vi.hoisted(
   () => new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
@@ -1556,5 +1574,587 @@ describe("DesktopIpcModule setupTelemetry", () => {
     expect(setupTelemetry.respond).toHaveBeenCalledTimes(2);
 
     await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule V2 Windows 0-byte Try Again retry", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  const createRealTryAgainFixture = async (options: {
+    readonly initialManifestMode:
+      | "compatible-with-shell-upgrade"
+      | "compatible-rolled-back"
+      | "compatible-without-shell-legacy-v2";
+  }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "linger-ipc-retry-"));
+    tempDirs.push(root);
+    const home = path.join(root, "home");
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const versionDir = path.join(installDir, "app-0.2.10-canary.1");
+    const downloads = path.join(root, "updates");
+    mkdirSync(versionDir, { recursive: true });
+    mkdirSync(downloads, { recursive: true });
+    mkdirSync(path.join(home, "state"), { recursive: true });
+    writeFileSync(path.join(installDir, "Linger.exe"), "thin-launcher");
+    writeFileSync(path.join(versionDir, "Linger.exe"), "electron");
+    writeFileSync(
+      path.join(home, "state", "current.json"),
+      JSON.stringify({
+        appVersion: "0.2.10-canary.1",
+        releaseFile: "releases/0.2.10-canary.1/release.json",
+        updatedAt: "2026-12-26T00:00:00Z",
+      }),
+    );
+
+    const archiveFile = "Linger-0.2.10-canary.2-windows-x64-portable.zip";
+    const archivePath = path.join(downloads, archiveFile);
+    const archiveBytes = Buffer.from("signed-windows-portable-archive-v2");
+    writeFileSync(archivePath, archiveBytes);
+    const archiveSha = createHash("sha256").update(archiveBytes).digest("hex");
+
+    writeFileSync(
+      path.join(downloads, WINDOWS_APPLY_RESULT_FILE),
+      JSON.stringify({
+        schema: 1,
+        version: "0.2.10-canary.2",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "Access is denied.",
+        lockingProcesses: [{ pid: 46112, appName: "Windows PowerShell 5.1" }],
+        archivePath,
+        stagedSha256: archiveSha,
+      }),
+    );
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const signBuf = (bytes: Buffer): Buffer =>
+      Buffer.from(sign(null, bytes, privateKey).toString("base64"));
+
+    const feedUrl = "https://canary.heylinger.com";
+    const archiveUrl = `${feedUrl}/download/desktop-v0.2.10-canary.2/${archiveFile}`;
+    const nodeDepsHash = `sha256:${"a".repeat(64)}`;
+    const makeManifestV3 = (
+      mode:
+        | "compatible-with-shell-upgrade"
+        | "compatible-rolled-back"
+        | "compatible-without-shell-legacy-v2",
+      rolloutPercent = 100,
+    ): AppManifestV3 => {
+      const base: AppManifestV3 = {
+        schema: 3,
+        channel: "stable",
+        releaseId: "0.2.10-canary.1-20261226",
+        appVersion: "0.2.10-canary.1",
+        publishedAt: "2026-12-26T00:00:00Z",
+        rollout: { percent: rolloutPercent },
+        compat: {
+          minShellVersion: "0.2.10-canary.1",
+          minNativeDepsHash: nodeDepsHash,
+          runnerGatewayProtocol: 1,
+          dbSchemaEpoch: 936,
+          rollbackSafe: true,
+        },
+        bundles: {
+          web: {
+            arch: "noarch",
+            originAppVersion: "0.2.10-canary.1",
+            inputHash: "1".repeat(64),
+            artifact: {
+              artifactId: "web-111111111111",
+              format: "tar.zst",
+              url: `${feedUrl}/web.tar.zst`,
+              sha256: "1".repeat(64),
+              size: 64,
+            },
+          },
+          backend: {
+            arch: "per-target",
+            originAppVersion: "0.2.10-canary.1",
+            inputHash: "2".repeat(64),
+            nativeDepsHash: nodeDepsHash,
+            targets: {
+              "win32-x64": {
+                artifactId: "backend-222222222222",
+                format: "tar.zst",
+                url: `${feedUrl}/backend.tar.zst`,
+                sha256: "2".repeat(64),
+                size: 64,
+              },
+            },
+          },
+          "node-native-deps": {
+            arch: "per-target",
+            originAppVersion: "0.2.10-canary.1",
+            inputHash: "3".repeat(64),
+            targets: {
+              "win32-x64": {
+                artifactId: "deps-333333333333",
+                format: "tar.zst",
+                url: `${feedUrl}/deps.tar.zst`,
+                sha256: "3".repeat(64),
+                size: 64,
+              },
+            },
+          },
+        },
+      };
+      if (mode === "compatible-with-shell-upgrade") {
+        return {
+          ...base,
+          shell: {
+            version: "0.2.10-canary.2",
+            packages: {
+              "win32-x64-archive": {
+                file: archiveFile,
+                url: archiveUrl,
+                sha256: archiveSha,
+                size: archiveBytes.length,
+              },
+            },
+          },
+        };
+      }
+      if (mode === "compatible-rolled-back") {
+        return {
+          ...base,
+          shell: {
+            version: "0.2.10-canary.1",
+            packages: {
+              "win32-x64-archive": {
+                file: "Linger-0.2.10-canary.1-windows-x64-portable.zip",
+                url: `${feedUrl}/download/desktop-v0.2.10-canary.1/Linger-0.2.10-canary.1-windows-x64-portable.zip`,
+                sha256: "b".repeat(64),
+                size: 128,
+              },
+            },
+          },
+        };
+      }
+      return base;
+    };
+
+    let currentMode = options.initialManifestMode;
+    let currentRolloutPercent = 100;
+    let failLegacyV2Manifest = false;
+    let archiveDownloadRequests = 0;
+    const legacyV2ManifestBytes = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.2.10-canary.2",
+        packages: {
+          "win32-x64-archive": {
+            file: archiveFile,
+            sha256: archiveSha,
+            size: archiveBytes.length,
+          },
+        },
+      }),
+    );
+    const legacyV2SigBytes = signBuf(legacyV2ManifestBytes);
+
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = input.toString();
+      if (url.endsWith(".zip")) {
+        archiveDownloadRequests += 1;
+        return new Response("unexpected archive download", { status: 500 });
+      }
+      if (url === `${feedUrl}/channels/stable/app-manifest.json`) {
+        const bytes = Buffer.from(
+          JSON.stringify(makeManifestV3(currentMode, currentRolloutPercent)),
+        );
+        return new Response(new Uint8Array(bytes), { status: 200 });
+      }
+      if (url === `${feedUrl}/channels/stable/app-manifest.json.sig`) {
+        const bytes = Buffer.from(
+          JSON.stringify(makeManifestV3(currentMode, currentRolloutPercent)),
+        );
+        return new Response(new Uint8Array(signBuf(bytes)), { status: 200 });
+      }
+      if (
+        currentMode === "compatible-without-shell-legacy-v2" &&
+        url === `${feedUrl}/latest/download/manifest.json`
+      ) {
+        if (failLegacyV2Manifest) {
+          throw new Error("net::ERR_INTERNET_DISCONNECTED");
+        }
+        return new Response(new Uint8Array(legacyV2ManifestBytes), {
+          status: 200,
+        });
+      }
+      if (
+        currentMode === "compatible-without-shell-legacy-v2" &&
+        url === `${feedUrl}/latest/download/manifest.json.sig`
+      ) {
+        return new Response(new Uint8Array(legacyV2SigBytes), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const bus = new EventBus();
+    const store = new BundleStoreModule({ home, target: "win32-x64" });
+    const daemon = {
+      ...stubModule("ComputerDaemon"),
+      connection: () => "online",
+      state: () => "ready",
+      running: () => 0,
+    };
+    const bundleUpdaterRef: { current?: BundleUpdaterModule } = {};
+    const updater = new UpdaterModule({
+      version: "0.2.10-canary.1",
+      platform: "win32",
+      arch: "x64",
+      install: {
+        kind: "windows-setup",
+        installDir,
+        versionDir,
+        layout: "versioned",
+      },
+      downloadDirectory: downloads,
+      logDirectory: path.join(root, "logs"),
+      restart: async () => {},
+      quit: async () => {},
+      openExternal: async () => {},
+      fetch: mockFetch,
+      publicKey: publicPem,
+      checkDelayMs: 60 * 60_000,
+      cleanupDelayMs: 60 * 60_000,
+      extract: async (_archive, dest) => {
+        mkdirSync(path.join(dest, "resources", "app"), { recursive: true });
+        mkdirSync(path.join(dest, "resources", "computer"), {
+          recursive: true,
+        });
+        mkdirSync(path.join(dest, "resources", "launcher"), {
+          recursive: true,
+        });
+        writeFileSync(path.join(dest, "Linger.exe"), "electron-v2");
+        writeFileSync(
+          path.join(dest, "resources", "launcher", "Linger.exe"),
+          "thin-launcher-v2",
+        );
+        writeFileSync(
+          path.join(
+            dest,
+            "resources",
+            "computer",
+            "linger-computer-daemon.exe",
+          ),
+          "daemon-v2",
+        );
+        writeFileSync(
+          path.join(dest, "resources", "app", "package.json"),
+          "{}",
+        );
+      },
+      isManagedByBundleUpdater: () =>
+        bundleUpdaterRef.current?.shouldManageUpdates() ?? false,
+    });
+    const bundleUpdater = new BundleUpdaterModule({
+      shellVersion: "0.2.10-canary.1",
+      target: "win32-x64",
+      enabled: true,
+      isLocalMode: () => true,
+      checkDelayMs: 60 * 60_000,
+      fetch: mockFetch,
+      publicKey: publicPem,
+      onShellUpgradeRequired: async ({ manifest, background }) => {
+        if (
+          manifest.shell &&
+          compareVersions(manifest.shell.version, "0.2.10-canary.1") > 0
+        ) {
+          await updater.applyVerifiedShell(manifest.shell, { background });
+          return { failed: updater.lastCheckFailed() };
+        }
+        await updater.check({ background });
+        return { failed: updater.lastCheckFailed() };
+      },
+      onCompatibleManifest: ({
+        channel,
+        background,
+        manifest,
+        shellRetryAllowed,
+      }) =>
+        handleCompatibleManifestShellState({
+          updater,
+          shellVersion: "0.2.10-canary.1",
+          channel,
+          background,
+          manifest,
+          hasCustomV2Feed: true,
+          shellRetryAllowed,
+        }),
+    });
+    bundleUpdaterRef.current = bundleUpdater;
+
+    const orchestrator = {
+      ...stubModule("ReleaseOrchestrator"),
+      state: () => ({ kind: "idle" as const }),
+      applyStaged: vi.fn(async () => true),
+      rollbackNotice: () => undefined,
+      dismissRollbackNotice: vi.fn(),
+      completedUpdate: () => undefined,
+      dismissCompletedUpdate: vi.fn(),
+      waitForStaging: vi.fn(async () => {}),
+    };
+    const send = vi.fn();
+    const mainFrame = { origin: SERVER };
+    const webContents = { send, mainFrame };
+    const host = testHost(
+      [
+        stubModule("Config"),
+        new LanguageModule({ systemLanguages: () => ["en-US"] }),
+        stubModule("Enrollment"),
+        {
+          ...stubModule("PowerGuard"),
+          alwaysOn: () => false,
+          active: () => false,
+          setAlwaysOn: vi.fn(),
+        } as never,
+        daemon as never,
+        { ...stubModule("Diagnostics"), save: vi.fn() } as never,
+        {
+          ...stubModule("WindowManager"),
+          webContents: () => webContents,
+          show: vi.fn(),
+        } as never,
+        stubModule("WorkspaceGrants"),
+        store,
+        bundleUpdater,
+        updater,
+        orchestrator as never,
+        {
+          ...stubModule("LocalServer"),
+          ownsWindow: vi.fn(async () => true),
+          servesWindow: vi.fn(async () => true),
+          signInWithAccount: vi.fn(async () => {}),
+          syncAccountEmail: vi.fn(async () => {}),
+          syncAccountPassword: vi.fn(async () => {}),
+        } as never,
+        new DesktopIpcModule({
+          defaultDisplayName: "Desk",
+          shellVersion: "0.2.10-canary.1",
+          isLocalMode: () => true,
+          permissions: {
+            permissions: {
+              prompt: vi.fn(async () => []),
+              openSettings: vi.fn(async () => []),
+            },
+            openExternal: vi.fn(async () => {}),
+            relaunch: vi.fn(),
+          },
+          driverUpdater: {
+            capabilities: vi.fn(() => ({
+              platform: "win32" as const,
+              nvidiaApp: "nvidia_app" as const,
+              directInstallSupported: false,
+            })),
+            openNvidiaApp: vi.fn(async () => ({ ok: true as const })),
+            openOfficialDownload: vi.fn(async () => ({ ok: true as const })),
+            openGuide: vi.fn(async () => ({ ok: true as const })),
+            installState: vi.fn(() => ({ phase: "idle" as const })),
+            startInstall: vi.fn(async () => ({
+              ok: false as const,
+              reason: "unsupported" as const,
+            })),
+            clearInstallState: vi.fn(),
+          },
+          localModelsStorage: {
+            openFolder: vi.fn(async () => ({ ok: true as const })),
+            revealPath: vi.fn(async () => ({ ok: true as const })),
+          },
+          artifactFiles: {
+            openWithDefaultApp: vi.fn(async () => ({
+              ok: true as const,
+              path: "",
+              cached: false,
+            })),
+            downloadFile: vi.fn(async () => ({
+              ok: true as const,
+              path: "",
+              sizeBytes: 0,
+            })),
+            revealInFolder: vi.fn(async () => ({
+              ok: true as const,
+              path: "",
+              redownloaded: false,
+            })),
+            dispose: vi.fn(),
+          },
+          artifactFolders: {
+            openFolder: vi.fn(async () => ({ ok: true as const, path: "" })),
+            downloadZip: vi.fn(async () => ({ ok: true as const, path: "" })),
+            revealZip: vi.fn(async () => ({
+              ok: true as const,
+              path: "",
+              redownloaded: false,
+            })),
+            dispose: vi.fn(),
+          },
+          piPrewarmer: { prewarm: vi.fn() },
+        }),
+      ],
+      {
+        serverUrl: SERVER,
+        updateChannel: "stable",
+        updateFeedUrl: feedUrl,
+        installId: "ipc-try-again-install",
+      },
+      bus,
+    );
+    await host.start();
+    const invoke = (channel: string) =>
+      handlers.get(channel)!({
+        sender: webContents,
+        senderFrame: mainFrame,
+      });
+    return {
+      host,
+      store,
+      updater,
+      bundleUpdater,
+      invoke,
+      archivePath,
+      getArchiveDownloadRequests: () => archiveDownloadRequests,
+      setMode: (
+        next:
+          | "compatible-with-shell-upgrade"
+          | "compatible-rolled-back"
+          | "compatible-without-shell-legacy-v2",
+      ) => {
+        currentMode = next;
+      },
+      setRolloutPercent: (percent: number) => {
+        currentRolloutPercent = percent;
+      },
+      setFailLegacyV2Manifest: (fail: boolean) => {
+        failLegacyV2Manifest = fail;
+      },
+    };
+  };
+
+  it("routes UI IPC.updateCheck Try Again through BundleUpdater to 0-byte retained archive reuse on compatible feeds with newer manifest.shell", async () => {
+    const f = await createRealTryAgainFixture({
+      initialManifestMode: "compatible-with-shell-upgrade",
+    });
+    try {
+      expect(await f.invoke(IPC.updateState)).toEqual({
+        kind: "failed",
+        error: "Windows update 0.2.10-canary.2 failed (locked)",
+        phase: "install",
+        errorCode: "locked",
+        lockingApps: ["Windows PowerShell 5.1"],
+        failedVersion: "0.2.10-canary.2",
+      });
+      expect(f.updater.retainedFailedWindowsVersion()).toBe("0.2.10-canary.2");
+
+      // UI clicks Try Again -> IPC.updateCheck -> BundleUpdater -> handleCompatibleManifestShellState -> 0-byte reuse -> ready.
+      await f.invoke(IPC.updateCheck);
+      expect(f.getArchiveDownloadRequests()).toBe(0);
+      expect(existsSync(f.archivePath)).toBe(true);
+      expect(f.updater.retainedFailedWindowsVersion()).toBeUndefined();
+      expect(await f.invoke(IPC.updateState)).toEqual({
+        kind: "ready",
+        version: "0.2.10-canary.2",
+      });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("clears stale banner on rolled-back compatible feed without discarding retained archive so a subsequent IPC.updateCheck still reuses 0 bytes", async () => {
+    const f = await createRealTryAgainFixture({
+      initialManifestMode: "compatible-rolled-back",
+    });
+    try {
+      // 1. Feed is temporarily rolled back -> manual Try Again clears the
+      //    stale locked banner to idle without discarding retained archive.
+      await f.invoke(IPC.updateCheck);
+      expect(await f.invoke(IPC.updateState)).toEqual({ kind: "idle" });
+      expect(f.updater.retainedFailedWindowsVersion()).toBe("0.2.10-canary.2");
+      expect(existsSync(f.archivePath)).toBe(true);
+
+      // 2. Feed re-publishes 0.2.10-canary.2 -> next IPC.updateCheck still
+      //    matches retained archive and stages ready with 0 bytes downloaded.
+      f.setMode("compatible-with-shell-upgrade");
+      await f.invoke(IPC.updateCheck);
+      expect(f.getArchiveDownloadRequests()).toBe(0);
+      expect(await f.invoke(IPC.updateState)).toEqual({
+        kind: "ready",
+        version: "0.2.10-canary.2",
+      });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("routes UI IPC.updateCheck Try Again to legacy manifest.json for 0-byte reuse when compatible app-manifest.json omits shell", async () => {
+    const f = await createRealTryAgainFixture({
+      initialManifestMode: "compatible-without-shell-legacy-v2",
+    });
+    try {
+      await f.invoke(IPC.updateCheck);
+      expect(f.getArchiveDownloadRequests()).toBe(0);
+      expect(await f.invoke(IPC.updateState)).toEqual({
+        kind: "ready",
+        version: "0.2.10-canary.2",
+      });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("propagates delegated Shell retry network failures instead of masking them as idle on custom V2 feeds", async () => {
+    const f = await createRealTryAgainFixture({
+      initialManifestMode: "compatible-without-shell-legacy-v2",
+    });
+    try {
+      f.setFailLegacyV2Manifest(true);
+      await f.invoke(IPC.updateCheck);
+      expect(f.bundleUpdater.lastCheckSucceeded()).toBe(false);
+      expect(await f.invoke(IPC.updateState)).toMatchObject({
+        kind: "failed",
+        phase: "check",
+        errorCode: "network",
+      });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("respects rollout kill-switch and BundleStore denylist on compatible-manifest Shell retries while preserving retained archive", async () => {
+    const f = await createRealTryAgainFixture({
+      initialManifestMode: "compatible-with-shell-upgrade",
+    });
+    try {
+      // 1. Rollout paused at 0% -> Try Again must NOT stage the halted Shell;
+      //    clears stale failure banner to idle while keeping retained archive.
+      f.setRolloutPercent(0);
+      await f.invoke(IPC.updateCheck);
+      expect(await f.invoke(IPC.updateState)).toEqual({ kind: "idle" });
+      expect(f.updater.retainedFailedWindowsVersion()).toBe("0.2.10-canary.2");
+      expect(f.getArchiveDownloadRequests()).toBe(0);
+
+      // 2. Denylisting the Shell version also blocks retry even at 100% rollout.
+      f.setRolloutPercent(100);
+      await f.store.addDenylist({
+        appVersion: "0.2.10-canary.2",
+        failedAt: "2026-12-26T00:00:00Z",
+        stage: "healthcheck",
+        reason: "boot failed",
+      });
+      await f.invoke(IPC.updateCheck);
+      expect(await f.invoke(IPC.updateState)).toEqual({ kind: "idle" });
+      expect(f.updater.retainedFailedWindowsVersion()).toBe("0.2.10-canary.2");
+    } finally {
+      await f.host.stop("quit");
+    }
   });
 });

@@ -122,7 +122,7 @@ func WarmupPiPrefixWithResult(
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
 	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""
 	if hasWindowsGitBash {
-		env[piGitBashPathEnvKey] = strings.TrimSpace(profile.WindowsGitBashPath)
+		setPiWindowsGitBashEnv(env, profile.WindowsGitBashPath)
 	}
 	tools := piBaseToolsFor(runtime.GOOS, hasWindowsGitBash)
 	if mcp.wired() {

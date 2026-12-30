@@ -471,12 +471,19 @@ func (p *browserPages) observe(result json.RawMessage) bool {
 		p.url, p.title, p.currentTab, p.navGeneration, p.hasNavGen, p.links, p.refs = "", "", "", 0, false, nil, nil
 		return changed
 	}
+	hasPageURL := false
+	for _, item := range reply.Content {
+		if item.Type == "text" && pageURL.MatchString(item.Text) {
+			hasPageURL = true
+			break
+		}
+	}
 	closedTabs := false
 	for _, item := range reply.Content {
 		if item.Type != "text" {
 			continue
 		}
-		if pageNoOpenTabs.MatchString(item.Text) || strings.Contains(item.Text, "No open tabs.") {
+		if !hasPageURL && pageNoOpenTabs.MatchString(item.Text) {
 			if p.url != "" || p.title != "" || p.currentTab != "" || p.hasNavGen || len(p.links) > 0 || len(p.refs) > 0 {
 				changed = true
 			}

@@ -45,16 +45,20 @@ var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID       int    `json:"parentPid,omitempty"`
-	InstallDir      string `json:"installDir"`
-	StagedDir       string `json:"stagedDir"`
-	Version         string `json:"version"`
-	RegistryKey     string `json:"registryKey,omitempty"`
-	SkipRegistry    bool   `json:"skipRegistry,omitempty"`
-	Relaunch        *bool  `json:"relaunch,omitempty"`
-	LogPath         string `json:"logPath,omitempty"`
-	StagedDirPrefix string `json:"stagedDirPrefix,omitempty"`
-	OldDirPrefix    string `json:"oldDirPrefix,omitempty"`
+	ParentPID        int    `json:"parentPid,omitempty"`
+	InstallDir       string `json:"installDir"`
+	StagedDir        string `json:"stagedDir"`
+	Version          string `json:"version"`
+	RegistryKey      string `json:"registryKey,omitempty"`
+	SkipRegistry     bool   `json:"skipRegistry,omitempty"`
+	Relaunch         *bool  `json:"relaunch,omitempty"`
+	LogPath          string `json:"logPath,omitempty"`
+	ResultPath       string `json:"resultPath,omitempty"`
+	ArchivePath      string `json:"archivePath,omitempty"`
+	StagedSHA256     string `json:"stagedSha256,omitempty"`
+	StagedTreeSHA256 string `json:"stagedTreeSha256,omitempty"`
+	StagedDirPrefix  string `json:"stagedDirPrefix,omitempty"`
+	OldDirPrefix     string `json:"oldDirPrefix,omitempty"`
 }
 
 type applyDeps struct {
@@ -63,8 +67,10 @@ type applyDeps struct {
 	relaunchFn                  func(exePath, dir string) error
 	findLockingProcessesFn      func(paths []string) ([]LockingProcess, error)
 	atomicWriteFn               func(targetPath string, data []byte) error
+	computeTreeHashFn           func(rootDir string) (string, error)
 	nowFn                       func() time.Time
 	parentWaitTimeout           time.Duration
+	verifyTimeout               time.Duration
 	promoteTimeout              time.Duration
 	launcherSwapTimeout         time.Duration
 	firstHopLauncherSwapTimeout time.Duration
@@ -80,13 +86,17 @@ type applyDeps struct {
 
 func defaultApplyDeps() applyDeps {
 	return applyDeps{
-		renameFn:                    os.Rename,
-		chdirFn:                     os.Chdir,
-		relaunchFn:                  launchDetached,
-		findLockingProcessesFn:      FindLockingProcesses,
-		atomicWriteFn:               atomicWriteFileWindows,
+		renameFn:               os.Rename,
+		chdirFn:                os.Chdir,
+		relaunchFn:             launchDetached,
+		findLockingProcessesFn: FindLockingProcesses,
+		atomicWriteFn:          atomicWriteFileWindows,
+		computeTreeHashFn: func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		},
 		nowFn:                       time.Now,
 		parentWaitTimeout:           15 * time.Second,
+		verifyTimeout:               5 * time.Second,
 		promoteTimeout:              15 * time.Second,
 		launcherSwapTimeout:         3 * time.Second,
 		firstHopLauncherSwapTimeout: 15 * time.Second,
@@ -166,12 +176,20 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 
 	if err := waitForParentExit(ctx, req.ParentPID, deps.parentWaitTimeout, logger); err != nil {
 		logger.printf("parent wait aborted: %v", err)
+		writeApplyFailureReceipt(validated, deps, logger, "wait_parent", err, nil, validated.stagedDir, nil, false)
 		return err
 	}
 
 	pointerPath := filepath.Join(validated.installDir, CurrentPointerFileName)
 	prior := snapshotPriorPointer(validated.installDir, pointerPath)
 	firstHop := !prior.hadPriorPointer && prior.prevResolveErr != nil
+
+	// Re-verify the full staged directory tree digest inside the detached
+	// helper immediately before promotion so any local tampering after
+	// Desktop's fast preflight is rejected.
+	if err := verifyStagedTreeDigest(ctx, validated, deps, logger, relaunchDir); err != nil {
+		return err
+	}
 
 	targetDirName, targetAppDir, err := promoteStagedDirectory(ctx, validated, deps, logger, prior, relaunchDir)
 	if err != nil {
@@ -199,8 +217,16 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		if removeErr := os.Remove(pointerPath); removeErr != nil && !isNotExist(removeErr) {
 			logger.printf("remove %s during first-hop launcher rollback failed: %v", CurrentPointerFileName, removeErr)
 		}
-		if rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger); rollbackErr != nil {
-			probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+		lockers := launcherSync.lockers
+		rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
+		if rollbackErr != nil {
+			rollbackLockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+			if len(lockers) == 0 {
+				lockers = rollbackLockers
+			}
+			writeApplyFailureReceipt(validated, deps, logger, "launcher_swap", syncErr, lockers, targetAppDir, rollbackErr, true)
+		} else {
+			writeApplyFailureReceipt(validated, deps, logger, "launcher_swap", syncErr, lockers, validated.stagedDir, nil, false)
 		}
 		return fmt.Errorf("sync outer launcher on quit-time update: %w", syncErr)
 	}
@@ -220,6 +246,56 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	return nil
 }
 
+func writeApplyFailureReceipt(
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	stage string,
+	applyErr error,
+	lockers []LockingProcess,
+	retainedDir string,
+	rollbackErr error,
+	rollbackFailed bool,
+) {
+	if validated.resultPath == "" {
+		return
+	}
+	var rollbackErrMsg string
+	if rollbackErr != nil {
+		rollbackErrMsg = rollbackErr.Error()
+	}
+	receipt := ApplyResult{
+		Schema:           ApplyResultSchema,
+		Version:          validated.version,
+		Stage:            stage,
+		ErrorCode:        classifyApplyError(applyErr, lockers),
+		Error:            applyErr.Error(),
+		LockingProcesses: lockers,
+		OccurredAt:       deps.nowFn().UTC().Format(time.RFC3339),
+		LogPath:          validated.logPath,
+		StagedDir:        retainedDir,
+		ArchivePath:      validated.archivePath,
+		StagedSHA256:     validated.stagedSHA256,
+		StagedTreeSHA256: validated.stagedTreeSHA256,
+		RollbackFailed:   rollbackFailed,
+		RollbackError:    rollbackErrMsg,
+	}
+	data, marshalErr := MarshalApplyResult(receipt)
+	if marshalErr != nil {
+		logger.printf("marshal apply failure receipt failed: %v", marshalErr)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(validated.resultPath), 0o700); err != nil {
+		logger.printf("prepare apply failure receipt dir failed: %v", err)
+		return
+	}
+	if writeErr := deps.atomicWriteFn(validated.resultPath, data); writeErr != nil {
+		logger.printf("write apply failure receipt %s failed: %v", validated.resultPath, writeErr)
+		return
+	}
+	logger.printf("wrote apply failure receipt %s stage=%s code=%s stagedDir=%s rollbackFailed=%v", validated.resultPath, stage, receipt.ErrorCode, retainedDir, rollbackFailed)
+}
+
 func relaunchExistingApp(validated validatedRequest, deps applyDeps, logger *applyLogger, relaunchDir, reason string) {
 	if !validated.relaunch {
 		return
@@ -227,6 +303,122 @@ func relaunchExistingApp(validated validatedRequest, deps applyDeps, logger *app
 	if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
 		logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
 	}
+}
+
+func discardCorruptStagedDir(validated validatedRequest, logger *applyLogger) {
+	if err := os.RemoveAll(validated.stagedDir); err != nil && !isNotExist(err) {
+		logger.printf("remove rejected staged dir %s failed: %v", validated.stagedDir, err)
+	}
+	if validated.wrapperDir != "" {
+		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
+			logger.printf("remove rejected wrapper dir %s skipped: %v", validated.wrapperDir, err)
+		}
+	}
+}
+
+func isTransientStagedReadLockError(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+func computeStagedTreeWithRetry(
+	ctx context.Context,
+	stagedDir string,
+	deps applyDeps,
+	logger *applyLogger,
+) (string, error) {
+	computeFn := deps.computeTreeHashFn
+	if computeFn == nil {
+		computeFn = func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		}
+	}
+	timeout := deps.verifyTimeout
+	if timeout < 0 {
+		timeout = 0
+	}
+	wait := deps.retryInterval
+	if wait <= 0 {
+		wait = 50 * time.Millisecond
+	}
+	const maxBackoff = time.Second
+	deadline := time.Now().Add(timeout)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		digest, err := computeFn(stagedDir)
+		if err == nil || !isTransientStagedReadLockError(err) {
+			return digest, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", err
+		}
+		sleepFor := wait
+		if sleepFor > remaining {
+			sleepFor = remaining
+		}
+		logger.printf("verify staged tree digest hit transient lock (attempt %d): %v; retrying in %s", attempt, err, sleepFor)
+		timer := time.NewTimer(sleepFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		wait *= 2
+		if wait > maxBackoff {
+			wait = maxBackoff
+		}
+	}
+}
+
+func verifyStagedTreeDigest(
+	ctx context.Context,
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	relaunchDir string,
+) error {
+	if validated.stagedTreeSHA256 == "" {
+		return nil
+	}
+	actualTreeHash, hashErr := computeStagedTreeWithRetry(ctx, validated.stagedDir, deps, logger)
+	if hashErr != nil {
+		if errors.Is(hashErr, context.Canceled) || errors.Is(hashErr, context.DeadlineExceeded) {
+			logger.printf("verify staged tree digest aborted: %v", hashErr)
+			return hashErr
+		}
+		if isTransientStagedReadLockError(hashErr) {
+			logger.printf("verify staged tree digest blocked by transient lock; preserving stagedDir for retry: %v", hashErr)
+			probeFiles := prependFailingProbeFile(
+				validated.stagedDir,
+				hashErr,
+				collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles),
+				defaultMaxLockProbeFiles,
+			)
+			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "verify_staged", probeFiles)
+			writeApplyFailureReceipt(validated, deps, logger, "verify_staged", hashErr, lockers, validated.stagedDir, nil, false)
+			relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity lock")
+			return fmt.Errorf("verify staged update tree: %w", hashErr)
+		}
+		logger.printf("verify staged tree digest failed: %v", hashErr)
+		discardCorruptStagedDir(validated, logger)
+		writeApplyFailureReceipt(validated, deps, logger, "verify_staged", hashErr, nil, "", nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity check failure")
+		return fmt.Errorf("verify staged update tree: %w", hashErr)
+	}
+	if actualTreeHash != validated.stagedTreeSHA256 {
+		mismatchErr := fmt.Errorf("staged tree sha256 mismatch: expected %s, got %s", validated.stagedTreeSHA256, actualTreeHash)
+		logger.printf("%v", mismatchErr)
+		discardCorruptStagedDir(validated, logger)
+		writeApplyFailureReceipt(validated, deps, logger, "verify_staged", mismatchErr, nil, "", nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity mismatch")
+		return mismatchErr
+	}
+	return nil
 }
 
 func promoteStagedDirectory(
@@ -244,6 +436,7 @@ func promoteStagedDirectory(
 	targetDirName, targetAppDir, allocErr := ChooseTargetAppDir(validated.installDir, validated.version, deps.nowFn(), protectedDirs...)
 	if allocErr != nil {
 		logger.printf("choose target app directory failed: %v", allocErr)
+		writeApplyFailureReceipt(validated, deps, logger, "allocate_target", allocErr, nil, validated.stagedDir, nil, false)
 		relaunchExistingApp(validated, deps, logger, relaunchDir, "target directory allocation failure")
 		return "", "", allocErr
 	}
@@ -252,7 +445,8 @@ func promoteStagedDirectory(
 	// previous version folders or legacy flat resources cannot block promotion.
 	if err := renameWithRetry(ctx, deps.renameFn, validated.stagedDir, targetAppDir, deps.promoteTimeout, deps.retryInterval); err != nil {
 		logger.printf("promote stagedDir -> %s failed: %v", targetAppDir, err)
-		probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "promote_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "promote_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+		writeApplyFailureReceipt(validated, deps, logger, "promote_staged", err, lockers, validated.stagedDir, nil, false)
 		relaunchExistingApp(validated, deps, logger, relaunchDir, "promote failure")
 		return "", "", fmt.Errorf("promote staged update: %w", err)
 	}
@@ -287,9 +481,16 @@ func advanceCurrentPointer(
 	logger *applyLogger,
 	pointerPath, targetDirName, targetAppDir, relaunchDir string,
 ) error {
-	handlePointerFailure := func(reason string) {
-		if rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger); rollbackErr != nil {
-			probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+	handlePointerFailure := func(applyErr error, lockers []LockingProcess, reason string) {
+		rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
+		if rollbackErr != nil {
+			rollbackLockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+			if len(lockers) == 0 {
+				lockers = rollbackLockers
+			}
+			writeApplyFailureReceipt(validated, deps, logger, "write_pointer", applyErr, lockers, targetAppDir, rollbackErr, true)
+		} else {
+			writeApplyFailureReceipt(validated, deps, logger, "write_pointer", applyErr, lockers, validated.stagedDir, nil, false)
 		}
 		relaunchExistingApp(validated, deps, logger, relaunchDir, reason)
 	}
@@ -297,13 +498,13 @@ func advanceCurrentPointer(
 	pointerData, err := MarshalCurrentPointer(validated.version, targetDirName)
 	if err != nil {
 		logger.printf("marshal current pointer failed: %v", err)
-		handlePointerFailure("pointer marshal failure")
+		handlePointerFailure(err, nil, "pointer marshal failure")
 		return err
 	}
 	if err := deps.atomicWriteFn(pointerPath, pointerData); err != nil {
 		logger.printf("write current pointer %s failed: %v", pointerPath, err)
-		probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "write_pointer", []string{pointerPath})
-		handlePointerFailure("pointer write failure")
+		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "write_pointer", []string{pointerPath})
+		handlePointerFailure(err, lockers, "pointer write failure")
 		return fmt.Errorf("write current version pointer: %w", err)
 	}
 	logger.printf("updated %s -> %s", CurrentPointerFileName, targetDirName)
@@ -333,7 +534,7 @@ func relaunchOrRollback(
 	}
 
 	logger.printf("relaunch new app failed: %v", err)
-	probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "relaunch_new", []string{exePath})
+	lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "relaunch_new", []string{exePath})
 	outerRestored := true
 	if launcherSync.displacedExe != "" {
 		if restoreErr := restoreDisplacedOuterLauncher(ctx, validated.installDir, launcherSync.displacedExe, deps, logger); restoreErr != nil {
@@ -373,6 +574,7 @@ func relaunchOrRollback(
 		}
 	}
 
+	writeApplyFailureReceipt(validated, deps, logger, "relaunch_new", err, lockers, targetAppDir, nil, true)
 	if fallbackExe != "" {
 		if relaunchErr := deps.relaunchFn(fallbackExe, relaunchDir); relaunchErr != nil {
 			logger.printf("relaunch previous app %s after relaunch new app failure failed: %v", fallbackExe, relaunchErr)
@@ -402,6 +604,16 @@ func cleanupAfterApply(validated validatedRequest, launcherSync launcherSyncResu
 			logger.printf("cleanup wrapper %s skipped: %v", validated.wrapperDir, err)
 		}
 	}
+	if validated.archivePath != "" {
+		if err := os.Remove(validated.archivePath); err != nil && !isNotExist(err) {
+			logger.printf("cleanup signed archive %s skipped: %v", validated.archivePath, err)
+		}
+	}
+	if validated.resultPath != "" {
+		if err := os.Remove(validated.resultPath); err != nil && !isNotExist(err) {
+			logger.printf("clear previous failure receipt skipped: %v", err)
+		}
+	}
 }
 
 func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *applyLogger) error {
@@ -411,6 +623,19 @@ func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *app
 	}
 	logger.printf("rolled back %s -> %s", targetAppDir, stagedDir)
 	return nil
+}
+
+func classifyApplyError(err error, lockers []LockingProcess) string {
+	if errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) {
+		return "disk_full"
+	}
+	if len(lockers) > 0 || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return "locked"
+	}
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return "permission"
+	}
+	return "unknown"
 }
 
 func probeAndLogLockingProcesses(
@@ -581,14 +806,18 @@ func sweepLegacyFlatFiles(installDir string, logger *applyLogger) {
 }
 
 type validatedRequest struct {
-	installDir   string
-	stagedDir    string
-	wrapperDir   string
-	version      string
-	registryKey  string
-	skipRegistry bool
-	relaunch     bool
-	logPath      string
+	installDir       string
+	stagedDir        string
+	wrapperDir       string
+	version          string
+	registryKey      string
+	skipRegistry     bool
+	relaunch         bool
+	logPath          string
+	resultPath       string
+	archivePath      string
+	stagedSHA256     string
+	stagedTreeSHA256 string
 }
 
 func validateDirPrefix(raw, fallback, field string) (string, error) {
@@ -696,20 +925,48 @@ func validateRequest(req Request) (validatedRequest, error) {
 		logPath = cleanedLog
 	}
 
+	var resultPath string
+	if strings.TrimSpace(req.ResultPath) != "" {
+		cleanedResult, err := validateLocalPath(req.ResultPath, "resultPath")
+		if err != nil {
+			return validatedRequest{}, err
+		}
+		if pathWithin(cleanedResult, installDir) || pathWithin(cleanedResult, stagedDir) || (wrapperDir != "" && pathWithin(cleanedResult, wrapperDir)) {
+			return validatedRequest{}, errors.New("resultPath must lie outside installDir and stagedDir")
+		}
+		resultPath = cleanedResult
+	}
+
+	var archivePath string
+	if strings.TrimSpace(req.ArchivePath) != "" {
+		cleanedArchive, err := validateLocalPath(req.ArchivePath, "archivePath")
+		if err != nil {
+			return validatedRequest{}, err
+		}
+		if pathWithin(cleanedArchive, installDir) || pathWithin(cleanedArchive, stagedDir) || (wrapperDir != "" && pathWithin(cleanedArchive, wrapperDir)) {
+			return validatedRequest{}, errors.New("archivePath must lie outside installDir and stagedDir")
+		}
+		archivePath = cleanedArchive
+	}
+
 	relaunch := true
 	if req.Relaunch != nil {
 		relaunch = *req.Relaunch
 	}
 
 	return validatedRequest{
-		installDir:   installDir,
-		stagedDir:    stagedDir,
-		wrapperDir:   wrapperDir,
-		version:      req.Version,
-		registryKey:  regKey,
-		skipRegistry: req.SkipRegistry,
-		relaunch:     relaunch,
-		logPath:      logPath,
+		installDir:       installDir,
+		stagedDir:        stagedDir,
+		wrapperDir:       wrapperDir,
+		version:          req.Version,
+		registryKey:      regKey,
+		skipRegistry:     req.SkipRegistry,
+		relaunch:         relaunch,
+		logPath:          logPath,
+		resultPath:       resultPath,
+		archivePath:      archivePath,
+		stagedSHA256:     strings.ToLower(strings.TrimSpace(req.StagedSHA256)),
+		stagedTreeSHA256: strings.ToLower(strings.TrimSpace(req.StagedTreeSHA256)),
 	}, nil
 }
 

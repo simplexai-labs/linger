@@ -958,11 +958,11 @@ func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, 
 		return false, 0, err
 	}
 	defer tx.Rollback(ctx)
-	var kind, status string
+	var status string
 	var remaining float64
 	var alterEgo bool
-	err = tx.QueryRow(ctx, `SELECT kind, status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL
- FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&kind, &status, &remaining, &alterEgo)
+	err = tx.QueryRow(ctx, `SELECT status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL
+ FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&status, &remaining, &alterEgo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, 0, nil
 	}

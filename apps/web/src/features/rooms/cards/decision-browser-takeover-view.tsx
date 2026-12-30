@@ -10,7 +10,10 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
 import { expiredOutcomeMeta } from "./card-expired-outcome";
-import { decisionCardHeading } from "./card-prompts";
+import {
+  browserTakeoverTargetSummary,
+  decisionCardHeading,
+} from "./card-prompts";
 import {
   CardActions,
   CardBox,
@@ -48,20 +51,6 @@ function finishedCopyFor(
   return null;
 }
 
-function targetSummary(origin?: string, appName?: string): string {
-  const raw = origin?.trim();
-  if (raw) {
-    try {
-      const host = new URL(raw).host;
-      if (host) return host;
-    } catch {
-      return raw;
-    }
-    return raw;
-  }
-  return appName?.trim() ?? "";
-}
-
 /**
  * Displays a browser or computer takeover checkpoint card in the chat stream.
  * The owner can complete the verification on their computer or paired phone
@@ -72,13 +61,12 @@ export function BrowserTakeoverDecision(props: DecisionProps) {
   const t = useT();
   const view = card.browser_takeover;
   const finished = finishedCopyFor(card);
-  const target = targetSummary(view?.origin, view?.app_name);
+  const target = browserTakeoverTargetSummary(view?.origin, view?.app_name);
   const icon = view?.source === "desktop_window" ? ComputerIcon : Globe02Icon;
 
   return (
     <CardBox
       label={t(cardsMessages.labelBrowserTakeover)}
-      role="group"
       context={
         <CardHeader
           icon={<Icon icon={icon} size={18} />}
@@ -88,7 +76,7 @@ export function BrowserTakeoverDecision(props: DecisionProps) {
         />
       }
     >
-      {!finished ? (
+      {canDecide ? (
         <p className="mt-2.5 text-xs leading-relaxed text-app-muted">
           {t(cardsMessages.browserTakeoverHint)}
         </p>
@@ -105,20 +93,20 @@ export function BrowserTakeoverDecision(props: DecisionProps) {
           <CardButton
             disabled={submitting}
             onClick={() => {
-              void submit({ decision: "done" });
-            }}
-            tone="primary"
-          >
-            {t(cardsMessages.done)}
-          </CardButton>
-          <CardButton
-            disabled={submitting}
-            onClick={() => {
               void submit({ decision: "skipped" });
             }}
             tone="subtle"
           >
             {t(cardsMessages.skip)}
+          </CardButton>
+          <CardButton
+            disabled={submitting}
+            onClick={() => {
+              void submit({ decision: "done" });
+            }}
+            tone="primary"
+          >
+            {t(cardsMessages.done)}
           </CardButton>
         </CardActions>
       ) : null}

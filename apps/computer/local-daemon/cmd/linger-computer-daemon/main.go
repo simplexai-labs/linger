@@ -74,9 +74,9 @@ func main() {
 		os.Exit(0)
 	}
 	// Codex runs this before every shell command, and the managed Pi
-	// extension before a bash call that may need it.
-	if len(os.Args) == 2 && os.Args[1] == "shell-text-hook" {
-		os.Exit(permission.ShellTextHook(os.Stdin, os.Stderr))
+	// extension before a bash or powershell call that may need it.
+	if len(os.Args) >= 2 && os.Args[1] == "shell-text-hook" {
+		os.Exit(permission.ShellTextHookArgs(os.Args[2:], os.Stdin, os.Stderr))
 	}
 	// Codex runs these for managed PermissionRequest and Stop hooks; they only
 	// forward the hook payload to the running Daemon.
@@ -463,7 +463,10 @@ func run(args []string) (resultErr error) {
 		return err
 	}
 	defer views.Close()
-	if err := views.UseSharedTaskStorage(lingercontext.LocalSharedTaskStorage(filepath.Join(computer.StateDirectory, "task-workspaces"))); err != nil {
+	if err := views.UseSharedTaskStorage(
+		lingercontext.LocalSharedTaskStorage(filepath.Join(computer.StateDirectory, "t")).
+			WithLegacyRoot(filepath.Join(computer.StateDirectory, "task-workspaces")),
+	); err != nil {
 		return err
 	}
 	localSkills, err := localskills.Open(localskills.Options{
@@ -2062,6 +2065,12 @@ func withBundledGitBashPath(env map[string]string, gitBashPath, goos string) map
 	setEnvFold(updated, "MSYS_NO_PATHCONV", "1")
 	setEnvFold(updated, "MSYS2_ARG_CONV_EXCL", "*")
 	setEnvDefaultFold(updated, "CLAUDE_CODE_GIT_BASH_PATH", trimmedPath)
+	if firstGit := localworkspace.ResolveFirstWindowsGitOnPath(updated); firstGit != "" &&
+		localworkspace.GitInstallUsesCredentialHelperSelector(firstGit) &&
+		!hasEnvKeyFold(updated, "GIT_CONFIG_NOSYSTEM") &&
+		!hasEnvKeyFold(updated, "GIT_CONFIG_SYSTEM") {
+		updated["GIT_CONFIG_NOSYSTEM"] = "1"
+	}
 	return updated
 }
 

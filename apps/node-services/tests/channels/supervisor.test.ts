@@ -2134,6 +2134,59 @@ describe("local private channels", () => {
     expect(cleanup).toHaveBeenCalledTimes(2);
     await supervisor.stop();
   });
+  it.each(["signs out", "is offline"])(
+    "keeps the runner until its Computer %s",
+    async (outcome) => {
+      const steps: string[] = [];
+      let enabled = true;
+      let pending = true;
+      let finish = () => {};
+      const adapter = new FakeAdapter();
+      const supervisor = new ChannelSupervisor({
+        teamHub: {
+          async listEnabledBindings() {
+            return enabled || pending
+              ? [makeBinding({ provider, enabled, cleanup_pending: !enabled })]
+              : [];
+          },
+          async reportStatus() {
+            pending = false;
+            return true;
+          },
+          async listOutbound() {
+            return undefined;
+          },
+          async ingestInbound() {
+            throw new Error("unexpected");
+          },
+        },
+        logger: silentLogger(),
+        createAdapter: () => adapter,
+        cleanup: () => {
+          steps.push(adapter.ctx?.signal.aborted ? "late" : "sign out");
+          return new Promise((resolve, reject) => {
+            finish = () =>
+              outcome === "signs out"
+                ? resolve(true)
+                : reject(new Error("offline"));
+          });
+        },
+      });
+      await supervisor.reconcile();
+      adapter.ctx?.signal.addEventListener("abort", () => steps.push("stop"));
+      enabled = false;
+      await supervisor.reconcile();
+      await supervisor.reconcile();
+      expect(steps).toEqual(["sign out"]);
+      finish();
+      await vi.waitFor(() =>
+        expect(steps.slice(0, 2)).toEqual(["sign out", "stop"]),
+      );
+      finish();
+      await supervisor.stop();
+    },
+  );
+
   it("binds owner decisions to the advertised choices and serializes submissions", async () => {
     const exchange = vi
       .fn<ChannelExchange>()

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   access,
   constants as fsConstants,
@@ -9,14 +9,16 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
@@ -516,6 +518,125 @@ process.stdin.on("end", () => {
 );
 
 it.skipIf(process.platform === "win32")(
+  "expands Windows Git Bash shell-text-hook fast-path while keeping safe commands zero-spawn",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-fastpath-"));
+    try {
+      const hook = path.join(root, "daemon.mjs");
+      const logFile = path.join(root, "calls.jsonl");
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const payload = JSON.parse(input);
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(payload) + "\\n");
+  process.stderr.write("blocked:" + payload.tool_name + ":" + payload.tool_input.command + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o700 },
+      );
+
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          options?: { platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const bash = (command: string) => ({
+        toolName: "bash",
+        input: { command },
+      });
+
+      // Safe bash commands stay on the 0-spawn fast path on Windows.
+      for (const skipped of [
+        "ls -la /",
+        "ls -r ~",
+        "ls -rl ~",
+        "grep foo ./src",
+        "grep foo /etc/hosts",
+        "grep -ni foo /etc/hosts",
+        "grep --directories=skip foo ~",
+        "echo NUL",
+        "echo hi > /dev/null",
+        "echo hi > null.txt",
+        "du -sh .",
+        "rg foo .",
+      ]) {
+        expect(
+          await refuseRewrittenShellText(bash(skipped), hook, {
+            platform: "win32",
+          }),
+        ).toBeUndefined();
+      }
+
+      // Guarded Windows Git Bash commands invoke shell-text-hook.
+      const bashGuarded = [
+        "grep -R foo ~",
+        "grep -rni foo /",
+        "grep -Ri foo ~",
+        "grep -drecurse foo /",
+        "grep -rC2 foo ~",
+        "grep -rA3 foo /",
+        "grep -rm5 foo ~",
+        'grep -re"foo" ~',
+        'grep --directories="recurse" foo ~',
+        "rg -L foo C:/",
+        "du -sh /*",
+        "ls -R /",
+        "ls -Rl /",
+        "ls -Rla ~",
+        "ls -R1 /",
+        "ls -1R ~",
+        "ls -la1R /",
+        "tree /",
+        "echo hi > NUL",
+        "echo hi >| NUL",
+        "echo hi > C:NUL",
+        "echo hi > ./nul/",
+        "echo hi 2> ./nul",
+      ];
+      for (const command of bashGuarded) {
+        expect(
+          await refuseRewrittenShellText(bash(command), hook, {
+            platform: "win32",
+          }),
+        ).toEqual({ block: true, reason: `blocked:bash:${command}` });
+      }
+
+      // Non-Windows hosts stay on the 0-spawn fast path for all Windows-only Git Bash guards.
+      for (const command of bashGuarded) {
+        expect(
+          await refuseRewrittenShellText(bash(command), hook, {
+            platform: "linux",
+          }),
+        ).toBeUndefined();
+      }
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(recorded).toEqual(
+        bashGuarded.map((command) => ({
+          tool_name: "bash",
+          tool_input: { command },
+        })),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.platform === "win32")(
   "refuses Windows root find in pi.on('tool_call') before reviewToolCall and enablePipefail",
   async () => {
     const root = await mkdtemp(
@@ -807,6 +928,156 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     await execute("scoped-search", { command: "find .", timeout });
   }
   expect(executed.map((call) => call.timeout)).toEqual([120, 120, 120, 240.5]);
+});
+
+it("scopes GIT_CONFIG_NOSYSTEM=1 to Windows Pi bash when skipSystemGitConfig is enabled", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const { applyWindowsBashEnv, registerWindowsBashTool } = (await import(
+    entry
+  )) as {
+    applyWindowsBashEnv: (
+      env?: Record<string, string>,
+      options?: { skipSystemGitConfig?: boolean },
+    ) => Record<string, string>;
+    registerWindowsBashTool: (
+      pi: { registerTool?: (tool: Record<string, unknown>) => void },
+      options?: {
+        platform?: string;
+        cwd?: string;
+        shellPath?: string;
+        skipSystemGitConfig?: boolean;
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env?: Record<string, string>;
+              timeout?: number;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      },
+    ) => boolean;
+  };
+
+  expect(
+    applyWindowsBashEnv({ KEEP_ME: "yes" }, { skipSystemGitConfig: true }),
+  ).toMatchObject({
+    KEEP_ME: "yes",
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+  expect(
+    applyWindowsBashEnv({ KEEP_ME: "yes" }, { skipSystemGitConfig: false }),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { git_config_nosystem: "0" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { GIT_CONFIG_SYSTEM: "C:\\custom\\gitconfig" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { git_config_system: "C:\\custom\\gitconfig" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+
+  const captured: Array<{ env?: Record<string, string> }> = [];
+  const runBash = async (skipSystemGitConfig: boolean) => {
+    const tools: Array<Record<string, unknown>> = [];
+    const ok = registerWindowsBashTool(
+      {
+        registerTool: (tool) => {
+          tools.push(tool);
+        },
+      },
+      {
+        platform: "win32",
+        cwd: "C:\\workspace",
+        shellPath: "C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe",
+        skipSystemGitConfig,
+        operations: {
+          exec: async (_command, _cwd, { onData, env }) => {
+            captured.push({ env });
+            onData(Buffer.from("ok\n", "utf8"));
+            return { exitCode: 0 };
+          },
+        },
+      },
+    );
+    expect(ok).toBe(true);
+    const execTool = tools[0]?.execute as (
+      toolCallId: string,
+      params: { command: string },
+    ) => Promise<unknown>;
+    await execTool("call_git", { command: "git status" });
+  };
+
+  const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  const previousSystem = process.env.GIT_CONFIG_SYSTEM;
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  delete process.env.GIT_CONFIG_SYSTEM;
+  try {
+    await runBash(true);
+    await runBash(false);
+  } finally {
+    if (previousNoSystem !== undefined) {
+      process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem;
+    }
+    if (previousSystem !== undefined) {
+      process.env.GIT_CONFIG_SYSTEM = previousSystem;
+    }
+  }
+
+  expect(captured).toHaveLength(2);
+  expect(captured[0]?.env?.GIT_CONFIG_NOSYSTEM).toBe("1");
+  expect(captured[1]?.env?.GIT_CONFIG_NOSYSTEM).toBeUndefined();
+
+  // Verify module-load consumption and deletion of
+  // LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG=1 in a fresh child process.
+  const child = await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+        import assert from "node:assert/strict";
+        const mod = await import(${JSON.stringify(entry)});
+        assert.equal(process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG, undefined);
+        let seenOpts;
+        const ok = mod.registerWindowsBashTool(
+          { registerTool() {} },
+          {
+            platform: "win32",
+            cwd: "C:\\\\workspace",
+            createToolDefinition: (_cwd, opts) => {
+              seenOpts = opts;
+              return { name: "bash" };
+            },
+          },
+        );
+        assert.equal(ok, true);
+        const hookResult = seenOpts.spawnHook({ env: {} });
+        assert.equal(hookResult.env.GIT_CONFIG_NOSYSTEM, "1");
+        process.stdout.write("git-bash-skip-system-consumed");
+      `,
+    ],
+    {
+      timeout: 20_000,
+      env: {
+        ...process.env,
+        LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG: "1",
+      },
+    },
+  );
+  expect(child.stdout).toBe("git-bash-skip-system-consumed");
 });
 
 it("synchronizes managed MCP servers dynamically and reports structured verdicts", async () => {
@@ -2072,6 +2343,146 @@ process.stdin.on("end", () => {
           },
         },
       ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "expands Windows PowerShell shell-text-hook fast-paths while keeping safe commands zero-spawn",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-ps-fast-"));
+    try {
+      const hook = path.join(root, "daemon.mjs");
+      const logFile = path.join(root, "calls.jsonl");
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const payload = JSON.parse(input);
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(payload) + "\\n");
+  process.stderr.write("blocked:" + payload.tool_input.command + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o755 },
+      );
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          opts?: { isPowerShell51?: () => boolean; platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const psAllVersions = [
+        "gci -r ~",
+        "dir /s/b C:\\",
+        "dir /4/s C:\\",
+        "cmd /c dir /4/s C:\\",
+        "cmd /c dir /s/b ~",
+        'cmd /c "dir /s/b C:\\"',
+        "Select-String foo C:\\*",
+        "echo hi 2>/dev/null",
+        "if ($ok) {gci ~ -r}",
+        "if ($ok) {cmd /c dir C:\\ /s}",
+        "if ($ok) {echo hi 2>/dev/null}",
+      ];
+      for (const command of psAllVersions) {
+        const res = await refuseRewrittenShellText(
+          { toolName: "powershell", input: { command } },
+          hook,
+          { platform: "win32", isPowerShell51: () => false },
+        );
+        expect(res, command).toEqual({
+          block: true,
+          reason: `blocked:${command}`,
+        });
+      }
+
+      // PS 5.1-only fast-paths skip the hook on PS 7 and trigger on PS 5.1.
+      const ps51Only = [
+        "echo a && echo b",
+        "curl -fsSL https://example.com",
+        "curl -i https://example.com",
+        "curl -O https://example.com/file.zip",
+        "if ($ok) {curl https://example.com -I}",
+      ];
+      for (const command of ps51Only) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => false },
+          ),
+          `ps7:${command}`,
+        ).toBeUndefined();
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => true },
+          ),
+          `ps51:${command}`,
+        ).toEqual({ block: true, reason: `blocked:${command}` });
+      }
+
+      // Safe commands stay on the zero-spawn fast path.
+      const psSafe = [
+        "Get-Location",
+        "gci ~",
+        "echo hi 2>$null",
+        "curl.exe -fsSL https://example.com",
+        "curl -Uri https://example.com -IA SilentlyContinue",
+        "curl -Uri https://example.com -ia SilentlyContinue",
+        "curl -Uri https://example.com -iv info",
+        "curl -Uri https://example.com -Ob 1",
+        "curl -Uri https://example.com -ob 1",
+        "curl -Uri https://example.com -Ov out",
+        "curl -Uri https://example.com -ov out",
+      ];
+      for (const command of psSafe) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => true },
+          ),
+          command,
+        ).toBeUndefined();
+      }
+
+      // Linear-time fast-path: a large multi-line here-string with repeated
+      // `cmd` and `dir` words (without `/s`) must stay zero-spawn and fast.
+      const largeBenignHereString =
+        "@'\n" +
+        Array.from(
+          { length: 1000 },
+          (_, i) => `{"cmd": "step-${i}", "dir": "sub-${i}"}`,
+        ).join("\n") +
+        "\n'@ | Set-Content out.json";
+      const redosStart = performance.now();
+      const redosResult = await refuseRewrittenShellText(
+        { toolName: "powershell", input: { command: largeBenignHereString } },
+        hook,
+        { platform: "win32", isPowerShell51: () => true },
+      );
+      const redosElapsedMs = performance.now() - redosStart;
+      expect(redosResult).toBeUndefined();
+      expect(redosElapsedMs).toBeLessThan(200);
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { tool_input: { command: string } })
+        .map((item) => item.tool_input.command);
+      expect(recorded).toEqual([...psAllVersions, ...ps51Only]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -12528,3 +12939,1148 @@ it("propagates opt-in X-Skydive-Priority only to managed Kits and strips stray h
   );
   expect(result.stderr).toBe("");
 });
+
+it("refuses Windows reserved device paths and wide built-in find/grep targets", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    refuseWindowsReservedDevicePath,
+    refuseWindowsWideBuiltinSearch,
+    resolveGrepSearchPath,
+    resolveWindowsBuiltinPath,
+  } = (await import(entry)) as {
+    refuseWindowsReservedDevicePath: (
+      event: { toolName: string; input?: { path?: string } },
+      opts?: { platform?: string },
+    ) => { block: boolean; reason: string } | undefined;
+    refuseWindowsWideBuiltinSearch: (
+      event: { toolName: string; input?: { path?: string } },
+      opts?: { platform?: string; cwd?: string; homedir?: string },
+    ) => { block: boolean; reason: string } | undefined;
+    resolveGrepSearchPath: (
+      searchDir: string | undefined,
+      baseCwd: string,
+      opts?: { homedir?: string; windowsPaths?: boolean },
+    ) => string;
+    resolveWindowsBuiltinPath: (
+      rawPath: string | undefined,
+      baseCwd: string,
+      opts?: { homedir?: string; windowsPaths?: boolean },
+    ) => string;
+  };
+
+  for (const toolName of ["read", "write", "edit", "grep", "find", "ls"]) {
+    for (const badPath of [
+      "CON",
+      "CONIN$",
+      "CONOUT$",
+      "PRN",
+      "AUX",
+      "NUL",
+      "COM1",
+      "LPT9",
+      "foo/AUX.txt",
+      "foo\\nul:stream",
+      "CON.  ",
+      "\\\\.\\CON",
+      "//./NUL",
+      "\\\\./CON",
+      "//.\\NUL",
+      "C:CON",
+      "C:NUL.txt",
+      "D:COM1",
+      "C:aux:stream",
+      "@NUL",
+      "file:///C:/tmp/CON",
+      "file://localhost/C:/tmp/CON",
+    ]) {
+      const result = refuseWindowsReservedDevicePath(
+        { toolName, input: { path: badPath } },
+        { platform: "win32" },
+      );
+      expect(result?.block, `${toolName} ${badPath}`).toBe(true);
+    }
+    for (const goodPath of [
+      "null.txt",
+      "console.log",
+      "config.json",
+      "com10.txt",
+      "C:foo.txt",
+      "C:null.txt",
+      "C:console.log",
+      "./playground/room1/data.csv",
+    ]) {
+      expect(
+        refuseWindowsReservedDevicePath(
+          { toolName, input: { path: goodPath } },
+          { platform: "win32" },
+        ),
+        `${toolName} ${goodPath}`,
+      ).toBeUndefined();
+    }
+  }
+  expect(
+    refuseWindowsReservedDevicePath(
+      { toolName: "read", input: { path: "CON" } },
+      { platform: "linux" },
+    ),
+  ).toBeUndefined();
+  expect(
+    refuseWindowsReservedDevicePath(
+      { toolName: "bash", input: { path: "CON" } },
+      { platform: "win32" },
+    ),
+  ).toBeUndefined();
+
+  const winOpts = {
+    platform: "win32",
+    cwd: "C:\\Users\\ASUS\\.linger\\workspaces\\room1",
+    homedir: "C:\\Users\\ASUS",
+  };
+  for (const toolName of ["find", "grep"]) {
+    for (const badPath of [
+      "C:\\",
+      "C:/",
+      "C:",
+      "\\\\?\\C:\\",
+      "/",
+      "/proc",
+      "/proc/self",
+      "/c",
+      "/c/",
+      "/c/Users",
+      "/c/Users/ASUS",
+      "/mnt/c",
+      "/mnt/c/",
+      "/mnt/c/Users",
+      "/mnt/c/Users/ASUS",
+      "/mnt/C/Users/ASUS/",
+      "/cygdrive/c",
+      "/cygdrive/c/",
+      "/cygdrive/c/Users",
+      "/cygdrive/c/Users/ASUS",
+      "~",
+      "~/",
+      "~/..",
+      "~/Downloads/..",
+      "$USERPROFILE",
+      "$USERPROFILE/",
+      "$USERPROFILE\\",
+      "$USERPROFILE/..",
+      "${USERPROFILE}",
+      "${USERPROFILE}/",
+      "${USERPROFILE}/..",
+      "%USERPROFILE%",
+      "%USERPROFILE%\\",
+      "%USERPROFILE%/..",
+      "$HOME",
+      "$HOME/",
+      "$HOME/..",
+      "${HOME}",
+      "${HOME}/..",
+      "%HOME%",
+      "%HOMEPATH%",
+      "%HOMEPATH%\\",
+      "%HOMEPATH%/..",
+      "$env:USERPROFILE",
+      "$env:USERPROFILE/",
+      "$env:USERPROFILE\\..",
+      "${env:USERPROFILE}",
+      "${env:USERPROFILE}/..",
+      "C:\\Users\\ASUS",
+      "C:\\Users\\ASUS\\",
+      "@C:\\Users\\ASUS",
+      "@%USERPROFILE%",
+      "file:///C:/",
+      "file://localhost/C:/",
+      "file:///C:/Users",
+      "file:///C:/Users/ASUS",
+      "file://localhost/C:/Users/ASUS",
+    ]) {
+      const result = refuseWindowsWideBuiltinSearch(
+        { toolName, input: { path: badPath } },
+        winOpts,
+      );
+      expect(result?.block, `${toolName} ${badPath}`).toBe(true);
+    }
+    // Omitted path when cwd itself is the user home directory is blocked.
+    expect(
+      refuseWindowsWideBuiltinSearch(
+        { toolName, input: {} },
+        {
+          platform: "win32",
+          cwd: "C:\\Users\\ASUS",
+          homedir: "C:\\Users\\ASUS",
+        },
+      )?.block,
+    ).toBe(true);
+    // Home env references stay blocked even when homedir cannot be resolved.
+    expect(
+      refuseWindowsWideBuiltinSearch(
+        { toolName, input: { path: "$USERPROFILE" } },
+        {
+          platform: "win32",
+          cwd: "C:\\work\\proj",
+          homedir: "",
+        },
+      )?.block,
+    ).toBe(true);
+    expect(
+      refuseWindowsWideBuiltinSearch(
+        { toolName, input: { path: "%USERPROFILE%\\.." } },
+        {
+          platform: "win32",
+          cwd: "C:\\work\\proj",
+          homedir: "",
+        },
+      )?.block,
+    ).toBe(true);
+
+    for (const goodPath of [
+      undefined,
+      ".",
+      "./playground/task1",
+      "~/Downloads",
+      "C:\\Users\\ASUS\\.linger\\workspaces\\room1",
+      "/mnt/c/Users/ASUS/workspace",
+      "/cygdrive/c/work/src",
+      "file:///C:/work",
+      "file://localhost/C:/work",
+      "$USERPROFILE/Desktop/project",
+      "%USERPROFILE%\\Desktop\\project",
+      "$env:USERPROFILE\\Desktop\\project",
+      "$HOME/Downloads",
+    ]) {
+      expect(
+        refuseWindowsWideBuiltinSearch(
+          { toolName, input: goodPath === undefined ? {} : { path: goodPath } },
+          winOpts,
+        ),
+        `${toolName} ${String(goodPath)}`,
+      ).toBeUndefined();
+    }
+  }
+  expect(
+    refuseWindowsWideBuiltinSearch(
+      { toolName: "find", input: { path: "C:\\" } },
+      { platform: "darwin", cwd: "/tmp", homedir: "/Users/alice" },
+    ),
+  ).toBeUndefined();
+
+  // Shared Windows path normalizer keeps grep resolution aligned with the guard.
+  const resolveOpts = { homedir: winOpts.homedir, windowsPaths: true };
+  expect(
+    resolveGrepSearchPath("file:///C:/work", winOpts.cwd, resolveOpts),
+  ).toBe("C:\\work");
+  expect(
+    resolveGrepSearchPath("file://localhost/C:/work", winOpts.cwd, resolveOpts),
+  ).toBe("C:\\work");
+  expect(
+    resolveGrepSearchPath("/mnt/c/work/src", winOpts.cwd, resolveOpts),
+  ).toBe("C:\\work\\src");
+  expect(
+    resolveGrepSearchPath("/cygdrive/d/repo", winOpts.cwd, resolveOpts),
+  ).toBe("D:\\repo");
+  expect(resolveGrepSearchPath("/c/work", winOpts.cwd, resolveOpts)).toBe(
+    "C:\\work",
+  );
+  expect(
+    resolveWindowsBuiltinPath(
+      "$USERPROFILE/Desktop/project",
+      winOpts.cwd,
+      resolveOpts,
+    ),
+  ).toBe("C:\\Users\\ASUS\\Desktop\\project");
+});
+
+it("overrides Pi find and grep on Windows offline, traverses playground junctions safely without cycles, handles UV_DIRENT_UNKNOWN/.gitignore/glob edge cases, and blocks device/wide calls before review", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-tools-"));
+  const createdLinks: string[] = [];
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  try {
+    const workspace = path.join(root, "workspace");
+    const externalTask = path.join(root, "external-task1");
+    await mkdir(path.join(workspace, "playground"), { recursive: true });
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    await mkdir(path.join(workspace, "node_modules", "pkg"), {
+      recursive: true,
+    });
+    await mkdir(path.join(workspace, "dist"), { recursive: true });
+    await mkdir(externalTask, { recursive: true });
+
+    await writeFile(
+      path.join(workspace, ".gitignore"),
+      "# comment\n[a-Z]*\n[z-a]\ndist/\n*.log\n!important.log\n",
+    );
+    await writeFile(
+      path.join(workspace, "notes.txt"),
+      "alpha line\nneedle root match\nomega line\n",
+    );
+    await writeFile(path.join(workspace, "debug.log"), "needle ignored log\n");
+    await writeFile(path.join(workspace, "important.log"), "needle kept log\n");
+    await writeFile(
+      path.join(workspace, "dist", "bundle.txt"),
+      "needle pruned dist\n",
+    );
+    await writeFile(
+      path.join(workspace, "binary.bin"),
+      Buffer.from([0x00, 0x01, 0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65]),
+    );
+    await writeFile(path.join(workspace, ".git", "HEAD"), "needle git\n");
+    await writeFile(
+      path.join(workspace, "node_modules", "pkg", "index.js"),
+      "needle dep\n",
+    );
+    await writeFile(
+      path.join(externalTask, "secret.txt"),
+      `before\nneedle in playground ${"x".repeat(520)}\nafter\n`,
+    );
+    // Real NTFS junction (on win32) or directory symlink (on POSIX) plus cycles.
+    const taskLink = path.join(workspace, "playground", "task1");
+    const loopLink = path.join(workspace, "playground", "loop");
+    const backLink = path.join(externalTask, "back-to-workspace");
+    await symlink(externalTask, taskLink, linkType);
+    createdLinks.push(taskLink);
+    await symlink(workspace, loopLink, linkType);
+    createdLinks.push(loopLink);
+    await symlink(workspace, backLink, linkType);
+    createdLinks.push(backLink);
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const {
+      compileGlobMatcher,
+      findLocalRgExecutable,
+      registerWindowsFindTool,
+      registerWindowsGrepTool,
+    } = (await import(entry)) as {
+      compileGlobMatcher: (pattern: string) => {
+        test: (relPosix: string, entryName: string) => boolean;
+      };
+      findLocalRgExecutable: (opts?: {
+        env?: Record<string, string>;
+        agentDir?: string;
+      }) => string | undefined;
+      registerWindowsFindTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          maxWalkEntries?: number;
+          readdirImpl?: typeof readdir;
+        },
+      ) => boolean;
+      registerWindowsGrepTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          findLocalRg?: () => string | undefined;
+          maxWalkEntries?: number;
+          maxFileBytes?: number;
+          readdirImpl?: typeof readdir;
+        },
+      ) => boolean;
+    };
+
+    // compileGlobMatcher never throws SyntaxError on unmatched brackets/braces
+    // or inverted character-class ranges.
+    for (const pattern of [
+      "*]*",
+      "foo[]bar",
+      "a}b",
+      "{foo",
+      "a[b*",
+      "[!a]*",
+      "{a,b}.ts",
+      "{a,{b,c}}.ts",
+      "[a-Z]",
+      "[z-a]",
+      "[9-0]",
+      "[!z-a]*",
+      "[a--]",
+      "[\\-0]",
+      "[a-z-0]*",
+      "[-a]*",
+      "[a-]*",
+    ]) {
+      expect(() => compileGlobMatcher(pattern), pattern).not.toThrow();
+    }
+    expect(compileGlobMatcher("*]*").test("x]y", "x]y")).toBe(true);
+    expect(compileGlobMatcher("foo[]bar").test("foo[]bar", "foo[]bar")).toBe(
+      true,
+    );
+    expect(compileGlobMatcher("a}b").test("a}b", "a}b")).toBe(true);
+    expect(compileGlobMatcher("{foo").test("{foo", "{foo")).toBe(true);
+    expect(compileGlobMatcher("a[b*").test("a[bc", "a[bc")).toBe(true);
+    expect(compileGlobMatcher("[!a]*").test("b.txt", "b.txt")).toBe(true);
+    expect(compileGlobMatcher("[!a]*").test("a.txt", "a.txt")).toBe(false);
+    expect(compileGlobMatcher("[a-z]*").test("m.txt", "m.txt")).toBe(true);
+    expect(compileGlobMatcher("[a-z-0]*").test("-file", "-file")).toBe(true);
+    expect(compileGlobMatcher("[a-Z]").test("[a-Z]", "[a-Z]")).toBe(true);
+    expect(compileGlobMatcher("[z-a]").test("[z-a]", "[z-a]")).toBe(true);
+    expect(compileGlobMatcher("[9-0]").test("[9-0]", "[9-0]")).toBe(true);
+    expect(compileGlobMatcher("{a,b}.ts").test("b.ts", "b.ts")).toBe(true);
+    expect(compileGlobMatcher("{a,b}.ts").test("c.ts", "c.ts")).toBe(false);
+    expect(compileGlobMatcher("{a,{b,c}}.ts").test("c.ts", "c.ts")).toBe(true);
+
+    const registered = new Map<string, Record<string, unknown>>();
+    const fakePi = {
+      registerTool: (tool: Record<string, unknown>) => {
+        registered.set(String(tool.name), tool);
+      },
+    };
+
+    expect(registerWindowsFindTool(fakePi, { platform: "linux" })).toBe(false);
+    expect(registerWindowsGrepTool(fakePi, { platform: "darwin" })).toBe(false);
+    expect(registered.size).toBe(0);
+
+    expect(
+      registerWindowsFindTool(fakePi, { platform: "win32", cwd: workspace }),
+    ).toBe(true);
+    expect(
+      registerWindowsGrepTool(fakePi, {
+        platform: "win32",
+        cwd: workspace,
+        findLocalRg: () => undefined,
+      }),
+    ).toBe(true);
+
+    const findTool = registered.get("find") as {
+      execute: (
+        id: string,
+        params: { pattern: string; path?: string; limit?: number },
+        signal?: AbortSignal,
+      ) => Promise<{
+        content: Array<{ text: string }>;
+        details?: Record<string, unknown>;
+      }>;
+    };
+    const grepTool = registered.get("grep") as {
+      execute: (
+        id: string,
+        params: {
+          pattern: string;
+          path?: string;
+          glob?: string;
+          ignoreCase?: boolean;
+          literal?: boolean;
+          context?: number;
+          limit?: number;
+        },
+        signal?: AbortSignal,
+      ) => Promise<{
+        content: Array<{ text: string }>;
+        details?: Record<string, unknown>;
+      }>;
+    };
+
+    // Find traverses playground/task1 junction, respects .gitignore (pruning dist/
+    // and skipping debug.log while keeping !important.log, and ignoring invalid
+    // [a-Z]* / [z-a] lines), ignores .git/node_modules, and avoids cycles.
+    const findRes = await findTool.execute("f1", { pattern: "*.txt" });
+    const findLines = findRes.content[0]?.text.split("\n").sort();
+    expect(findLines).toEqual(["notes.txt", "playground/task1/secret.txt"]);
+
+    const logRes = await findTool.execute("f1-log", { pattern: "*.log" });
+    expect(logRes.content[0]?.text).toBe("important.log");
+
+    // Find honors limit and AbortSignal.
+    const limitedFind = await findTool.execute("f2", {
+      pattern: "*.txt",
+      limit: 1,
+    });
+    expect(limitedFind.content[0]?.text).toContain("1 results limit reached");
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      findTool.execute("f3", { pattern: "*.txt" }, aborted.signal),
+    ).rejects.toThrow("Operation aborted");
+
+    // Rejects non-file/non-directory targets (e.g. character devices) before grep.
+    if (process.platform !== "win32") {
+      await expect(
+        grepTool.execute("g-dev", { pattern: "needle", path: "/dev/null" }),
+      ).rejects.toThrow("neither a regular file nor a directory");
+    }
+
+    // Offline pure-Node grep finds playground/task1/secret.txt & !important.log,
+    // skips dist/, debug.log, binary.bin, .git, and node_modules, handles context
+    // + line truncation, and terminates cleanly despite symlink cycles.
+    const grepRes = await grepTool.execute("g1", {
+      pattern: "NEEDLE",
+      ignoreCase: true,
+      context: 1,
+    });
+    const grepText = grepRes.content[0]?.text ?? "";
+    expect(grepText).toContain("notes.txt:2: needle root match");
+    expect(grepText).toContain("important.log:1: needle kept log");
+    expect(grepText).toContain("playground/task1/secret.txt-1- before");
+    expect(grepText).toContain(
+      "playground/task1/secret.txt:2: needle in playground ",
+    );
+    expect(grepText).toContain("playground/task1/secret.txt-3- after");
+    expect(grepText).toContain("Some lines truncated to 500 chars");
+    expect(grepText).not.toContain("debug.log");
+    expect(grepText).not.toContain("dist/bundle.txt");
+    expect(grepText).not.toContain("binary.bin");
+    expect(grepText).not.toContain(".git");
+    expect(grepText).not.toContain("node_modules");
+
+    const globGrep = await grepTool.execute("g2", {
+      pattern: "needle in playground",
+      literal: true,
+      glob: "playground/**/*.txt",
+    });
+    expect(globGrep.content[0]?.text).toContain(
+      "playground/task1/secret.txt:2:",
+    );
+    expect(globGrep.content[0]?.text).not.toContain("notes.txt");
+
+    // UV_DIRENT_UNKNOWN fallback: when readdir returns Dirent entries with all
+    // type predicates false, both find and grep classify via lstat cleanly.
+    const unknownDirentReaddir = (async (dir: string, opts: unknown) => {
+      const raw = (await readdir(
+        dir,
+        opts as { withFileTypes: true },
+      )) as Array<{
+        name: string;
+      }>;
+      return raw.map((entry) => ({
+        name: entry.name,
+        isDirectory: () => false,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+      }));
+    }) as unknown as typeof readdir;
+    const unknownReg = new Map<string, Record<string, unknown>>();
+    const unknownPi = {
+      registerTool: (tool: Record<string, unknown>) => {
+        unknownReg.set(String(tool.name), tool);
+      },
+    };
+    registerWindowsFindTool(unknownPi, {
+      platform: "win32",
+      cwd: workspace,
+      readdirImpl: unknownDirentReaddir,
+    });
+    registerWindowsGrepTool(unknownPi, {
+      platform: "win32",
+      cwd: workspace,
+      findLocalRg: () => undefined,
+      readdirImpl: unknownDirentReaddir,
+    });
+    const unknownFindRes = await (
+      unknownReg.get("find") as typeof findTool
+    ).execute("uf1", { pattern: "*.txt" });
+    expect(unknownFindRes.content[0]?.text.split("\n").sort()).toEqual([
+      "notes.txt",
+      "playground/task1/secret.txt",
+    ]);
+    const unknownGrepRes = await (
+      unknownReg.get("grep") as typeof grepTool
+    ).execute("ug1", { pattern: "needle in playground", literal: true });
+    expect(unknownGrepRes.content[0]?.text).toContain(
+      "playground/task1/secret.txt:2:",
+    );
+
+    // maxWalkEntries truncation notice is surfaced in both find and grep.
+    const capReg = new Map<string, Record<string, unknown>>();
+    const capPi = {
+      registerTool: (tool: Record<string, unknown>) => {
+        capReg.set(String(tool.name), tool);
+      },
+    };
+    registerWindowsFindTool(capPi, {
+      platform: "win32",
+      cwd: workspace,
+      maxWalkEntries: 2,
+    });
+    registerWindowsGrepTool(capPi, {
+      platform: "win32",
+      cwd: workspace,
+      findLocalRg: () => undefined,
+      maxWalkEntries: 2,
+    });
+    const capFindRes = await (capReg.get("find") as typeof findTool).execute(
+      "cf1",
+      { pattern: "*.txt" },
+    );
+    expect(capFindRes.content[0]?.text).toContain(
+      "Search stopped after 2 entries limit; narrow path or pattern",
+    );
+    expect(capFindRes.details?.walkTruncated).toBe(true);
+    const capGrepRes = await (capReg.get("grep") as typeof grepTool).execute(
+      "cg1",
+      { pattern: "needle", literal: true },
+    );
+    expect(capGrepRes.content[0]?.text).toContain(
+      "Search stopped after 2 entries limit; narrow path or pattern",
+    );
+    expect(capGrepRes.details?.walkTruncated).toBe(true);
+
+    // findLocalRgExecutable checks only local PATH and agentDir/bin/rg.exe.
+    const emptyDir = path.join(root, "empty-bin");
+    const agentDir = path.join(root, "agent-dir");
+    await mkdir(emptyDir, { recursive: true });
+    await mkdir(path.join(agentDir, "bin"), { recursive: true });
+    expect(
+      findLocalRgExecutable({ env: { PATH: emptyDir }, agentDir }),
+    ).toBeUndefined();
+    const fakeRg = path.join(agentDir, "bin", "rg.exe");
+    await writeFile(fakeRg, "stub");
+    expect(findLocalRgExecutable({ env: { PATH: emptyDir }, agentDir })).toBe(
+      fakeRg,
+    );
+
+    // managedExtension on win32 registers find/grep overrides and blocks
+    // device paths (including grep/find/ls) and wide searches before reviewToolCall.
+    const extResult = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import managedExtension from ${JSON.stringify(entry)};
+      const registeredTools = [];
+      let toolCall;
+      await managedExtension(
+        {
+          registerTool: (tool) => registeredTools.push(tool.name),
+          on: (event, handler) => {
+            if (event === "tool_call") toolCall = handler;
+          },
+        },
+        { platform: "win32" },
+      );
+      assert.ok(registeredTools.includes("find"));
+      assert.ok(registeredTools.includes("grep"));
+      let uiCalls = 0;
+      const ui = {
+        input: async () => {
+          uiCalls += 1;
+          return JSON.stringify({ allow: true });
+        },
+      };
+      for (const [toolName, target] of [
+        ["write", "foo/CON.txt"],
+        ["grep", "\\\\\\\\.\\\\CON"],
+        ["find", "C:NUL.txt"],
+        ["ls", "CONIN$"],
+      ]) {
+        const blocked = await toolCall(
+          { toolName, input: { path: target } },
+          { ui, cwd: "C:\\\\Users\\\\ASUS\\\\.linger\\\\workspaces\\\\room1" },
+        );
+        assert.equal(blocked?.block, true, toolName + " " + target);
+      }
+      for (const widePath of [
+        "C:\\\\",
+        "/mnt/c/Users/ASUS",
+        "$USERPROFILE",
+        "file:///C:/",
+      ]) {
+        const wideBlocked = await toolCall(
+          { toolName: "find", input: { path: widePath } },
+          { ui, cwd: "C:\\\\Users\\\\ASUS\\\\.linger\\\\workspaces\\\\room1" },
+        );
+        assert.equal(wideBlocked?.block, true, widePath);
+      }
+      assert.equal(uiCalls, 0);
+      process.stdout.write("managed-extension-win32-guards-ok");
+    `,
+      ],
+      { timeout: 20_000 },
+    );
+    expect(extResult.stdout).toBe("managed-extension-win32-guards-ok");
+  } finally {
+    for (const link of createdLinks.reverse()) {
+      await (process.platform === "win32" ? rmdir(link) : unlink(link)).catch(
+        () => {},
+      );
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("executes local rg with unignored playground junctions, respects root .gitignore filtering, and parses ripgrep JSON output", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-local-rg-"));
+  const createdLinks: string[] = [];
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  try {
+    const workspace = path.join(root, "workspace");
+    const externalTask1 = path.join(root, "external-task1");
+    const externalTask2 = path.join(root, "external-task2");
+    await mkdir(path.join(workspace, "playground"), { recursive: true });
+    await mkdir(externalTask1, { recursive: true });
+    await mkdir(externalTask2, { recursive: true });
+    await writeFile(path.join(workspace, "notes.txt"), "needle\n");
+    await writeFile(path.join(externalTask1, "secret.txt"), "needle\n");
+    await writeFile(path.join(externalTask2, "extra.txt"), "needle\n");
+
+    const task1Link = path.join(workspace, "playground", "task1");
+    const task2Link = path.join(workspace, "playground", "task2");
+    const loopLink = path.join(workspace, "playground", "loop");
+    await symlink(externalTask1, task1Link, linkType);
+    createdLinks.push(task1Link);
+    await symlink(externalTask2, task2Link, linkType);
+    createdLinks.push(task2Link);
+    await symlink(workspace, loopLink, linkType);
+    createdLinks.push(loopLink);
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const {
+      buildLocalRgArgs,
+      discoverPlaygroundJunctions,
+      parseRgJsonLine,
+      registerWindowsGrepTool,
+    } = (await import(entry)) as {
+      buildLocalRgArgs: (opts: {
+        isDirectory: boolean;
+        searchPath: string;
+        junctionRelPaths?: string[];
+        pattern: string;
+        glob?: string;
+        ignoreCase?: boolean;
+        literal?: boolean;
+        contextValue?: number;
+      }) => string[];
+      discoverPlaygroundJunctions: (searchPath: string) => Promise<string[]>;
+      parseRgJsonLine: (raw: string) =>
+        | {
+            isMatch: boolean;
+            filePath: string;
+            lineNumber: number;
+            lineText: string;
+          }
+        | undefined;
+      registerWindowsGrepTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          findLocalRg?: () => string | undefined;
+          spawnImpl?: typeof spawn;
+        },
+      ) => boolean;
+    };
+
+    // Unit-test buildLocalRgArgs and parseRgJsonLine directly.
+    expect(
+      buildLocalRgArgs({
+        isDirectory: true,
+        searchPath: workspace,
+        junctionRelPaths: ["playground/task1"],
+        pattern: "needle",
+        glob: "./src/*.ts",
+        ignoreCase: true,
+        literal: true,
+        contextValue: 2,
+      }),
+    ).toEqual([
+      "--no-config",
+      "--json",
+      "--line-number",
+      "--color=never",
+      "--hidden",
+      "--ignore-case",
+      "--fixed-strings",
+      "--glob",
+      "src/*.ts",
+      "--context",
+      "2",
+      "--",
+      "needle",
+      ".",
+      "playground/task1",
+    ]);
+    expect(parseRgJsonLine("")).toBeUndefined();
+    expect(parseRgJsonLine("{not-json")).toBeUndefined();
+    expect(parseRgJsonLine(JSON.stringify({ type: "begin" }))).toBeUndefined();
+    expect(
+      parseRgJsonLine(
+        JSON.stringify({
+          type: "match",
+          data: {
+            path: { bytes: Buffer.from("notes.txt").toString("base64") },
+            line_number: 7,
+            lines: { bytes: Buffer.from("found it\n").toString("base64") },
+          },
+        }),
+      ),
+    ).toEqual({
+      isMatch: true,
+      filePath: "notes.txt",
+      lineNumber: 7,
+      lineText: "found it\n",
+    });
+
+    // Pure JS mock rg invoked via spawnImpl (node <script> ...args) works
+    // identically across Linux, macOS, and Windows Node 26 without .cmd shims.
+    const recordPath = path.join(root, "rg-invocation.json");
+    const mockRgJs = path.join(root, "mock-rg.mjs");
+    const longMatchLine = `needle in playground ${"z".repeat(520)}\n`;
+    await writeFile(
+      mockRgJs,
+      `import { writeFileSync } from "node:fs";
+writeFileSync(
+  ${JSON.stringify(recordPath)},
+  JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }),
+);
+const events = [
+  { type: "begin", data: { path: { text: "notes.txt" } } },
+  { type: "context", data: { path: { text: "notes.txt" }, line_number: 1, lines: { text: "before\\n" } } },
+  { type: "match", data: { path: { text: "notes.txt" }, line_number: 2, lines: { text: "needle root match\\n" } } },
+  { type: "match", data: { path: { text: "playground/task1/secret.txt" }, line_number: 2, lines: { text: ${JSON.stringify(longMatchLine)} } } },
+  { type: "context", data: { path: { text: "playground/task1/secret.txt" }, line_number: 3, lines: { text: "after\\n" } } },
+  { type: "match", data: { path: { text: "playground/task2/extra.txt" }, line_number: 1, lines: { text: "third match past limit\\n" } } },
+  { type: "summary", data: {} },
+];
+for (const ev of events) {
+  process.stdout.write(JSON.stringify(ev) + "\\n");
+}
+`,
+    );
+
+    const spawnCalls: Array<{
+      cmd: string;
+      args: string[];
+      windowsHide: boolean | undefined;
+    }> = [];
+    const spawnImpl = ((
+      cmd: string,
+      args: readonly string[],
+      opts?: Parameters<typeof spawn>[2],
+    ) => {
+      spawnCalls.push({
+        cmd,
+        args: [...args],
+        windowsHide: opts?.windowsHide,
+      });
+      return spawn(process.execPath, [mockRgJs, ...args], opts ?? {});
+    }) as typeof spawn;
+
+    const registered = new Map<string, Record<string, unknown>>();
+    registerWindowsGrepTool(
+      {
+        registerTool: (tool: Record<string, unknown>) => {
+          registered.set(String(tool.name), tool);
+        },
+      },
+      {
+        platform: "win32",
+        cwd: workspace,
+        findLocalRg: () => mockRgJs,
+        spawnImpl,
+      },
+    );
+    const grepTool = registered.get("grep") as {
+      execute: (
+        id: string,
+        params: {
+          pattern: string;
+          path?: string;
+          ignoreCase?: boolean;
+          context?: number;
+          limit?: number;
+        },
+      ) => Promise<{
+        content: Array<{ text: string }>;
+        details?: Record<string, unknown>;
+      }>;
+    };
+
+    // Unignored playground junctions are discovered (cycle excluded) and passed to rg.
+    expect(await discoverPlaygroundJunctions(workspace)).toEqual([
+      "playground/task1",
+      "playground/task2",
+    ]);
+    const res = await grepTool.execute("rg1", {
+      pattern: "NEEDLE",
+      ignoreCase: true,
+      context: 1,
+      limit: 2,
+    });
+    const recorded = JSON.parse(await readFile(recordPath, "utf-8")) as {
+      cwd: string;
+      argv: string[];
+    };
+    const expectedArgs = [
+      "--no-config",
+      "--json",
+      "--line-number",
+      "--color=never",
+      "--hidden",
+      "--ignore-case",
+      "--context",
+      "1",
+      "--",
+      "NEEDLE",
+      ".",
+      "playground/task1",
+      "playground/task2",
+    ];
+    expect(spawnCalls[0]).toEqual({
+      cmd: mockRgJs,
+      args: expectedArgs,
+      windowsHide: true,
+    });
+    expect(recorded.argv).toEqual(expectedArgs);
+    const text = res.content[0]?.text ?? "";
+    expect(text).toContain("notes.txt-1- before");
+    expect(text).toContain("notes.txt:2: needle root match");
+    expect(text).toContain(
+      "playground/task1/secret.txt:2: needle in playground",
+    );
+    expect(text).toContain("playground/task1/secret.txt-3- after");
+    expect(text).not.toContain("third match past limit");
+    expect(text).toContain("2 matches limit reached");
+    expect(text).toContain("Some lines truncated to 500 chars");
+    expect(res.details?.matchLimitReached).toBe(2);
+    expect(res.details?.linesTruncated).toBe(true);
+
+    // Ignoring one playground junction in root .gitignore excludes only that entry.
+    await writeFile(path.join(workspace, ".gitignore"), "playground/task1/\n");
+    expect(await discoverPlaygroundJunctions(workspace)).toEqual([
+      "playground/task2",
+    ]);
+    await grepTool.execute("rg2", { pattern: "NEEDLE" });
+    const recordedPartial = JSON.parse(await readFile(recordPath, "utf-8")) as {
+      argv: string[];
+    };
+    expect(recordedPartial.argv.slice(-3)).toEqual([
+      "NEEDLE",
+      ".",
+      "playground/task2",
+    ]);
+
+    // Ignoring playground/ in root .gitignore excludes all playground junctions from rg.
+    await writeFile(path.join(workspace, ".gitignore"), "playground/\n");
+    expect(await discoverPlaygroundJunctions(workspace)).toEqual([]);
+    await grepTool.execute("rg3", { pattern: "NEEDLE" });
+    const recordedIgnored = JSON.parse(await readFile(recordPath, "utf-8")) as {
+      argv: string[];
+    };
+    expect(recordedIgnored.argv.slice(-3)).toEqual(["--", "NEEDLE", "."]);
+  } finally {
+    for (const link of createdLinks.reverse()) {
+      await (process.platform === "win32" ? rmdir(link) : unlink(link)).catch(
+        () => {},
+      );
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("reports oversized files skipped by pure-Node grep for both single-file and directory targets", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-large-grep-"));
+  try {
+    const workspace = path.join(root, "workspace");
+    const onlyLargeDir = path.join(workspace, "only-large");
+    await mkdir(onlyLargeDir, { recursive: true });
+    await writeFile(
+      path.join(workspace, "small.txt"),
+      "needle in small file\n",
+    );
+    await writeFile(
+      path.join(workspace, "huge.txt"),
+      `needle ${"x".repeat(200)}\n`,
+    );
+    await writeFile(
+      path.join(onlyLargeDir, "huge-only.txt"),
+      `needle ${"y".repeat(200)}\n`,
+    );
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const { registerWindowsGrepTool } = (await import(entry)) as {
+      registerWindowsGrepTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          findLocalRg?: () => string | undefined;
+          maxFileBytes?: number;
+        },
+      ) => boolean;
+    };
+
+    const registered = new Map<string, Record<string, unknown>>();
+    registerWindowsGrepTool(
+      {
+        registerTool: (tool: Record<string, unknown>) => {
+          registered.set(String(tool.name), tool);
+        },
+      },
+      {
+        platform: "win32",
+        cwd: workspace,
+        findLocalRg: () => undefined,
+        maxFileBytes: 64,
+      },
+    );
+    const grepTool = registered.get("grep") as {
+      execute: (
+        id: string,
+        params: { pattern: string; path?: string },
+      ) => Promise<{
+        content: Array<{ text: string }>;
+        details?: Record<string, unknown>;
+      }>;
+    };
+
+    // Single oversized file returns an explicit skip notice instead of "No matches found".
+    const singleRes = await grepTool.execute("big-single", {
+      pattern: "needle",
+      path: "huge.txt",
+    });
+    expect(singleRes.content[0]?.text).toContain("Skipped huge.txt");
+    expect(singleRes.content[0]?.text).toContain("exceeds 64B");
+    expect(singleRes.content[0]?.text).not.toContain("No matches found");
+    expect(singleRes.details).toEqual({
+      skippedLargeFiles: 1,
+      maxFileBytes: 64,
+    });
+
+    // Directory with matches + oversized files appends a skipped-files notice.
+    const dirWithMatches = await grepTool.execute("big-dir-matches", {
+      pattern: "needle",
+      path: ".",
+    });
+    expect(dirWithMatches.content[0]?.text).toContain(
+      "small.txt:1: needle in small file",
+    );
+    expect(dirWithMatches.content[0]?.text).toContain(
+      "[2 file(s) skipped because they exceed 64B pure-Node grep limit]",
+    );
+    expect(dirWithMatches.details).toEqual({
+      skippedLargeFiles: 2,
+      maxFileBytes: 64,
+    });
+
+    // Directory with 0 matches + oversized file still reports skipped count.
+    const dirZeroMatches = await grepTool.execute("big-dir-zero", {
+      pattern: "needle",
+      path: "only-large",
+    });
+    expect(dirZeroMatches.content[0]?.text).toContain("No matches found");
+    expect(dirZeroMatches.content[0]?.text).toContain(
+      "[1 file(s) skipped because they exceed 64B pure-Node grep limit]",
+    );
+    expect(dirZeroMatches.details).toEqual({
+      skippedLargeFiles: 1,
+      maxFileBytes: 64,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("normalizes home env references and file URLs consistently in Windows find and grep", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-find-norm-"));
+  try {
+    const fakeHome = path.join(root, "home");
+    const workspace = path.join(root, "workspace");
+    const subDir = path.join(fakeHome, "sub");
+    const nestedDir = path.join(subDir, "nested");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(path.join(subDir, "target.txt"), "needle in sub dir\n");
+    await writeFile(path.join(nestedDir, "deep.txt"), "needle in nested dir\n");
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const { registerWindowsFindTool, registerWindowsGrepTool } = (await import(
+      entry
+    )) as {
+      registerWindowsFindTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          homeDir?: string;
+        },
+      ) => boolean;
+      registerWindowsGrepTool: (
+        pi: { registerTool?: (tool: Record<string, unknown>) => void },
+        opts?: {
+          platform?: string;
+          cwd?: string;
+          homeDir?: string;
+          findLocalRg?: () => string | undefined;
+        },
+      ) => boolean;
+    };
+
+    const registered = new Map<string, Record<string, unknown>>();
+    const fakePi = {
+      registerTool: (tool: Record<string, unknown>) => {
+        registered.set(String(tool.name), tool);
+      },
+    };
+    registerWindowsFindTool(fakePi, {
+      platform: "win32",
+      cwd: workspace,
+      homeDir: fakeHome,
+    });
+    registerWindowsGrepTool(fakePi, {
+      platform: "win32",
+      cwd: workspace,
+      homeDir: fakeHome,
+      findLocalRg: () => undefined,
+    });
+
+    const findTool = registered.get("find") as {
+      execute: (
+        id: string,
+        params: { pattern: string; path?: string },
+      ) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const grepTool = registered.get("grep") as {
+      execute: (
+        id: string,
+        params: { pattern: string; path?: string; literal?: boolean },
+      ) => Promise<{ content: Array<{ text: string }> }>;
+    };
+
+    for (const targetPath of [
+      "$USERPROFILE/sub",
+      "%USERPROFILE%\\sub",
+      "$env:USERPROFILE/sub",
+      "$HOME/sub",
+      pathToFileURL(subDir).href,
+    ]) {
+      const findRes = await findTool.execute("fn", {
+        pattern: "*.txt",
+        path: targetPath,
+      });
+      expect(
+        findRes.content[0]?.text.split("\n").sort(),
+        `find ${targetPath}`,
+      ).toEqual(["nested/deep.txt", "target.txt"]);
+
+      const grepRes = await grepTool.execute("gn", {
+        pattern: "needle in sub dir",
+        path: targetPath,
+        literal: true,
+      });
+      expect(grepRes.content[0]?.text, `grep ${targetPath}`).toBe(
+        "target.txt:1: needle in sub dir",
+      );
+    }
+
+    // Multi-level backslash subpath under %USERPROFILE% also resolves cleanly.
+    const nestedFind = await findTool.execute("fn-nested", {
+      pattern: "*.txt",
+      path: "%USERPROFILE%\\sub\\nested",
+    });
+    expect(nestedFind.content[0]?.text).toBe("deep.txt");
+    const nestedGrep = await grepTool.execute("gn-nested", {
+      pattern: "needle in nested dir",
+      path: "%USERPROFILE%\\sub\\nested",
+      literal: true,
+    });
+    expect(nestedGrep.content[0]?.text).toBe(
+      "deep.txt:1: needle in nested dir",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

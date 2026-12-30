@@ -156,26 +156,26 @@ func TestWindowsWindowShareLifecycleAndGuards(t *testing.T) {
 
 	// Lock-screen / secure-desktop guard must fail closed.
 	windowsDesktopReady = func() error { return errDesktopLocked }
-	if _, _, _, err := w.captureFrame(t.Context(), 12345, os.Getpid(), "", 640, 70); !errors.Is(err, errDesktopLocked) {
+	if _, _, _, err := w.captureFrame(t.Context(), 12345, os.Getpid(), 640, 70); !errors.Is(err, errDesktopLocked) {
 		t.Fatalf("expected errDesktopLocked when desktop locked, got %v", err)
 	}
 
 	windowsDesktopReady = func() error { return nil }
 	// Zero window handle, zero PID, and nonexistent handle must fail cleanly.
-	if _, _, _, err := w.captureFrame(t.Context(), 0, os.Getpid(), "", 640, 70); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), 0, os.Getpid(), 640, 70); err == nil {
 		t.Fatal("expected error for zero window handle")
 	}
-	if _, _, _, err := w.captureFrame(t.Context(), 12345, 0, "", 640, 70); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), 12345, 0, 640, 70); err == nil {
 		t.Fatal("expected error for missing tracked PID")
 	}
-	if _, _, _, err := w.captureFrame(t.Context(), 0x7fffffff, os.Getpid(), "", 640, 70); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), 0x7fffffff, os.Getpid(), 640, 70); err == nil {
 		t.Fatal("expected error for nonexistent window handle")
 	}
 
 	// Cancelled context must fail before capture.
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, _, err := w.captureFrame(cancelled, 12345, os.Getpid(), "", 640, 70); !errors.Is(err, context.Canceled) {
+	if _, _, _, err := w.captureFrame(cancelled, 12345, os.Getpid(), 640, 70); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
@@ -184,7 +184,7 @@ func TestWindowsWindowShareLifecycleAndGuards(t *testing.T) {
 	if w.canCaptureFrame() {
 		t.Fatal("expected canCaptureFrame() == false after close")
 	}
-	if _, _, _, err := w.captureFrame(t.Context(), 12345, os.Getpid(), "", 640, 70); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), 12345, os.Getpid(), 640, 70); err == nil {
 		t.Fatal("expected error after close")
 	}
 }
@@ -208,12 +208,12 @@ func TestWindowsWindowShareRealPrintWindowCaptureAndPIDBinding(t *testing.T) {
 
 	// Mismatched PID must fail closed even on an existing valid HWND.
 	wrongPID := os.Getpid() + 999999
-	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), wrongPID, "", 640, 75); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), wrongPID, 640, 75); err == nil {
 		t.Fatal("expected captureFrame to reject mismatched PID")
 	}
 
 	// Matching PID succeeds and produces a valid 120x80 JPEG.
-	raw, width, height, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), "", 640, 75)
+	raw, width, height, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), 640, 75)
 	if err != nil {
 		t.Fatalf("captureFrame on real Win32 STATIC window failed: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestWindowsWindowShareRealPrintWindowCaptureAndPIDBinding(t *testing.T) {
 
 	// Unreadable process creation time must fail closed (never accept capture).
 	windowsProcessCreateTimeFn = func(uint32) (uint64, bool) { return 0, false }
-	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), "", 640, 75); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), 640, 75); err == nil {
 		t.Fatal("expected captureFrame to fail closed when process creation time cannot be read")
 	}
 	windowsProcessCreateTimeFn = prevCreateTime
@@ -242,7 +242,7 @@ func TestWindowsWindowShareRealPrintWindowCaptureAndPIDBinding(t *testing.T) {
 		}
 		return windowsWindowOwnerToken{ownerPID: uint32(expectedPID), ownerCreateTime: 200}, nil
 	}
-	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), "", 640, 75); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), os.Getpid(), 640, 75); err == nil {
 		t.Fatal("expected captureFrame to reject reused HWND whose owner creation time changed mid-capture")
 	}
 
@@ -267,7 +267,7 @@ func TestWindowsWindowShareRealPrintWindowCaptureAndPIDBinding(t *testing.T) {
 		}
 		return 100, true
 	}
-	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), fakeHostedPID, "", 640, 75); err == nil {
+	if _, _, _, err := w.captureFrame(t.Context(), uint32(hwnd), fakeHostedPID, 640, 75); err == nil {
 		t.Fatal("expected captureFrame to reject UWP hosted PID whose creation time changed mid-capture")
 	}
 }
@@ -313,7 +313,7 @@ func TestWindowsWindowShareDesktopLockTransitions(t *testing.T) {
 
 		errCh := make(chan error, 1)
 		go func() {
-			_, _, _, err := w.captureFrame(t.Context(), 101, 42, "", 640, 70)
+			_, _, _, err := w.captureFrame(t.Context(), 101, 42, 640, 70)
 			errCh <- err
 		}()
 
@@ -360,7 +360,7 @@ func TestWindowsWindowShareDesktopLockTransitions(t *testing.T) {
 
 		w := newWindowShareWatcher("", nil)
 		t.Cleanup(w.close)
-		raw, _, _, err := w.captureFrame(t.Context(), 102, 42, "", 640, 70)
+		raw, _, _, err := w.captureFrame(t.Context(), 102, 42, 640, 70)
 		if !errors.Is(err, errDesktopLocked) || len(raw) != 0 {
 			t.Fatalf("in-flight lock capture = (%d bytes, %v), want (0 bytes, errDesktopLocked)", len(raw), err)
 		}

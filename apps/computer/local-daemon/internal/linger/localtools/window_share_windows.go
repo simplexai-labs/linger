@@ -85,7 +85,6 @@ func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWa
 }
 
 func (*windowShareWatcher) setPiPEnabled(bool)           {}
-func (*windowShareWatcher) setPiPVisible(bool)           {}
 func (*windowShareWatcher) setOnPauseToggled(func(bool)) {}
 func (*windowShareWatcher) setPaused(bool)               {}
 func (*windowShareWatcher) helperPID() int               { return 0 }
@@ -118,7 +117,7 @@ func (w *windowShareWatcher) canCaptureFrame() bool {
 	return !w.closed
 }
 
-func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, pid int, _ string, maxWidth, quality int) ([]byte, int, int, error) {
+func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, pid int, maxWidth, quality int) ([]byte, int, int, error) {
 	if w == nil || windowID == 0 || pid <= 0 {
 		return nil, 0, 0, errors.New("window capture target is unavailable")
 	}

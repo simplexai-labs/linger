@@ -2434,6 +2434,242 @@ func TestAgentRuntimeCompactionStateSessionFencingAndClear(t *testing.T) {
 	}
 }
 
+func TestAgentRuntimePromptDeliveryStateSessionFencingAndClear(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	configurationRevision := activeRuntimeConfigurationRevision(t, env.pool)
+
+	// ClaimLocalRun populates last_claimed_run_id atomically on the Context.
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("prompt-delivery-claim-1", "trusted_turn", "room:"+testRuntimeInboxRoom, "claim test")},
+	})
+	if err != nil {
+		t.Fatalf("SubmitTrustedTurn: %v", err)
+	}
+	claimed, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		ClaimID:    "claim-prompt-delivery-1",
+	})
+	if err != nil || claimed.Run == nil || claimed.Run.RunID != submitted.RunID {
+		t.Fatalf("ClaimLocalRun claimed=%+v err=%v", claimed, err)
+	}
+	if _, err := env.service.FinishLocalRun(t.Context(), agentruntimestate.FinishLocalRunInput{
+		ContextKey: env.contextKey,
+		Epoch:      env.epoch,
+		RunID:      claimed.Run.RunID,
+		Terminal:   json.RawMessage(`{"type":"succeeded","finalResponse":"ok"}`),
+	}); err != nil {
+		t.Fatalf("FinishLocalRun: %v", err)
+	}
+
+	session, err := env.service.CheckpointRuntimeSession(t.Context(), agentruntimestate.CheckpointSessionInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Checkpoint: runtimeSessionCheckpoint(0, configurationRevision, "thread-prompt-delivery"),
+	})
+	if err != nil {
+		t.Fatalf("checkpoint initial session: %v", err)
+	}
+	memHash := strings.Repeat("a", 64)
+	resHash := strings.Repeat("b", 64)
+	claimedRunID := claimed.Run.RunID
+	revOne := session.Revision
+	updated, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:       &memHash,
+			ContextResourcesSHA256: &resHash,
+			ConfirmedRunID:         &claimedRunID,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState updated=%v err=%v", updated, err)
+	}
+
+	got, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext: %v", err)
+	}
+	if got.LastClaimedRunID != claimedRunID {
+		t.Fatalf("LastClaimedRunID = %q, want %q", got.LastClaimedRunID, claimedRunID)
+	}
+	if got.PromptDeliveryState == nil ||
+		got.PromptDeliveryState.UserMemorySHA256 == nil ||
+		*got.PromptDeliveryState.UserMemorySHA256 != memHash ||
+		got.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*got.PromptDeliveryState.ContextResourcesSHA256 != resHash ||
+		got.PromptDeliveryState.ConfirmedRunID == nil ||
+		*got.PromptDeliveryState.ConfirmedRunID != claimedRunID {
+		t.Fatalf("unexpected persisted PromptDeliveryState: %+v", got.PromptDeliveryState)
+	}
+
+	// Mutually exclusive sha256 + resend_required is rejected with ErrInvalid.
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:         &memHash,
+			UserMemoryResendRequired: true,
+		},
+	}); !errors.Is(err, agentruntimestate.ErrInvalid) {
+		t.Fatalf("mutually exclusive resend_required err=%v, want ErrInvalid", err)
+	}
+
+	// Persisting resend_required survives readback alongside the untouched channel's hash.
+	updated, err = env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemoryResendRequired: true,
+			ContextResourcesSHA256:   &resHash,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState resend_required updated=%v err=%v", updated, err)
+	}
+	gotResend, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext resend_required: %v", err)
+	}
+	if gotResend.PromptDeliveryState == nil ||
+		!gotResend.PromptDeliveryState.UserMemoryResendRequired ||
+		gotResend.PromptDeliveryState.UserMemorySHA256 != nil ||
+		gotResend.PromptDeliveryState.ContextResourcesResendRequired ||
+		gotResend.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*gotResend.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected resend_required PromptDeliveryState: %+v", gotResend.PromptDeliveryState)
+	}
+
+	// Persisting only false resend flags normalizes to SQL NULL.
+	updated, err = env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemoryResendRequired: false,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState false-only updated=%v err=%v", updated, err)
+	}
+	var isNull bool
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT prompt_delivery_state IS NULL
+		FROM agent_execution_contexts
+		WHERE context_key = $1`, env.contextKey).Scan(&isNull); err != nil {
+		t.Fatalf("query prompt_delivery_state IS NULL: %v", err)
+	}
+	if !isNull {
+		t.Fatal("expected false-only resend flags to normalize to SQL NULL")
+	}
+
+	// ConfirmedRunID-only snapshot persists non-NULL for empty completed Runs.
+	updated, err = env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			ConfirmedRunID: &claimedRunID,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState confirmed_run_id-only updated=%v err=%v", updated, err)
+	}
+	gotRunOnly, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext confirmed_run_id-only: %v", err)
+	}
+	if gotRunOnly.PromptDeliveryState == nil ||
+		gotRunOnly.PromptDeliveryState.ConfirmedRunID == nil ||
+		*gotRunOnly.PromptDeliveryState.ConfirmedRunID != claimedRunID {
+		t.Fatalf("unexpected confirmed_run_id-only PromptDeliveryState: %+v", gotRunOnly.PromptDeliveryState)
+	}
+
+	// Re-seed watermarks before verifying stale revision rejection and ClearRuntimeSession clear.
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:               &memHash,
+			ContextResourcesResendRequired: true,
+			ConfirmedRunID:                 &claimedRunID,
+		},
+	}); err != nil {
+		t.Fatalf("re-seed PromptDeliveryState: %v", err)
+	}
+
+	staleRev := int64(99)
+	updatedHash := strings.Repeat("c", 64)
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &staleRev,
+		PromptDeliveryState:     &agentruntimestate.PromptDeliveryState{UserMemorySHA256: &updatedHash},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("stale expected_session_revision err=%v, want ErrConflict", err)
+	}
+
+	cleared, err := env.service.ClearRuntimeSession(t.Context(), agentruntimestate.ClearRuntimeSessionInput{
+		ContextKey:            env.contextKey,
+		Epoch:                 env.epoch,
+		ConfigurationRevision: configurationRevision,
+		RecoveryReason:        "session_not_found",
+	})
+	if err != nil || !cleared.Cleared {
+		t.Fatalf("ClearRuntimeSession cleared=%+v err=%v", cleared, err)
+	}
+
+	afterClear, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after clear: %v", err)
+	}
+	if afterClear.PromptDeliveryState != nil {
+		t.Fatalf("PromptDeliveryState after ClearRuntimeSession = %+v, want nil", afterClear.PromptDeliveryState)
+	}
+	if afterClear.LastClaimedRunID != "" {
+		t.Fatalf("LastClaimedRunID after ClearRuntimeSession = %q, want empty", afterClear.LastClaimedRunID)
+	}
+
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState:     &agentruntimestate.PromptDeliveryState{UserMemorySHA256: &updatedHash},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("post-clear write with old expected_session_revision err=%v, want ErrConflict", err)
+	}
+	afterRejected, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after rejected write: %v", err)
+	}
+	if afterRejected.PromptDeliveryState != nil {
+		t.Fatalf("PromptDeliveryState after rejected post-clear write = %+v, want nil", afterRejected.PromptDeliveryState)
+	}
+
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE agent_execution_contexts
+		SET target_residency='suspended', terminal_reason='room_deleted',
+			terminated_at=clock_timestamp(), state_revision=state_revision+1
+		WHERE context_key=$1
+	`, env.contextKey); err != nil {
+		t.Fatalf("mark context terminal: %v", err)
+	}
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:          env.contextKey,
+		Epoch:               env.epoch,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{UserMemoryResendRequired: true},
+	}); !errors.Is(err, agentruntimestate.ErrContextTerminal) || !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("terminal context write err=%v, want ErrContextTerminal wrapping ErrConflict", err)
+	}
+}
+
 func TestAgentRuntimeRequeueAppendsAttemptScopedQueuedStatus(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)

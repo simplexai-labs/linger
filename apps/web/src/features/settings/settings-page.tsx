@@ -3,8 +3,8 @@ import {
   BubbleChatIcon,
   Key01Icon,
   LaptopIcon,
-  Plug01Icon,
   Mic01Icon,
+  PuzzleIcon,
   SmartPhone01Icon,
   UserIcon,
 } from "@hugeicons/core-free-icons";
@@ -14,6 +14,11 @@ import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  NewBadge,
+  PLUGINS_ENTRY_SEEN_STORAGE_KEY,
+  useFirstVisit,
+} from "@/features/plugins/first-visit-badge";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -32,6 +37,10 @@ export function SettingsLayout() {
   });
 
   const phoneCount = phones.data?.items.length;
+  const pluginsNew = useFirstVisit(
+    PLUGINS_ENTRY_SEEN_STORAGE_KEY,
+    pathname.endsWith("/settings/plugins"),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -86,7 +95,8 @@ export function SettingsLayout() {
               to="models"
             />
             <SettingsLink
-              icon={<Icon icon={Plug01Icon} size={14} />}
+              badge={pluginsNew ? <NewBadge className="ml-auto" /> : null}
+              icon={<Icon icon={PuzzleIcon} size={14} />}
               label={t(settingsMessages.plugins)}
               to="plugins"
             />
@@ -142,11 +152,13 @@ function SettingsSectionLoading({ computers }: { computers: boolean }) {
 }
 
 function SettingsLink({
+  badge,
   count,
   icon,
   label,
   to,
 }: {
+  badge?: ReactNode;
   count?: number;
   icon: ReactNode;
   label: string;
@@ -173,6 +185,7 @@ function SettingsLink({
     >
       {icon}
       <span className="truncate">{label}</span>
+      {badge}
       {count !== undefined && count > 0 ? (
         <span
           aria-hidden="true"

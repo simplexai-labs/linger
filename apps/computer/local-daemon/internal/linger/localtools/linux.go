@@ -294,7 +294,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 		return result, err
 	}
 	if name == "run_actions" {
-		return op.runActions(ctx, args)
+		return op.runActionsWithPauseRev(ctx, args, startPauseRev)
 	}
 	action, err := parseDesktopAction(name, args)
 	if err != nil {
@@ -304,6 +304,9 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 		if err := op.refuseOtherBrowserOnChromeSite(action.values); err != nil {
 			return nil, err
 		}
+	}
+	if op.testBeforeLinuxDesktopAcquire != nil {
+		op.testBeforeLinuxDesktopAcquire()
 	}
 	lease, err := op.beginDesktop(ctx, name != "screenshot" && name != "get_window_state" && name != "list_windows")
 	if err != nil {
@@ -485,6 +488,14 @@ func (op *operation) perform(lease *localLinuxLease, action desktopAction, repor
 // the active window changes unexpectedly: later steps were planned for the
 // window the Agent last saw.
 func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	var startPauseRev uint64
+	if op.pauseGate != nil {
+		startPauseRev = op.pauseGate.Revision()
+	}
+	return op.runActionsWithPauseRev(ctx, args, startPauseRev)
+}
+
+func (op *operation) runActionsWithPauseRev(ctx context.Context, args json.RawMessage, startPauseRev uint64) (json.RawMessage, error) {
 	var params struct {
 		Actions []struct {
 			Tool   string `json:"tool"`
@@ -533,6 +544,12 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		actions[i] = action
 	}
+	pauseInterrupted := func() bool {
+		return op.pauseGate != nil && (op.pauseGate.IsPaused() || op.pauseGate.Revision() != startPauseRev)
+	}
+	if pauseInterrupted() {
+		return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user before batch; observe again: %w", errNotSent)
+	}
 	op.mu.Lock()
 	paced := op.linuxAgentBrowser
 	op.mu.Unlock()
@@ -542,16 +559,16 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		defer op.finishAgentChromeInput()
 	}
-	var startPauseRev uint64
-	if op.pauseGate != nil {
-		startPauseRev = op.pauseGate.Revision()
-	}
-	pauseInterrupted := func() bool {
-		return op.pauseGate != nil && (op.pauseGate.IsPaused() || op.pauseGate.Revision() != startPauseRev)
+	if pauseInterrupted() {
+		return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user before batch; observe again: %w", errNotSent)
 	}
 	lease, err := op.beginDesktop(ctx, true)
 	if err != nil {
 		return nil, err
+	}
+	if pauseInterrupted() {
+		lease.Finish(true)
+		return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user before batch; observe again: %w", errNotSent)
 	}
 	shot := func() ([]byte, error) { return lease.Action("screenshot") }
 	if !actions[0].opens() && !actions[0].focuses() {

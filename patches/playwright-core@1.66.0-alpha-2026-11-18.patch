@@ -1,5 +1,5 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407f2b66474 100644
+index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..668d6812a07d77705196b375bb537bbf1ef5ce04 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
 @@ -18290,16 +18290,21 @@ var init_validator = __esm({
@@ -2888,7 +2888,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -70266,8 +72620,42 @@ var init_screenshot = __esm({
+@@ -70266,8 +72620,57 @@ var init_screenshot = __esm({
            await response2.registerImageResult(data, fileType);
        }
      });
@@ -2900,7 +2900,8 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
 +        description: "Internal read-only in-memory screenshot of the currently open tab without creating a tab or writing a file.",
 +        inputSchema: z23.object({
 +          type: z23.enum(["png", "jpeg", "webp"]).optional().default("jpeg"),
-+          quality: z23.number().int().min(1).max(100).optional()
++          quality: z23.number().int().min(1).max(100).optional(),
++          timeoutMs: z23.number().int().min(200).max(5000).optional()
 +        }),
 +        type: "readOnly"
 +      },
@@ -2908,20 +2909,34 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
 +        // Linger: read-only viewport observation must never call ensureTab() or
 +        // open a new tab when the last controlled page was closed, must never
 +        // write files to disk, and must not mutate tab header or snapshot state.
++        const noOpenPagesError = () => Object.assign(new Error("No open pages available."), {
++          structuredContent: { code: "NO_OPEN_PAGES" }
++        });
 +        response2._observeOnly = true;
 +        const tab2 = context.currentTab();
 +        if (!tab2 || tab2.crashed || tab2.page.isClosed())
-+          throw new Error("No open pages available.");
++          throw noOpenPagesError();
 +        if (tab2.modalStates().length)
 +          throw new Error("Cannot observe screenshot while modal dialog is open.");
 +        const fileType = params2.type ?? "jpeg";
 +        const quality = fileType === "jpeg" ? (params2.quality ?? 70) : void 0;
-+        const data = await tab2.page.screenshot({
-+          type: fileType,
-+          quality,
-+          scale: "css",
-+          ...tab2.actionTimeoutOptions
-+        });
++        const timeout = params2.timeoutMs !== void 0
++          ? Math.max(200, Math.min(5000, params2.timeoutMs))
++          : tab2.actionTimeoutOptions?.timeout;
++        let data;
++        try {
++          data = await tab2.page.screenshot({
++            type: fileType,
++            quality,
++            scale: "css",
++            ...tab2.actionTimeoutOptions,
++            ...(timeout !== void 0 ? { timeout } : {})
++          });
++        } catch (err) {
++          if (tab2.page.isClosed() || isTargetClosedError(err) || err?.name === "TargetClosedError")
++            throw noOpenPagesError();
++          throw err;
++        }
 +        await response2.registerImageResult(data, fileType);
 +      }
 +    });
@@ -2932,7 +2947,22 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
      ];
    }
  });
-@@ -76091,16 +78479,42 @@ var init_cdpRelay = __esm({
+@@ -74877,6 +77280,13 @@ function createServer(name, version3, factory, transportInitialized, runHeartbea
+     serverDebug("callTool", request2);
+     try {
+       if (!backendPromise) {
++        if (request2.params.name === "browser_observe_screenshot") {
++          return {
++            content: [{ type: "text", text: "### Error\nNo open pages available." }],
++            isError: true,
++            structuredContent: { code: "NO_OPEN_PAGES" }
++          };
++        }
+         const promise = initializeServer(server, factory, transportInitialized).then((backend2) => {
+           backend2.on?.("dynamictoolschange", () => {
+             if (backendPromise === promise)
+@@ -76090,7 +78500,10 @@ var init_cdpRelay = __esm({
+         });
        }
        async start() {
 -        this._wsHost = await this._wsServer.listen(0, void 0, "");
@@ -2943,9 +2973,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
        }
        cdpEndpoint() {
          return `${this._wsHost}${this._cdpPath}`;
-       }
-       extensionEndpoint() {
-         return `${this._wsHost}${this._extensionPath}`;
+@@ -76100,7 +78513,30 @@ var init_cdpRelay = __esm({
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -2977,7 +3005,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +78526,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +78548,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -2987,7 +3015,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +78590,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +78612,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

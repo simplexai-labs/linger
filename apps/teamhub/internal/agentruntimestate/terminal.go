@@ -99,7 +99,7 @@ func TerminateLocalRuns(ctx context.Context, queries *store.Queries, runIDs []st
 func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.TerminateAgentLocalRunsRow, stop runStop) error {
 	type shown struct {
 		runID, roomID, tenantID string
-		replied, isTask         bool
+		isTask                  bool
 	}
 	statuses := make([]shown, 0, len(runs))
 	for _, run := range runs {
@@ -114,7 +114,6 @@ func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.T
 			runID:    run.RunID,
 			roomID:   status.StatusRoomID,
 			tenantID: status.TenantID,
-			replied:  status.Replied,
 			isTask:   status.TaskID.Valid && status.TaskID.String != "",
 		})
 	}
@@ -138,21 +137,25 @@ func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.T
 		if err := log.publish(ctx, queries); err != nil {
 			return err
 		}
-		if stop.status == "failed" && !status.replied && !status.isTask {
-			args, err := json.Marshal(jobs.MobileMilestonePushArgs{
-				Milestone: jobs.MobileMilestoneRunFailed,
-				EventID:   idgen.New("run_failed"),
-				TenantID:  status.tenantID,
-				RoomID:    status.roomID,
-				RunID:     status.runID,
-			})
-			if err != nil {
-				return err
-			}
-			if err := queries.EnqueueMobileMilestonePush(ctx, store.EnqueueMobileMilestonePushParams{
-				TenantID: status.tenantID,
-				Args:     args,
-			}); err != nil {
+		if stop.status == "failed" && !status.isTask && log.publishable {
+			if _, err := queries.GetMobilePushFailedRun(ctx, status.runID); err == nil {
+				args, err := json.Marshal(jobs.MobileMilestonePushArgs{
+					Milestone: jobs.MobileMilestoneRunFailed,
+					EventID:   idgen.New("run_failed"),
+					TenantID:  status.tenantID,
+					RoomID:    status.roomID,
+					RunID:     status.runID,
+				})
+				if err != nil {
+					return err
+				}
+				if err := queries.EnqueueMobileMilestonePush(ctx, store.EnqueueMobileMilestonePushParams{
+					TenantID: status.tenantID,
+					Args:     args,
+				}); err != nil {
+					return err
+				}
+			} else if !isNoRows(err) {
 				return err
 			}
 		}

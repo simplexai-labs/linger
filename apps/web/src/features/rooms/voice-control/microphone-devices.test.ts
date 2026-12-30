@@ -38,6 +38,77 @@ describe("requestVoiceMicrophones", () => {
       vi.useRealTimers();
     }
   });
+  it("bounds microphone discovery when the initial enumeration never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveDevices!: (devices: MediaDeviceInfo[]) => void;
+      const mediaDevices = {
+        enumerateDevices: vi.fn(
+          () =>
+            new Promise<MediaDeviceInfo[]>((resolve) => {
+              resolveDevices = resolve;
+            }),
+        ),
+        getUserMedia: vi.fn(),
+      };
+      let outcome = "pending";
+      void discoverVoiceMicrophones({ mediaDevices, timeoutMs: 1000 }).then(
+        () => {
+          outcome = "resolved";
+        },
+        (error: unknown) => {
+          outcome =
+            error instanceof VoiceMicrophoneError ? error.code : "unexpected";
+        },
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcome).toBe("timeout");
+      resolveDevices([device("built-in", "")]);
+      await vi.runAllTimersAsync();
+      expect(outcome).toBe("timeout");
+      expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds enumeration after a granted stream and releases its tracks", async () => {
+    vi.useFakeTimers();
+    try {
+      const stop = vi.fn();
+      const mediaDevices = {
+        enumerateDevices: vi.fn(() => new Promise<MediaDeviceInfo[]>(() => {})),
+        getUserMedia: vi.fn(
+          async () =>
+            ({
+              getAudioTracks: () => [
+                { getSettings: () => ({ deviceId: "built-in" }) },
+              ],
+              getTracks: () => [{ stop }],
+            }) as unknown as MediaStream,
+        ),
+      };
+      let outcome = "pending";
+      void requestVoiceMicrophones({ mediaDevices, timeoutMs: 1000 }).then(
+        () => {
+          outcome = "resolved";
+        },
+        (error: unknown) => {
+          outcome =
+            error instanceof VoiceMicrophoneError ? error.code : "unexpected";
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcome).toBe("timeout");
+      expect(mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("times out a pending device connection and closes a late stream", async () => {
     vi.useFakeTimers();
     const stop = vi.fn();

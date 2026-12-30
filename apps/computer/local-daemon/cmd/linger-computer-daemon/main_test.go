@@ -3503,6 +3503,119 @@ func TestWithBundledGitBashPath(t *testing.T) {
 	}
 }
 
+func TestWithBundledGitBashPathCredentialHelperSelector(t *testing.T) {
+	writeGitInstall := func(t *testing.T, root, binSubdir, gitConfig string) (string, string) {
+		t.Helper()
+		binDir := filepath.Join(root, binSubdir)
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", binDir, err)
+		}
+		gitExe := filepath.Join(binDir, "git.exe")
+		if err := os.WriteFile(gitExe, []byte("MZ"), 0o755); err != nil {
+			t.Fatalf("write %s: %v", gitExe, err)
+		}
+		if gitConfig != "" {
+			etcDir := filepath.Join(root, "etc")
+			if err := os.MkdirAll(etcDir, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", etcDir, err)
+			}
+			if err := os.WriteFile(filepath.Join(etcDir, "gitconfig"), []byte(gitConfig), 0o644); err != nil {
+				t.Fatalf("write gitconfig: %v", err)
+			}
+		}
+		return binDir, filepath.Join(binDir, "bash.exe")
+	}
+
+	t.Run("sets GIT_CONFIG_NOSYSTEM when bundled git.exe resolves first on PATH with helper-selector", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "runtime", "git-bash")
+		_, bashPath := writeGitInstall(t, root, "bin", "[core]\r\n\tautocrlf = true\r\n[credential]\r\n\thelper = helper-selector\r\n")
+
+		env := map[string]string{"Path": filepath.Join(t.TempDir(), "empty-system-bin")}
+		updated := withBundledGitBashPath(env, bashPath, "windows")
+		if updated["GIT_CONFIG_NOSYSTEM"] != "1" {
+			t.Fatalf("GIT_CONFIG_NOSYSTEM = %q, want 1 (%+v)", updated["GIT_CONFIG_NOSYSTEM"], updated)
+		}
+		if _, leaked := env["GIT_CONFIG_NOSYSTEM"]; leaked {
+			t.Fatalf("caller environment map mutated: %+v", env)
+		}
+	})
+
+	t.Run("leaves env untouched when a clean host git.exe precedes bundled git-bash on PATH", func(t *testing.T) {
+		base := t.TempDir()
+		hostCmdDir, _ := writeGitInstall(t, filepath.Join(base, "host-git"), "cmd", "[credential]\n\thelper = manager\n[http]\n\tsslCAInfo = C:/corp/ca.pem\n")
+		_, bundledBashPath := writeGitInstall(t, filepath.Join(base, "runtime", "git-bash"), "bin", "[credential]\n\thelper = helper-selector\n")
+
+		updated := withBundledGitBashPath(map[string]string{"Path": hostCmdDir}, bundledBashPath, "windows")
+		if _, set := updated["GIT_CONFIG_NOSYSTEM"]; set {
+			t.Fatalf("GIT_CONFIG_NOSYSTEM must not disable clean host git.exe system config: %+v", updated)
+		}
+		if updated["CLAUDE_CODE_GIT_BASH_PATH"] != bundledBashPath {
+			t.Fatalf("CLAUDE_CODE_GIT_BASH_PATH = %q, want %q", updated["CLAUDE_CODE_GIT_BASH_PATH"], bundledBashPath)
+		}
+	})
+
+	t.Run("retires when bundled etc/gitconfig uses helper = manager", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "runtime", "git-bash")
+		_, bashPath := writeGitInstall(t, root, "bin", "[credential]\n\thelper = manager\n")
+
+		updated := withBundledGitBashPath(map[string]string{"Path": filepath.Join(t.TempDir(), "empty")}, bashPath, "windows")
+		if _, set := updated["GIT_CONFIG_NOSYSTEM"]; set {
+			t.Fatalf("unexpected GIT_CONFIG_NOSYSTEM on sanitized config: %+v", updated)
+		}
+	})
+
+	t.Run("fails open when etc/gitconfig is missing", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "runtime", "git-bash")
+		_, bashPath := writeGitInstall(t, root, "bin", "")
+
+		updated := withBundledGitBashPath(map[string]string{"Path": filepath.Join(t.TempDir(), "empty")}, bashPath, "windows")
+		if _, set := updated["GIT_CONFIG_NOSYSTEM"]; set {
+			t.Fatalf("unexpected GIT_CONFIG_NOSYSTEM when etc/gitconfig is missing: %+v", updated)
+		}
+	})
+
+	t.Run("preserves explicit GIT_CONFIG_NOSYSTEM and GIT_CONFIG_SYSTEM overrides case-insensitively", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "runtime", "git-bash")
+		_, bashPath := writeGitInstall(t, root, "bin", "[credential]\n\thelper = helper-selector\n")
+		emptyPath := filepath.Join(t.TempDir(), "empty")
+
+		explicitZero := withBundledGitBashPath(map[string]string{
+			"Path":                emptyPath,
+			"GIT_CONFIG_NOSYSTEM": "0",
+		}, bashPath, "windows")
+		if explicitZero["GIT_CONFIG_NOSYSTEM"] != "0" {
+			t.Fatalf("GIT_CONFIG_NOSYSTEM = %q, want 0", explicitZero["GIT_CONFIG_NOSYSTEM"])
+		}
+
+		lowerNoSystem := withBundledGitBashPath(map[string]string{
+			"Path":                emptyPath,
+			"git_config_nosystem": "0",
+		}, bashPath, "windows")
+		if lowerNoSystem["git_config_nosystem"] != "0" {
+			t.Fatalf("git_config_nosystem = %q, want 0", lowerNoSystem["git_config_nosystem"])
+		}
+		if _, dup := lowerNoSystem["GIT_CONFIG_NOSYSTEM"]; dup {
+			t.Fatalf("duplicate GIT_CONFIG_NOSYSTEM added alongside lowercase variant: %+v", lowerNoSystem)
+		}
+
+		explicitSystemUpper := withBundledGitBashPath(map[string]string{
+			"Path":              emptyPath,
+			"GIT_CONFIG_SYSTEM": `C:\custom\gitconfig`,
+		}, bashPath, "windows")
+		if _, set := explicitSystemUpper["GIT_CONFIG_NOSYSTEM"]; set {
+			t.Fatalf("GIT_CONFIG_NOSYSTEM set despite GIT_CONFIG_SYSTEM: %+v", explicitSystemUpper)
+		}
+
+		explicitSystemLower := withBundledGitBashPath(map[string]string{
+			"Path":              emptyPath,
+			"git_config_system": `C:\custom\gitconfig`,
+		}, bashPath, "windows")
+		if _, set := explicitSystemLower["GIT_CONFIG_NOSYSTEM"]; set {
+			t.Fatalf("GIT_CONFIG_NOSYSTEM set despite lowercase git_config_system: %+v", explicitSystemLower)
+		}
+	})
+}
+
 func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "localmodels", "state")
 	agentDir := filepath.Join(stateDir, "gateway-home", ".pi", "agent")

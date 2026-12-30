@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -298,6 +300,299 @@ func TestTakeoverNoticeWait(t *testing.T) {
 	})
 }
 
+func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
+	b, _, _ := testHandoff(t)
+	b.mu.Lock()
+	h := b.current
+	h.origin = "https://github.com"
+	h.appName = "Google Chrome"
+	b.mu.Unlock()
+
+	for _, path := range []string{"/browser-takeover/pending", "/browser-takeover/wait"} {
+		t.Run("legacy_"+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+b.secret)
+			rec := httptest.NewRecorder()
+			b.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var legacy struct {
+				ID    string `json:"id"`
+				RunID string `json:"runId"`
+			}
+			dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&legacy); err != nil {
+				t.Fatalf("legacy strict decode failed: %v (body=%s)", err, rec.Body.String())
+			}
+			if legacy.ID != h.id || legacy.RunID != h.run.RunID {
+				t.Fatalf("legacy caller notice = %+v, want {id:%q runId:%q}", legacy, h.id, h.run.RunID)
+			}
+		})
+		t.Run("optin_"+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+b.secret)
+			req.Header.Set("X-Takeover-Notice-Origin", "1")
+			rec := httptest.NewRecorder()
+			b.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var notice map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &notice); err != nil {
+				t.Fatal(err)
+			}
+			if len(notice) != 4 || notice["id"] != h.id || notice["runId"] != h.run.RunID ||
+				notice["origin"] != "https://github.com" || notice["appName"] != "Google Chrome" {
+				t.Fatalf("opted-in caller notice = %v, want id/runId/origin/appName", notice)
+			}
+		})
+	}
+}
+
+func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
+	b, m, op, run := testLiveViewportFixture(t)
+	m.desktopBusyFn = func(context.Context) bool { return true }
+	page := &handoffFixture{focus: "ed1"}
+	h := &handoff{
+		ctx:                t.Context(),
+		run:                op.takeoverRunKey(),
+		id:                 "to_compat_1",
+		kind:               "login_required",
+		origin:             "https://github.com",
+		status:             "pending",
+		expires:            time.Now().Add(time.Minute),
+		done:               make(chan struct{}),
+		page:               page,
+		sessionID:          op.viewportSessionID,
+		source:             liveViewportSourceDesktopWindow,
+		appName:            "Calculator",
+		bundleID:           "com.apple.calculator",
+		allowBlindKeyboard: true,
+		coverJPEG:          []byte{0xff, 0xd8, 0xff, 0xd9},
+	}
+	b.mu.Lock()
+	b.current = h
+	b.mu.Unlock()
+
+	takeoverPayload, err := json.Marshal(takeoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewportPayload, err := json.Marshal(liveViewportRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("legacy_browser_takeover_strict_decode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(takeoverPayload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var legacy struct {
+			Takeover *struct {
+				ID        string    `json:"id"`
+				Origin    string    `json:"origin"`
+				Kind      string    `json:"kind"`
+				Status    string    `json:"status"`
+				ExpiresAt time.Time `json:"expiresAt"`
+				TaskID    string    `json:"taskId"`
+			} `json:"takeover"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacy); err != nil {
+			t.Fatalf("legacy /browser-takeover strict decode failed: %v (body=%s)", err, rec.Body.String())
+		}
+		if legacy.Takeover == nil || legacy.Takeover.ID != h.id {
+			t.Fatalf("legacy /browser-takeover = %+v, want id %q", legacy.Takeover, h.id)
+		}
+	})
+
+	t.Run("legacy_live_viewport_strict_decode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/live-viewport", bytes.NewReader(viewportPayload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		type legacyTakeover struct {
+			ID        string    `json:"id"`
+			Origin    string    `json:"origin"`
+			Kind      string    `json:"kind"`
+			Status    string    `json:"status"`
+			ExpiresAt time.Time `json:"expiresAt"`
+			TaskID    string    `json:"taskId"`
+			HasCover  bool      `json:"hasCover"`
+		}
+		type legacyViewport struct {
+			Mode                    string          `json:"mode"`
+			SessionID               string          `json:"sessionId"`
+			RunID                   string          `json:"runId"`
+			TaskID                  string          `json:"taskId"`
+			AgentActorID            string          `json:"agentActorId"`
+			Source                  string          `json:"source"`
+			AppName                 string          `json:"appName"`
+			BundleID                string          `json:"bundleId"`
+			Summary                 string          `json:"summary"`
+			Paused                  bool            `json:"paused"`
+			PauseBudgetRemainingSec int             `json:"pauseBudgetRemainingSec"`
+			CanPause                bool            `json:"canPause"`
+			CanObserveFrame         bool            `json:"canObserveFrame"`
+			CanTakeover             bool            `json:"canTakeover"`
+			Takeover                *legacyTakeover `json:"takeover"`
+		}
+		var legacy struct {
+			Viewport  *legacyViewport  `json:"viewport"`
+			Viewports []legacyViewport `json:"viewports"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacy); err != nil {
+			t.Fatalf("legacy /live-viewport strict decode failed: %v (body=%s)", err, rec.Body.String())
+		}
+		if legacy.Viewport == nil || legacy.Viewport.Takeover == nil || !legacy.Viewport.Takeover.HasCover {
+			t.Fatalf("legacy /live-viewport missing expected takeover/hasCover: %+v", legacy.Viewport)
+		}
+	})
+
+	t.Run("optin_includes_hasCover_and_desktop_fields", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(takeoverPayload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		req.Header.Set("X-Takeover-Has-Cover", "1")
+		req.Header.Set("X-Takeover-Desktop-Fields", "1")
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var body struct {
+			Takeover map[string]any `json:"takeover"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Takeover["hasCover"] != true ||
+			body.Takeover["source"] != liveViewportSourceDesktopWindow ||
+			body.Takeover["appName"] != "Calculator" ||
+			body.Takeover["bundleId"] != "com.apple.calculator" ||
+			body.Takeover["allowBlindKeyboard"] != true ||
+			body.Takeover["desktopBusy"] != true {
+			t.Fatalf("opted-in /browser-takeover missing desktop fields: %#v", body.Takeover)
+		}
+
+		vReq := httptest.NewRequest(http.MethodPost, "/live-viewport", bytes.NewReader(viewportPayload))
+		vReq.Header.Set("Authorization", "Bearer "+b.secret)
+		vReq.Header.Set("X-Takeover-Desktop-Fields", "1")
+		vRec := httptest.NewRecorder()
+		b.ServeHTTP(vRec, vReq)
+		if vRec.Code != http.StatusOK {
+			t.Fatalf("live-viewport status = %d, want 200", vRec.Code)
+		}
+		var vBody liveViewportResponse
+		if err := json.Unmarshal(vRec.Body.Bytes(), &vBody); err != nil {
+			t.Fatal(err)
+		}
+		if vBody.Viewport == nil || !vBody.Viewport.AllowBlindKeyboard || !vBody.Viewport.DesktopBusy ||
+			vBody.Viewport.Takeover == nil || vBody.Viewport.Takeover.Source != liveViewportSourceDesktopWindow ||
+			vBody.Viewport.Takeover.AppName != "Calculator" || vBody.Viewport.Takeover.BundleID != "com.apple.calculator" ||
+			!vBody.Viewport.Takeover.AllowBlindKeyboard || !vBody.Viewport.Takeover.DesktopBusy {
+			t.Fatalf("opted-in /live-viewport missing desktop fields: %+v", vBody.Viewport)
+		}
+	})
+
+	t.Run("frame_inputBlocked_requires_optin_header", func(t *testing.T) {
+		b.mu.Lock()
+		h.page = &blockedFrameFixture{handoffFixture: handoffFixture{focus: "ed1"}, blocked: "window_not_front"}
+		b.mu.Unlock()
+		claimPayload, _ := json.Marshal(takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: h.id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "claim"},
+		})
+		claimReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(claimPayload))
+		claimReq.Header.Set("Authorization", "Bearer "+b.secret)
+		claimRec := httptest.NewRecorder()
+		b.ServeHTTP(claimRec, claimReq)
+		if claimRec.Code != http.StatusOK {
+			t.Fatalf("claim status = %d, want 200", claimRec.Code)
+		}
+		var claimed struct {
+			Lease string `json:"lease"`
+		}
+		if err := json.Unmarshal(claimRec.Body.Bytes(), &claimed); err != nil {
+			t.Fatal(err)
+		}
+
+		framePayload, _ := json.Marshal(takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: h.id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "frame", Lease: claimed.Lease},
+		})
+		// Legacy caller without X-Takeover-Desktop-Fields must omit inputBlocked.
+		legacyReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(framePayload))
+		legacyReq.Header.Set("Authorization", "Bearer "+b.secret)
+		legacyRec := httptest.NewRecorder()
+		b.ServeHTTP(legacyRec, legacyReq)
+		if legacyRec.Code != http.StatusOK {
+			t.Fatalf("legacy frame status = %d, want 200", legacyRec.Code)
+		}
+		var legacyFrame struct {
+			Image   string `json:"image"`
+			Width   int    `json:"width"`
+			Height  int    `json:"height"`
+			Version uint64 `json:"version"`
+			Focus   string `json:"focus"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(legacyRec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacyFrame); err != nil {
+			t.Fatalf("legacy frame strict decode failed: %v (body=%s)", err, legacyRec.Body.String())
+		}
+
+		// Opted-in caller receives inputBlocked.
+		optReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(framePayload))
+		optReq.Header.Set("Authorization", "Bearer "+b.secret)
+		optReq.Header.Set("X-Takeover-Desktop-Fields", "1")
+		optRec := httptest.NewRecorder()
+		b.ServeHTTP(optRec, optReq)
+		if optRec.Code != http.StatusOK {
+			t.Fatalf("opt-in frame status = %d, want 200", optRec.Code)
+		}
+		var optFrame takeoverFrame
+		if err := json.Unmarshal(optRec.Body.Bytes(), &optFrame); err != nil {
+			t.Fatal(err)
+		}
+		if optFrame.InputBlocked != "window_not_front" {
+			t.Fatalf("opted-in frame inputBlocked = %q, want window_not_front", optFrame.InputBlocked)
+		}
+	})
+}
+
+type blockedFrameFixture struct {
+	handoffFixture
+	blocked string
+}
+
+func (f *blockedFrameFixture) frame(ctx context.Context) (takeoverFrame, error) {
+	fr, err := f.handoffFixture.frame(ctx)
+	fr.InputBlocked = f.blocked
+	return fr, err
+}
+
 type continuousKeyFixture struct {
 	handoffFixture
 	mu        sync.Mutex
@@ -503,12 +798,25 @@ func TestTakeoverSlowFrameDoesNotBlockBridgeAndPreservesSameImageTap(t *testing.
 	x, y := 0.5, 0.5
 	tapReq := r
 	tapReq.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: 1, X: &x, Y: &y}
+	tapWaiting := make(chan struct{})
+	b.mu.Lock()
+	b.testBeforeOpLock = func() {
+		select {
+		case <-tapWaiting:
+		default:
+			close(tapWaiting)
+		}
+	}
+	b.mu.Unlock()
 	tapDone := make(chan int, 1)
 	go func() {
 		_, c := b.handle(t.Context(), tapReq)
 		tapDone <- c
 	}()
-	time.Sleep(20 * time.Millisecond)
+	<-tapWaiting
+	b.mu.Lock()
+	b.testBeforeOpLock = nil
+	b.mu.Unlock()
 	close(page.frameUnblock)
 	if c := <-frameDone; c != 200 {
 		t.Fatalf("slow identical frame: %d", c)
@@ -539,12 +847,25 @@ func TestTakeoverSlowFrameDoesNotBlockBridgeAndPreservesSameImageTap(t *testing.
 		frameDone <- c
 	}()
 	<-page.frameStart
+	tapWaiting2 := make(chan struct{})
+	b.mu.Lock()
+	b.testBeforeOpLock = func() {
+		select {
+		case <-tapWaiting2:
+		default:
+			close(tapWaiting2)
+		}
+	}
+	b.mu.Unlock()
 	tapReq.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v2, X: &x, Y: &y}
 	go func() {
 		_, c := b.handle(t.Context(), tapReq)
 		tapDone <- c
 	}()
-	time.Sleep(20 * time.Millisecond)
+	<-tapWaiting2
+	b.mu.Lock()
+	b.testBeforeOpLock = nil
+	b.mu.Unlock()
 	close(page.frameUnblock)
 	if c := <-frameDone; c != 200 {
 		t.Fatalf("changed frame failed: %d", c)
@@ -710,4 +1031,222 @@ func TestTakeoverBridgeReturns409OnSameSizeLayoutShift(t *testing.T) {
 	if gotMouse != 2 {
 		t.Fatalf("expected mousePressed + mouseReleased (2 calls), got %d", gotMouse)
 	}
+}
+
+type failingRestoreHandoffPage struct {
+	fakeHandoffPage
+}
+
+func (f *failingRestoreHandoffPage) restoreViewport(context.Context) error {
+	return errors.New("viewport restore failed")
+}
+
+func TestExpiredInactiveHandoffFinishesExpiredNotLostOrPending(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drive func(b *takeoverBridge, h *handoff)
+	}{
+		{
+			name: "releaseInactiveWithOpLock",
+			drive: func(b *takeoverBridge, h *handoff) {
+				h.opMu.Lock()
+				b.releaseInactiveWithOpLock(h)
+				h.opMu.Unlock()
+			},
+		},
+		{
+			name: "lifecycleSnapshot",
+			drive: func(b *takeoverBridge, _ *handoff) {
+				snap := b.lifecycleSnapshot(0, false)
+				if snap.Active != nil {
+					t.Errorf("expired handoff still reported active: %+v", snap.Active)
+				}
+			},
+		},
+		{
+			name: "decisionStatus",
+			drive: func(b *takeoverBridge, h *handoff) {
+				w := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+					ID: h.id, RunID: h.run.RunID,
+				}, true)
+				if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"expired"`) {
+					t.Errorf("decision-status = (%d, %q), want 410 expired", w.Code, w.Body.String())
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &takeoverBridge{secret: strings.Repeat("s", 32)}
+			pendingCh := make(chan struct{})
+			b.pending = pendingCh
+			h := &handoff{
+				ctx:       t.Context(),
+				run:       takeoverRun{RunID: "run_exp", ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+				id:        "to_exp_" + tc.name,
+				origin:    "https://example.com",
+				kind:      "login_required",
+				status:    "controlled",
+				lease:     "lease_1",
+				last:      time.Now().Add(-phoneConnectionLimit - time.Second),
+				lastInput: time.Now().Add(-phoneIdleLimit - time.Second),
+				expires:   time.Now().Add(-time.Second),
+				done:      make(chan struct{}),
+				page:      &failingRestoreHandoffPage{},
+			}
+			b.current = h
+
+			tc.drive(b, h)
+
+			b.mu.Lock()
+			gotStatus := h.status
+			ev, hasEnded := b.findEndedLocked(h.id)
+			b.mu.Unlock()
+			if gotStatus != "expired" || !hasEnded || ev.Status != "expired" {
+				t.Fatalf("status=%q ended=(%v,%+v), want expired", gotStatus, hasEnded, ev)
+			}
+			select {
+			case <-pendingCh:
+				t.Fatal("expired handoff unexpectedly fired notifyPending")
+			default:
+			}
+		})
+	}
+}
+
+type blockingRestorePage struct {
+	handoffFixture
+	entered    chan struct{}
+	release    chan struct{}
+	restoreErr error
+}
+
+func (p *blockingRestorePage) setPhoneViewport(context.Context) error { return nil }
+
+func (p *blockingRestorePage) restoreViewport(ctx context.Context) error {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return p.restoreErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestExpiryCrossingDuringRestoreViewportAndOpMuWait(t *testing.T) {
+	t.Run("restoreViewport_crosses_expires", func(t *testing.T) {
+		for _, retErr := range []error{nil, errors.New("restore failed")} {
+			name := "ok"
+			if retErr != nil {
+				name = "err"
+			}
+			t.Run(name, func(t *testing.T) {
+				b := &takeoverBridge{secret: strings.Repeat("s", 32)}
+				pendingCh := make(chan struct{})
+				b.pending = pendingCh
+				page := &blockingRestorePage{
+					entered:    make(chan struct{}),
+					release:    make(chan struct{}),
+					restoreErr: retErr,
+				}
+				h := &handoff{
+					ctx:       t.Context(),
+					run:       takeoverRun{RunID: "run_cross_" + name, ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+					id:        "to_cross_" + name,
+					origin:    "https://example.com",
+					kind:      "login_required",
+					status:    "controlled",
+					lease:     "lease_1",
+					last:      time.Now().Add(-phoneConnectionLimit - time.Second),
+					lastInput: time.Now().Add(-phoneIdleLimit - time.Second),
+					expires:   time.Now().Add(40 * time.Millisecond),
+					done:      make(chan struct{}),
+					page:      page,
+				}
+				b.current = h
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					h.opMu.Lock()
+					b.releaseInactiveWithOpLock(h)
+					h.opMu.Unlock()
+				}()
+
+				<-page.entered
+				time.Sleep(60 * time.Millisecond)
+				close(page.release)
+				<-done
+
+				b.mu.Lock()
+				gotStatus := h.status
+				ev, hasEnded := b.findEndedLocked(h.id)
+				b.mu.Unlock()
+				if gotStatus != "expired" || !hasEnded || ev.Status != "expired" {
+					t.Fatalf("status=%q ended=(%v,%+v), want expired", gotStatus, hasEnded, ev)
+				}
+				select {
+				case <-pendingCh:
+					t.Fatal("expired handoff unexpectedly fired notifyPending")
+				default:
+				}
+			})
+		}
+	})
+
+	t.Run("decisionStatus_waits_on_opMu_across_expires", func(t *testing.T) {
+		reachedOpLock := make(chan struct{})
+		b := &takeoverBridge{
+			secret: strings.Repeat("s", 32),
+			testBeforeOpLock: func() {
+				close(reachedOpLock)
+			},
+		}
+		var validateCalled atomic.Bool
+		h := &handoff{
+			ctx:            t.Context(),
+			run:            takeoverRun{RunID: "run_opmu_exp", ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+			id:             "to_opmu_exp",
+			origin:         "https://example.com",
+			kind:           "login_required",
+			status:         "pending",
+			expires:        time.Now().Add(150 * time.Millisecond),
+			done:           make(chan struct{}),
+			nonInteractive: true,
+			validateFn: func(ctx context.Context) error {
+				validateCalled.Store(true)
+				return ctx.Err()
+			},
+		}
+		b.current = h
+
+		// Hold h.opMu until serveDecisionStatus confirms it passed the pre-opMu
+		// expiry check and reached h.opMu.Lock(), then wait past h.expires.
+		h.opMu.Lock()
+		respCh := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			respCh <- postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+				ID: h.id, RunID: h.run.RunID,
+			}, true)
+		}()
+		select {
+		case <-reachedOpLock:
+		case <-time.After(2 * time.Second):
+			h.opMu.Unlock()
+			t.Fatal("serveDecisionStatus did not reach h.opMu.Lock() before expiry")
+		}
+		if rem := time.Until(h.expires); rem > 0 {
+			time.Sleep(rem + 25*time.Millisecond)
+		}
+		h.opMu.Unlock()
+
+		w := <-respCh
+		if !validateCalled.Load() {
+			t.Fatal("serveDecisionStatus exited before reaching post-opMu path")
+		}
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"expired"`) {
+			t.Fatalf("decision-status after opMu crossed expires = (%d, %q), want 410 expired", w.Code, w.Body.String())
+		}
+	})
 }

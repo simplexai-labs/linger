@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -248,6 +249,70 @@ read -r line
 	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Uninstall: true})
 	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example")); !os.IsNotExist(err) {
 		t.Fatal("channel credentials survived uninstall")
+	}
+}
+
+func TestUninstallSignsOutFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test transport is a shell script")
+	}
+	for name, stopped := range map[string]bool{"running": false, "stopped": true} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			calls := filepath.Join(root, "calls")
+			dir := filepath.Join(root, "plugins", "example")
+			writePublicationFile(t, filepath.Join(dir, "manifest.json"), `{"id":"example","name":"Example","channels":[{"id":"private","name":"Test chat","command":"test-channel","transport":"stdio"}]}`)
+			script := `#!/bin/sh
+id=0
+while read -r line; do
+  id=$((id + 1))
+  state='"paired","peer":"self"'
+  case "$line" in
+    *channel/disconnect*) echo "$LINGER_CHANNEL_HOME" >>"` + calls + `"; state='"stopped"' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%d,"result":{"state":%s}}\n' "$id" "$state"
+done
+`
+			if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "bin", "test-channel"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			m := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+			defer m.Close()
+			fp := consent(t, m, "example")
+			for _, input := range []ConfigureInput{
+				{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)},
+				{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(true)},
+			} {
+				if _, err := m.Configure(t.Context(), input); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{}
+			for _, session := range []string{"local-1", "local-2"} {
+				if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, wire.PluginChannelRequest{ChannelID: "private", Session: session, Method: "pair"}, true); err != nil || result.State != "paired" {
+					t.Fatal("pair", result, err)
+				}
+				want = append(want, filepath.Join(root, channelKey{connectorKey{"example", "private"}, session}.sessionDir(fp), "home"))
+			}
+			if stopped {
+				m.pruneChannels(nil)
+			}
+			if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "example", Fingerprint: fp, Uninstall: true}); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(calls)
+			got := strings.Fields(string(data))
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("signed out = %q, want %q", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example")); !os.IsNotExist(err) {
+				t.Fatal("uninstall kept the logins")
+			}
+		})
 	}
 }
 

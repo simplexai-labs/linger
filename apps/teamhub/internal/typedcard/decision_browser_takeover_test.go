@@ -3,6 +3,7 @@ package typedcard
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ func TestBrowserTakeoverDecisionNormalizeAndTitle(t *testing.T) {
 		"bad kind":            {TakeoverID: "to_1", AgentActorID: "a", Kind: "unknown", Source: "agent_browser", AppName: "Chrome"},
 		"bad source":          {TakeoverID: "to_1", AgentActorID: "a", Kind: "login_required", Source: "safari", AppName: "Chrome"},
 		"missing app_name":    {TakeoverID: "to_1", AgentActorID: "a", Kind: "login_required", Source: "agent_browser"},
+		"bundle_id too long":  {TakeoverID: "to_1", AgentActorID: "a", Kind: "login_required", Source: "agent_browser", AppName: "Chrome", BundleID: strings.Repeat("b", 201)},
 	} {
 		if _, err := bad.normalize(); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s: err=%v, want ErrInvalid", name, err)

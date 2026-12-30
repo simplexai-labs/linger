@@ -133,12 +133,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		return nil
 	}
 	if len(facts.DeciderActorIds) > 0 {
-		if facts.DecisionKind == "browser_takeover" {
-			return nil
-		}
 		return w.deliver(ctx, facts)
 	}
-	if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.Superseded {
+	if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.Superseded || facts.MeetingSummaryReady {
 		return nil
 	}
 	age := w.now().Sub(facts.OccurredAt.Time)
@@ -209,7 +206,7 @@ func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForR
 // Classify decides which alert, if any, one phone gets for a Message: a
 // pending blocking decision outranks a reply and bypasses per-Room mute.
 // browser_takeover cards are delivered solely by VerificationAlerts, and
-// non-blocking / already-settled decision cards never fall through to reply
+// non-blocking or already-settled decision cards never fall through to reply
 // alerts. A finished reply alerts in the Human's direct chat with an Agent, or
 // in a collaboration Room/Thread according to the effective group mode
 // (per-Room override falling back to the phone's global push_group_mode), and
@@ -217,9 +214,6 @@ func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForR
 func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsForRoomRow) string {
 	switch {
 	case len(facts.DeciderActorIds) > 0:
-		if facts.DecisionKind == "browser_takeover" {
-			return ""
-		}
 		// Only the Human the card asks; another member of the Space may not
 		// even see the Room.
 		if target.PushDecisions && slices.Contains(facts.DeciderActorIds, target.HumanActorID) {
@@ -228,7 +222,7 @@ func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsF
 		return ""
 	case facts.HasDecision:
 		return ""
-	case !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues:
+	case !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.MeetingSummaryReady:
 		return ""
 	case !target.PushReplies || target.ReadThroughRoomSeq >= facts.RoomSeq:
 		return ""

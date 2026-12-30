@@ -724,8 +724,23 @@ search_key_requested`) with request replay on key save. `include_quota=false`
   `profile_setup_web_search` card (`SetOnboardingWebSearchNeeded` returns false)
   and advances directly from apps to `profile_setup_sources` since local browser
   search works out of the box. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
-  expose usable saved key backend IDs in `web_search_key_backends` and fold
-  them into `effective_sha256`.
+  expose usable saved key backend IDs in `web_search_key_backends` and granted
+  app keys in `connected_app_keys`. For rolling-deploy and rollback safety,
+  `effective_sha256` keeps the legacy digest folding Skills, `connected_apps`,
+  `connected_app_keys`, and `web_search_key_backends` (for older Agent Services
+  that still bake them into developer instructions), while
+  `runtime_effective_sha256` hashes only the Skill digest and deployment-level
+  `connected_apps` capability so newer Agent Services deliver per-user app and
+  web search key changes via turn context without replacing a live Runtime.
+  Execution Contexts persist lightweight SHA-256 prompt delivery watermarks,
+  mutually exclusive `*_resend_required` flags, and `confirmed_run_id` coverage
+  anchors on `agent_execution_contexts.prompt_delivery_state`
+  (`POST /v0/agent-runtime/contexts/prompt-delivery`, fenced by `epoch` and
+  `expected_session_revision`, returning `409 CONTEXT_TERMINAL` on terminal
+  Contexts), alongside `agent_execution_contexts.last_claimed_run_id` stamped
+  atomically by `ClaimLocalRun` (`RecordAgentExecutionContextClaimedRun`); both
+  `prompt_delivery_state` and `last_claimed_run_id` are cleared atomically with
+  `compaction_state` when `ClearRuntimeSession` clears the session.
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.
@@ -829,25 +844,42 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   open defers the alert for at most 30 seconds. Notification handles
   never contain Run or takeover IDs. See `docs/mobile.md` for the protocol.
 - Live computer viewport (`internal/app/handlers_live_viewport.go`) and
-  browser takeover (`internal/app/handlers_browser_takeover.go`,
-  `internal/typedcard/decision_browser_takeover.go`) reuse the paired-phone
-  Noise session guard, `ListBrowserTakeoverRuns` (which also projects
-  `ctx.agent_actor_id`), and the private `BrowserTakeoverSocket` bridge for
+  browser takeover (`internal/app/handlers_browser_takeover.go`) reuse the
+  paired-phone Noise session guard, `ListBrowserTakeoverRuns` (which also
+  projects `ctx.agent_actor_id`), and the private `BrowserTakeoverSocket`
+  bridge (via shared `doTakeoverBridgeRequest` / `callTakeoverBridgeJPEG`) for
   `GET /v0/rooms/:roomId/live-viewport` (returning both `viewports[]` and
   backwards-compatible `viewport`),
   `GET /v0/rooms/:roomId/live-viewport/:sessionId/frame`,
-  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`, and
+  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control` (`pause`/`resume`
+  and one-step `takeover` upgrade with optional `forceForeground` returning
+  `{ paused, pauseBudgetRemainingSec, takeover?, lease? }`), and
   `GET /v0/rooms/:roomId/browser-takeover/:id/cover` (read-only static cover
   JPEG without claiming). Metadata discovery never triggers frame capture;
-  `/frame` and `/control` return `410` for ended sessions and `409` for
-  transient capture/budget/takeover conflicts (reserving `404` strictly for
+  `/frame`, `/control`, and `/browser-takeover/:id` return `410` for ended
+  sessions/closed windows and `409` for transient capture/budget/takeover
+  conflicts (passing through allowlisted structured `{ code, message }` bridge
+  errors such as `DESKTOP_USER_ACTIVE`, `DESKTOP_LOCKED`, `WINDOW_NOT_FRONT`,
+  `SECURE_INPUT_BLOCKED`, `SYSTEM_PROMPT_BLOCKED`, `ELEVATED_WINDOW_BLOCKED`,
+  and `ACCESSIBILITY_PERMISSION_REQUIRED`, while reserving `404` strictly for
   unconfigured/unsupported hosts so mobile `WeakSet` downgrade caches are never
   poisoned). Frame and cover responses are bounded to 2 MiB and never
-  persisted or cached (`Cache-Control: no-store`). TeamHub also subscribes to
-  `/browser-takeover/lifecycle/wait` to persist `browser_takeover` decision
-  cards and collapse them with structured `outcome_code` (`returned`,
-  `cancelled`, `stopped_by_user`, `expired`, `lost`) on lease-less or leased
-  settlement and `POST /v0/decisions/:decisionId` (`done` / `skipped`).
+  persisted or cached (`Cache-Control: no-store`).
+- Persisted `browser_takeover` Decision Cards (migration
+  `00944_browser_takeover_decision.sql`, `internal/typedcard/decision_browser_takeover.go`,
+  `internal/app/browser_takeover_alerts.go`): a single lifecycle consumer watches
+  `/browser-takeover/lifecycle/wait` (tracking `syncedSeq` and
+  `lastEnsuredActiveID` so idle 60 s waits are no-ops), creates one idempotent
+  `browser_takeover` Decision Card per takeover ID (supporting `user_requested`,
+  indexed by `idx_decisions_browser_takeover_id`, and skipping cards, push
+  alerts, and DB lookups when `originatedFromObserve` is true), suppresses
+  duplicate `mobilepush` alerts for the same takeover, and reconciles terminal
+  states (`returned` / `cancelled` / `expired` / `lost` / `stopped_by_user`)
+  through a shared `applyBrowserTakeoverSettlementInTx` helper (preserving
+  `pending` cards when `/decision-settle` returns `409`). `agent_runtime_state.sql`
+  explicitly excludes `decision.kind = 'browser_takeover'` from
+  `GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so
+  takeover cards never satisfy a Run's reply obligation.
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

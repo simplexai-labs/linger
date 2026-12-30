@@ -301,6 +301,37 @@ func TestClaudeToolPolicyGuardsWindowsGitBashRootFind(t *testing.T) {
 	if reason := linuxPolicy.denyReason("Bash", map[string]any{"command": "find / -name foo"}, ""); reason != "" {
 		t.Fatalf("linuxPolicy.denyReason(find /) = %q, want empty", reason)
 	}
+
+	// Extended Git Bash wide-traversal and literal NUL guards also apply on Windows.
+	for _, tc := range []struct {
+		cmd  string
+		want string
+	}{
+		{`grep -R foo ~`, permission.WindowsGitBashWideTraversalMessage},
+		{`rg -L foo C:/`, permission.WindowsGitBashWideTraversalMessage},
+		{`du -sh /*`, permission.WindowsGitBashWideTraversalMessage},
+		{`ls -R /`, permission.WindowsGitBashWideTraversalMessage},
+		{`tree /`, permission.WindowsGitBashWideTraversalMessage},
+		{`echo hi > NUL`, permission.WindowsGitBashLiteralNulMessage},
+	} {
+		if reason := winPolicy.denyReason("Bash", map[string]any{"command": tc.cmd}, ""); reason != tc.want {
+			t.Fatalf("winPolicy.denyReason(%q) = %q, want %q", tc.cmd, reason, tc.want)
+		}
+		if reason := linuxPolicy.denyReason("Bash", map[string]any{"command": tc.cmd}, ""); reason != "" {
+			t.Fatalf("linuxPolicy.denyReason(%q) = %q, want empty", tc.cmd, reason)
+		}
+	}
+	for _, allowed := range []string{
+		`grep -r foo ./playground/room1`,
+		`rg --max-depth 2 foo ~`,
+		`du -sh ./playground/room1`,
+		`ls -r ~`,
+		`echo hi > /dev/null`,
+	} {
+		if reason := winPolicy.denyReason("Bash", map[string]any{"command": allowed}, ""); reason != "" {
+			t.Fatalf("winPolicy.denyReason(%q) = %q, want empty", allowed, reason)
+		}
+	}
 }
 
 // claudeReviewBridge is a permission requester that records requests.

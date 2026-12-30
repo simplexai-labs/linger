@@ -174,6 +174,54 @@ func (a *App) setAgentExecutionContextCompactionState(c *gin.Context) {
 	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: updated})
 }
 
+func (a *App) setAgentExecutionContextPromptDeliveryState(c *gin.Context) {
+	var request teamhubinternal.SetAgentExecutionContextPromptDeliveryStateRequest
+	if !a.decodeAgentRuntimeStateBody(c, &request) {
+		return
+	}
+	var expectedSessionRevision *int64
+	if request.ExpectedSessionRevision != nil {
+		parsed, ok := a.parseAgentRuntimeInt64(c, *request.ExpectedSessionRevision, false)
+		if !ok {
+			return
+		}
+		expectedSessionRevision = &parsed
+	}
+	var state *agentruntimestate.PromptDeliveryState
+	if request.PromptDeliveryState != nil {
+		converted := agentruntimestate.PromptDeliveryState{}
+		if request.PromptDeliveryState.UserMemorySha256 != nil {
+			userMemorySHA256 := *request.PromptDeliveryState.UserMemorySha256
+			converted.UserMemorySHA256 = &userMemorySHA256
+		}
+		if request.PromptDeliveryState.ContextResourcesSha256 != nil {
+			contextResourcesSHA256 := *request.PromptDeliveryState.ContextResourcesSha256
+			converted.ContextResourcesSHA256 = &contextResourcesSHA256
+		}
+		if request.PromptDeliveryState.UserMemoryResendRequired != nil {
+			converted.UserMemoryResendRequired = *request.PromptDeliveryState.UserMemoryResendRequired
+		}
+		if request.PromptDeliveryState.ContextResourcesResendRequired != nil {
+			converted.ContextResourcesResendRequired = *request.PromptDeliveryState.ContextResourcesResendRequired
+		}
+		if request.PromptDeliveryState.ConfirmedRunId != nil {
+			confirmedRunID := *request.PromptDeliveryState.ConfirmedRunId
+			converted.ConfirmedRunID = &confirmedRunID
+		}
+		state = &converted
+	}
+	updated, err := a.agentRuntimeState.SetContextPromptDeliveryState(c.Request.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              request.ContextKey,
+		Epoch:                   request.Epoch,
+		PromptDeliveryState:     state,
+		ExpectedSessionRevision: expectedSessionRevision,
+	})
+	if a.writeAgentRuntimeStateError(c, "set Execution Context prompt delivery state", err) {
+		return
+	}
+	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: updated})
+}
+
 func hasRequiredCompactionStateFields(rawBody []byte) bool {
 	var envelope struct {
 		CompactionState map[string]json.RawMessage `json:"compaction_state"`
@@ -717,6 +765,8 @@ func (a *App) writeAgentRuntimeStateError(c *gin.Context, operation string, err 
 		status, code, message = http.StatusForbidden, "INBOX_NOT_AUTHORIZED", "Agent Runtime Context cannot receive this Inbox"
 	case errors.Is(err, agentruntimestate.ErrDaemonIdentityInUse):
 		status, code, message = http.StatusConflict, "DAEMON_IDENTITY_IN_USE", "Daemon Identity is already bound to another Local Computer"
+	case errors.Is(err, agentruntimestate.ErrContextTerminal):
+		status, code, message = http.StatusConflict, "CONTEXT_TERMINAL", "Agent Execution Context is terminal"
 	case errors.Is(err, agentruntimestate.ErrConflict):
 		status, code, message = http.StatusConflict, "AGENT_RUNTIME_CONFLICT", "Agent Runtime State conflicts with the request"
 		switch {
@@ -916,6 +966,39 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 			compactionState.NoticeMessageId = &noticeMessageID
 		}
 		result.CompactionState = compactionState
+	}
+	if state := value.PromptDeliveryState; state != nil &&
+		(state.UserMemorySHA256 != nil ||
+			state.ContextResourcesSHA256 != nil ||
+			state.UserMemoryResendRequired ||
+			state.ContextResourcesResendRequired ||
+			state.ConfirmedRunID != nil) {
+		promptDeliveryState := &teamhubinternal.AgentExecutionContextPromptDeliveryState{}
+		if state.UserMemorySHA256 != nil {
+			userMemorySHA256 := *state.UserMemorySHA256
+			promptDeliveryState.UserMemorySha256 = &userMemorySHA256
+		}
+		if state.ContextResourcesSHA256 != nil {
+			contextResourcesSHA256 := *state.ContextResourcesSHA256
+			promptDeliveryState.ContextResourcesSha256 = &contextResourcesSHA256
+		}
+		if state.UserMemoryResendRequired {
+			resend := true
+			promptDeliveryState.UserMemoryResendRequired = &resend
+		}
+		if state.ContextResourcesResendRequired {
+			resend := true
+			promptDeliveryState.ContextResourcesResendRequired = &resend
+		}
+		if state.ConfirmedRunID != nil {
+			confirmedRunID := *state.ConfirmedRunID
+			promptDeliveryState.ConfirmedRunId = &confirmedRunID
+		}
+		result.PromptDeliveryState = promptDeliveryState
+	}
+	if value.LastClaimedRunID != "" {
+		lastClaimedRunID := value.LastClaimedRunID
+		result.LastClaimedRunId = &lastClaimedRunID
 	}
 	return result, nil
 }

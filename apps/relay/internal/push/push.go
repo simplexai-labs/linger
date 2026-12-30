@@ -327,15 +327,32 @@ const (
 	deliveryRefused
 )
 
+const maxAPNSCollapseIDBytes = 64
+
+// pushCollapseKey derives an APNs-safe (<= 64-byte) collapseId / Android tag.
+// Message alerts hash (room_id, event_id) so distinct Agent replies stack per
+// Room without exceeding APNs's 64-byte apns-collapse-id limit on real IDs;
+// decision and verification alerts keep "<kind>:<room_id>" when <= 64 bytes
+// and hash the room ID otherwise.
+func pushCollapseKey(kind, roomID, eventID string) string {
+	if kind == "message" {
+		sum := sha256.Sum256([]byte(roomID + "\x00" + eventID))
+		return "message:" + hex.EncodeToString(sum[:16])
+	}
+	key := kind + ":" + roomID
+	if len(key) <= maxAPNSCollapseIDBytes {
+		return key
+	}
+	sum := sha256.Sum256([]byte(roomID))
+	return kind + ":" + hex.EncodeToString(sum[:16])
+}
+
 // deliver sends one alert through Expo and reports whether the device is gone.
 func (s *Service) deliver(ctx context.Context, token, title, body, level string, mutableContent bool, data map[string]string) (int, error) {
 	// Message alerts stack per Room (threadId) without overwriting earlier
 	// Agents' unread replies; decision and verification alerts still collapse
 	// per Room and kind.
-	collapseKey := data["kind"] + ":" + data["room_id"]
-	if data["kind"] == "message" {
-		collapseKey = "message:" + data["room_id"] + ":" + data["event_id"]
-	}
+	collapseKey := pushCollapseKey(data["kind"], data["room_id"], data["event_id"])
 	message := map[string]any{
 		"to": token, "title": title, "body": body, "data": data,
 		"sound": "default", "priority": "high",

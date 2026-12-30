@@ -1269,7 +1269,16 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			}
 			callCtx = context.WithValue(ctx, cuaJournalReleaseKey{}, withJournalReleased)
 		}
+		var winBeforeTick uint32
+		var winHadBefore bool
+		trackWinSynthetic := (inputTools[name] || appKeys) && c.targetOS() == "windows" && c.op != nil && c.op.manager != nil
+		if trackWinSynthetic {
+			winBeforeTick, winHadBefore = c.op.manager.snapshotWindowsLastInputTick()
+		}
 		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(callCtx, name, arguments, appKeys, agentChrome)
+		if trackWinSynthetic && (activatedForeground || (name == "drag" && err == nil && !failed(result))) {
+			c.op.manager.recordWindowsCuaSyntheticInputIfAdvanced(winBeforeTick, winHadBefore)
+		}
 	}
 	focusMs += extraFocusMs
 	if inBatch && activatedForeground && batch.escalated != nil {
@@ -3210,9 +3219,6 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map[string]any, appKeys, namedWindow bool, visual string, result json.RawMessage, err error) (json.RawMessage, error) {
 	if (inputTools[name] || appKeys) && runtime.GOOS == "darwin" {
 		c.stampInput(arguments["pid"])
-	}
-	if (inputTools[name] || appKeys) && c.targetOS() == "windows" && c.op != nil && c.op.manager != nil {
-		c.op.manager.recordWindowsCuaSyntheticInput()
 	}
 	if c.uiFeatures().SettleV2 && err == nil && (inputTools[name] || appKeys || name == "launch_app") {
 		c.deferActionSettle(name, arguments, appKeys)
@@ -8037,10 +8043,15 @@ func schema(properties map[string]any, required ...string) json.RawMessage {
 }
 
 func sleepContext(ctx context.Context, wait time.Duration) error {
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return context.Cause(ctx)
-	case <-time.After(wait):
+	case <-timer.C:
 		return nil
 	}
 }

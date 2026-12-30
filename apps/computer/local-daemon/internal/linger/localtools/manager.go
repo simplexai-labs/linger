@@ -377,37 +377,38 @@ type operation struct {
 	chromePID    int
 	chromeWindow float64
 	// Live viewport supervision state (guarded by mu unless noted).
-	viewportSessionID         string
-	viewportSource            string
-	viewportAppName           string
-	viewportBundleID          string
-	viewportWindowID          uint32
-	viewportPID               int
-	viewportSummary           string
-	viewportUpdatedAt         time.Time
-	viewportNativeBrowser     *nativeBrowser
-	viewportNativeProxy       *nativeCDPProxy
-	viewportUserChromeClient  *mcpClient
-	viewportUserChromeSession *userChromeSession
-	viewportTakeoverBusy      atomic.Bool
-	viewportPageGen           atomic.Uint64
-	viewportFrameMu           sync.Mutex
-	viewportCaptureSlot       chan struct{}
-	viewportFrameVer          uint64
-	viewportFrameHash         [sha256.Size]byte
-	viewportFrameETag         string
-	viewportFramePageGen      uint64
-	viewportHasFrame          bool
-	viewportLastJPEG          []byte
-	viewportLastWidth         int
-	viewportLastHeight        int
-	viewportLastMaxWidth      int
-	viewportLastAt            time.Time
-	viewportLastSource        string
-	viewportLastClient        *mcpClient
-	viewportLastPageGen       uint64
-	closeOnce                 sync.Once
-	closeErr                  error
+	viewportSessionID             string
+	viewportSource                string
+	viewportAppName               string
+	viewportBundleID              string
+	viewportWindowID              uint32
+	viewportPID                   int
+	viewportSummary               string
+	viewportUpdatedAt             time.Time
+	viewportNativeBrowser         *nativeBrowser
+	viewportNativeProxy           *nativeCDPProxy
+	viewportUserChromeClient      *mcpClient
+	viewportUserChromeSession     *userChromeSession
+	viewportTakeoverBusy          atomic.Bool
+	viewportPageGen               atomic.Uint64
+	viewportFrameMu               sync.Mutex
+	viewportCaptureSlot           chan struct{}
+	viewportFrameVer              uint64
+	viewportFrameHash             [sha256.Size]byte
+	viewportFrameETag             string
+	viewportFramePageGen          uint64
+	viewportHasFrame              bool
+	viewportLastJPEG              []byte
+	viewportLastWidth             int
+	viewportLastHeight            int
+	viewportLastMaxWidth          int
+	viewportLastAt                time.Time
+	viewportLastSource            string
+	viewportLastClient            *mcpClient
+	viewportLastPageGen           uint64
+	testBeforeLinuxDesktopAcquire func()
+	closeOnce                     sync.Once
+	closeErr                      error
 }
 
 func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identity mcpproxy.OperationIdentity, set *mcpproxy.Set) error {

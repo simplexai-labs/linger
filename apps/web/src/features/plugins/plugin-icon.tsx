@@ -12,7 +12,7 @@ import {
 import type { TeamHubPluginCapability } from "@/features/teamhub/teamhub-types";
 import { cn } from "@/lib/cn";
 
-/** The publisher's icon, or one for what the plugin provides. */
+/** The publisher's icon, or one for the plugin's primary capability. */
 export function PluginIcon({
   capabilities,
   iconSvg,
@@ -22,25 +22,32 @@ export function PluginIcon({
   iconSvg?: string;
   large?: boolean;
 }) {
+  const first = capabilities[0];
+  const hasBrand =
+    Boolean(sanitizeClientSvgDataUrl(iconSvg)) || first === "runtime";
   return (
     <span
       className={cn(
-        "flex shrink-0 items-center justify-center border border-border",
-        large ? "size-15 rounded-2xl" : "size-9 rounded-[10px]",
+        "flex shrink-0 items-center justify-center text-foreground",
+        large
+          ? "size-15 rounded-2xl bg-muted/55"
+          : hasBrand
+            ? "size-10"
+            : "size-10 rounded-xl bg-muted/55",
       )}
     >
-      {sanitizeClientSvgDataUrl(iconSvg) || capabilities.includes("runtime") ? (
-        <PluginLogo iconSvg={iconSvg} size={large ? 42 : 25} />
+      {hasBrand ? (
+        <PluginLogo iconSvg={iconSvg} size={large ? 40 : 28} />
       ) : (
         <Icon
           icon={
-            capabilities.includes("channel")
+            first === "channel"
               ? Message01Icon
-              : capabilities.includes("connector")
+              : first === "connector"
                 ? PlugSocketIcon
                 : SparklesIcon
           }
-          size={large ? 34 : 20}
+          size={large ? 24 : 20}
         />
       )}
     </span>

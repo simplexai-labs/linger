@@ -4,6 +4,7 @@ import {
   WebContentsView,
   app,
   clipboard,
+  dialog,
   ipcMain,
   nativeImage,
   net,
@@ -14,9 +15,12 @@ import {
   type BaseWindowConstructorOptions,
   type BrowserWindow,
   type IpcMainEvent,
+  type MessageBoxOptions,
   type WebContents,
 } from "electron";
 
+import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
+import { parseDocumentPreviewUrl } from "@linger/service-kit/document-preview-url";
 import geistWoff2 from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 
 import iconPng from "../../resources/icon.png";
@@ -35,6 +39,18 @@ import {
 } from "../shared/shell.js";
 import { IPC, type VoiceWindowBoundsResult } from "../shared/api.js";
 import { attachContentContextMenu } from "./context-menu.js";
+import {
+  ArtifactPreviewViews,
+  type ArtifactPreviewViewsHost,
+} from "./artifact-preview-views.js";
+import {
+  ArtifactScreenPickerController,
+  formatArtifactDisplaySourceLabels,
+} from "./artifact-screen-picker.js";
+export { formatArtifactDisplaySourceLabels };
+import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
+import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
+import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -42,6 +58,10 @@ import { DESKTOP_FLAVOR, localizeTitlebarBrand } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { PreviewViews } from "./preview-views.js";
+import {
+  CAMERA_SETTINGS_URL,
+  SYSTEM_SETTINGS_URL,
+} from "./system-permissions.js";
 import {
   OFFLINE_ORIGIN,
   PREVIEW_FRAME_PREFIX,
@@ -91,6 +111,23 @@ export interface WindowManagerOptions {
   // macOS system microphone permission gate so getUserMedia asks or denies
   // instead of silently receiving zero-filled PCM buffers from CoreAudio.
   readonly microphoneAccess?: MicrophoneAccessApi;
+  // macOS system camera permission gate for approved HTML artifact previews.
+  readonly cameraAccess?: MicrophoneAccessApi;
+  // Resolves approved isolated document preview origin(s) for local installs.
+  readonly approvedPreviewOrigins?: () => Promise<ReadonlySet<string>>;
+  // Resolves a remote deployment's isolated DocumentPreviewPublicOrigin directly
+  // from the trusted serverUrl (defaults to main-process session.fetch).
+  readonly resolveRemotePreviewOrigin?: ArtifactPreviewViewsHost["resolveRemotePreviewOrigin"];
+  // Resolves the OS Downloads directory for artifact <a download> exports.
+  readonly downloadsDir?: () => string;
+  // Launches external http(s) links from artifact previews and dialogs.
+  readonly openExternal?: (url: string) => Promise<void>;
+  // Resolves the OS/PAC system proxy for isolated artifact preview outbound traffic.
+  readonly resolveProxy?: (url: string) => Promise<string>;
+  // Optional login-shell environment for Dock/Finder proxy env inheritance.
+  readonly loginShellEnv?: Promise<
+    Readonly<Record<string, string>> | undefined
+  >;
   // Whether closing the main window should hide it to the tray (default: true).
   // When false (for example on Linux without a system tray), closing quits.
   readonly hideOnClose?: () => boolean | Promise<boolean>;
@@ -321,16 +358,92 @@ export class WindowManagerModule implements Module {
       }
     | undefined;
   #microphonePrompt: Promise<boolean> | undefined;
+  #cameraPrompt: Promise<boolean> | undefined;
   readonly #previews = new PreviewViews({
     window: () => this.#window,
     content: () => this.#content,
     serverUrl: () => this.#serverUrl(),
     warn: (event, fields) => this.#ctx?.log.warn(event, fields),
   });
+  readonly #artifactPreviews: ArtifactPreviewViews;
+  readonly #screenPicker: ArtifactScreenPickerController;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: WindowManagerOptions) {
     this.#options = options;
+    this.#screenPicker = new ArtifactScreenPickerController({
+      window: () => this.#window,
+      canShow: () =>
+        Boolean(
+          !this.#quitting &&
+          this.#window &&
+          !this.#window.isDestroyed() &&
+          !this.#isWindowHidden(this.#window),
+        ),
+      strings: (filename) => {
+        const t = this.#language().t;
+        return {
+          title: t(dialogMessages.artifactScreenPickerTitle, { filename }),
+          detail: t(dialogMessages.artifactScreenPickerDetail, { filename }),
+          cancelLabel: t(dialogMessages.cancel),
+          format: {
+            screen: (index, name) =>
+              t(dialogMessages.artifactScreenPickerScreenOption, {
+                index,
+                name,
+              }),
+            window: (index, name) =>
+              t(dialogMessages.artifactScreenPickerWindowOption, {
+                index,
+                name,
+              }),
+            untitled: t(dialogMessages.artifactScreenPickerUntitled),
+          },
+        };
+      },
+      warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+    });
+    this.#artifactPreviews = new ArtifactPreviewViews({
+      window: () => this.#window,
+      content: () => this.#content,
+      serverUrl: () => this.#serverUrl(),
+      downloadsDir: () => {
+        if (this.#options.downloadsDir) return this.#options.downloadsDir();
+        try {
+          return app.getPath("downloads");
+        } catch {
+          return "";
+        }
+      },
+      approvedPreviewOrigins: () =>
+        this.#options.approvedPreviewOrigins
+          ? this.#options.approvedPreviewOrigins()
+          : Promise.resolve(new Set<string>()),
+      resolveRemotePreviewOrigin: (request) =>
+        this.#options.resolveRemotePreviewOrigin
+          ? this.#options.resolveRemotePreviewOrigin(request)
+          : this.#resolveRemotePreviewOrigin(request),
+      openExternal: (url) =>
+        this.#options.openExternal
+          ? this.#options.openExternal(url)
+          : shell.openExternal(url),
+      resolveProxy: (url) =>
+        this.#options.resolveProxy
+          ? this.#options.resolveProxy(url)
+          : typeof session.defaultSession?.resolveProxy === "function"
+            ? session.defaultSession.resolveProxy(url)
+            : Promise.resolve("DIRECT"),
+      ...(this.#options.loginShellEnv
+        ? { loginShellEnv: this.#options.loginShellEnv }
+        : {}),
+      confirmPermission: (request) => this.#confirmArtifactPermission(request),
+      ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
+      pickDisplayMediaSource: ({ id, filename }) =>
+        this.#screenPicker.pick(filename, id),
+      dismissDisplayMediaPicker: (previewId) =>
+        this.#screenPicker.dismiss(previewId),
+      warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+    });
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -354,6 +467,7 @@ export class WindowManagerModule implements Module {
       () => screen?.off?.("display-removed", onDisplayChange),
       () => screen?.off?.("display-metrics-changed", onDisplayChange),
       this.#previews.register(),
+      this.#artifactPreviews.register(),
       () => ipcMain.removeHandler(SHELL_IPC.state),
       () => ipcMain.removeAllListeners(SHELL_IPC.command),
       // The title bar's button labels are filled in when it loads.
@@ -366,6 +480,7 @@ export class WindowManagerModule implements Module {
 
   async stop(): Promise<void> {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.#clearRevealTimer();
     for (const off of this.#unsubscribe.splice(0)) off();
     protocol.unhandle("app");
@@ -377,6 +492,7 @@ export class WindowManagerModule implements Module {
   // explicit quit feels instant while local services finish shutting down.
   prepareQuit(): void {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.hide();
     this.#voiceWindow?.close();
   }
@@ -612,6 +728,7 @@ export class WindowManagerModule implements Module {
   hide(): void {
     this.#pendingShow = false;
     this.#clearRevealTimer();
+    this.#screenPicker.dismiss();
     if (this.#window && !this.#window.isDestroyed()) this.#window.hide();
   }
 
@@ -901,6 +1018,9 @@ export class WindowManagerModule implements Module {
 
     if (titlebar) this.#guardTitlebar(titlebar.webContents);
     this.#guardContent(content.webContents);
+    window.on("show", () => {
+      this.#artifactPreviews.resumeSuspended();
+    });
     window.on("close", (event) => {
       this.#pendingShow = false;
       this.#clearRevealTimer();
@@ -912,6 +1032,7 @@ export class WindowManagerModule implements Module {
       const hideDecision = this.#options.hideOnClose?.() ?? true;
       if (typeof hideDecision === "boolean") {
         if (hideDecision) {
+          this.#artifactPreviews.suspendAll();
           window.hide();
           return;
         }
@@ -924,6 +1045,7 @@ export class WindowManagerModule implements Module {
         .then(async (shouldHide) => {
           if (this.#quitting || window.isDestroyed()) return;
           if (shouldHide) {
+            this.#artifactPreviews.suspendAll();
             window.hide();
             return;
           }
@@ -937,6 +1059,7 @@ export class WindowManagerModule implements Module {
       clearLayoutTimers();
       this.#voiceWindow?.close();
       this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
       titlebar?.webContents.close();
       content.webContents.close();
       if (this.#window === window) {
@@ -1444,8 +1567,14 @@ export class WindowManagerModule implements Module {
       });
     });
     // A new page in the window no longer knows the previews of the last one.
-    contents.on("did-navigate", () => this.#previews.closeAll());
-    contents.on("render-process-gone", () => this.#previews.closeAll());
+    contents.on("did-navigate", () => {
+      this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
+    });
+    contents.on("render-process-gone", () => {
+      this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
+    });
     attachContentContextMenu({
       contents,
       getWindow: () => this.#window,
@@ -1510,36 +1639,192 @@ export class WindowManagerModule implements Module {
       return false;
     }
     if (status === "granted") return true;
-    if (status === "denied" || status === "restricted") {
+    if (status !== "not-determined") {
       this.#ctx?.log.warn("window.microphone_permission_denied", { status });
       return false;
     }
+    // Share one in-flight OS prompt so concurrent getUserMedia calls wait on
+    // the same dialog instead of queuing duplicate TCC requests.
+    if (!this.#microphonePrompt) {
+      const request = Promise.resolve()
+        .then(() => access.ask())
+        .catch((error: unknown) => {
+          this.#ctx?.log.warn("window.microphone_permission_prompt_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return false;
+        })
+        .finally(() => {
+          if (this.#microphonePrompt === request)
+            this.#microphonePrompt = undefined;
+        });
+      this.#microphonePrompt = request;
+    }
+    const granted = await this.#microphonePrompt;
+    if (!granted)
+      this.#ctx?.log.warn("window.microphone_permission_denied", {
+        status: "not-determined",
+      });
+    return granted;
+  }
+
+  async #confirmArtifactPermission(request: {
+    readonly filename: string;
+    readonly scopes: readonly ArtifactPermissionScope[];
+  }): Promise<boolean> {
+    const t = this.#language().t;
+    const permissionLabel = this.#formatArtifactPermissionLabel(request.scopes);
+    const options: MessageBoxOptions = {
+      type: "question",
+      message: t(dialogMessages.artifactPermissionTitle, {
+        filename: request.filename,
+        permission: permissionLabel,
+      }),
+      detail: t(dialogMessages.artifactPermissionDetail, {
+        filename: request.filename,
+      }),
+      buttons: [
+        t(dialogMessages.artifactPermissionAllow),
+        t(dialogMessages.artifactPermissionDeny),
+      ],
+      defaultId: 1,
+      cancelId: 1,
+    };
+    const parent = this.#window;
+    const { response } = await (parent && !parent.isDestroyed()
+      ? dialog.showMessageBox(parent, options)
+      : dialog.showMessageBox(options));
+    return response === 0;
+  }
+
+  #formatArtifactPermissionLabel(
+    scopes: readonly ArtifactPermissionScope[],
+  ): string {
+    const t = this.#language().t;
+    const hasCamera = scopes.includes("camera");
+    const hasMic = scopes.includes("microphone");
+    if (hasCamera && hasMic) {
+      return t(dialogMessages.artifactPermissionCameraAndMicrophone);
+    }
+    const labels: string[] = [];
+    for (const scope of scopes) {
+      switch (scope) {
+        case "camera":
+          labels.push(t(dialogMessages.artifactPermissionCamera));
+          break;
+        case "microphone":
+          labels.push(t(dialogMessages.artifactPermissionMicrophone));
+          break;
+        case "screen":
+          labels.push(t(dialogMessages.artifactPermissionScreen));
+          break;
+        case "geolocation":
+          labels.push(t(dialogMessages.artifactPermissionGeolocation));
+          break;
+        case "notifications":
+          labels.push(t(dialogMessages.artifactPermissionNotifications));
+          break;
+        case "clipboard_read":
+          labels.push(t(dialogMessages.artifactPermissionClipboardRead));
+          break;
+        case "midi":
+          labels.push(t(dialogMessages.artifactPermissionMidi));
+          break;
+      }
+    }
+    return labels.join(", ");
+  }
+
+  async #ensureArtifactSystemMedia(
+    kind: "camera" | "microphone",
+  ): Promise<boolean> {
+    const access =
+      kind === "camera"
+        ? this.#options.cameraAccess
+        : this.#options.microphoneAccess;
+    if (!access) return true;
+    const status = access.getStatus();
+    if (status === "granted") return true;
+    if (status === "denied" || status === "restricted") {
+      this.#ctx?.log.warn(`window.${kind}_permission_denied`, { status });
+      const t = this.#language().t;
+      const permissionLabel = t(
+        kind === "camera"
+          ? dialogMessages.artifactPermissionCamera
+          : dialogMessages.artifactPermissionMicrophone,
+      );
+      const options: MessageBoxOptions = {
+        type: "warning",
+        message: t(dialogMessages.artifactSystemPermissionBlockedTitle, {
+          permission: permissionLabel,
+        }),
+        detail: t(dialogMessages.artifactSystemPermissionBlockedDetail, {
+          permission: permissionLabel,
+        }),
+        buttons: [
+          t(dialogMessages.openSystemSettings),
+          t(dialogMessages.cancel),
+        ],
+        defaultId: 0,
+        cancelId: 1,
+      };
+      const parent = this.#window;
+      const { response } = await (parent && !parent.isDestroyed()
+        ? dialog.showMessageBox(parent, options)
+        : dialog.showMessageBox(options));
+      if (response === 0) {
+        const settingsUrl =
+          kind === "camera"
+            ? CAMERA_SETTINGS_URL
+            : SYSTEM_SETTINGS_URL.microphone;
+        const open =
+          this.#options.openExternal ?? ((u) => shell.openExternal(u));
+        void open(settingsUrl).catch(() => undefined);
+      }
+      return false;
+    }
     if (status === "not-determined") {
-      // Share one in-flight OS prompt so concurrent getUserMedia calls wait on
-      // the same dialog instead of queuing duplicate TCC requests.
-      if (!this.#microphonePrompt) {
-        const request = Promise.resolve()
-          .then(() => access.ask())
+      if (kind === "microphone") {
+        return this.#authorizeMicrophone(access);
+      }
+      if (!this.#cameraPrompt) {
+        this.#cameraPrompt = access
+          .ask()
           .catch((error: unknown) => {
-            this.#ctx?.log.warn("window.microphone_permission_prompt_failed", {
-              error: error instanceof Error ? error.message : String(error),
+            this.#ctx?.log.warn("window.camera_permission_prompt_failed", {
+              error: String(error),
             });
             return false;
           })
           .finally(() => {
-            if (this.#microphonePrompt === request)
-              this.#microphonePrompt = undefined;
+            this.#cameraPrompt = undefined;
           });
-        this.#microphonePrompt = request;
       }
-      const granted = await this.#microphonePrompt;
-      if (!granted)
-        this.#ctx?.log.warn("window.microphone_permission_denied", {
+      const granted = await this.#cameraPrompt;
+      if (!granted) {
+        this.#ctx?.log.warn("window.camera_permission_denied", {
           status: "not-determined",
         });
+      }
       return granted;
     }
     return true;
+  }
+
+  async #resolveRemotePreviewOrigin(request: {
+    readonly serverUrl: string;
+    readonly documentVersionId: string;
+  }): Promise<string | undefined> {
+    const targetSession =
+      this.#content?.webContents.session ?? session.defaultSession;
+    if (typeof targetSession?.fetch !== "function") {
+      return undefined;
+    }
+    return resolveRemoteDocumentPreviewOrigin({
+      serverUrl: request.serverUrl,
+      documentVersionId: request.documentVersionId,
+      fetchFn: (url, init) => targetSession.fetch(url, init),
+    });
   }
 
   #secureSession(): void {
@@ -1689,4 +1974,73 @@ export class WindowManagerModule implements Module {
       this.#language().current(),
     );
   }
+}
+
+const MAX_REMOTE_PREVIEW_METADATA_BYTES = 64 * 1024;
+const REMOTE_PREVIEW_DISCOVERY_TIMEOUT_MS = 10_000;
+
+/**
+ * Authoritatively discovers a TeamHub server's isolated
+ * `DocumentPreviewPublicOrigin` by requesting a preview session directly from
+ * `serverUrl` in the main process. Rejects non-OK responses, oversized
+ * payloads, invalid preview URLs, HTTPS->HTTP downgrades, and loopback preview
+ * origins advertised by non-loopback servers.
+ */
+export async function resolveRemoteDocumentPreviewOrigin(options: {
+  readonly serverUrl: string;
+  readonly documentVersionId: string;
+  readonly fetchFn: (url: string, init: RequestInit) => Promise<Response>;
+}): Promise<string | undefined> {
+  let serverParsed: URL;
+  try {
+    serverParsed = new URL(options.serverUrl);
+  } catch {
+    return undefined;
+  }
+  if (serverParsed.protocol !== "http:" && serverParsed.protocol !== "https:") {
+    return undefined;
+  }
+  const endpoint = new URL(
+    `/v0/document-versions/${encodeURIComponent(options.documentVersionId)}/preview-sessions`,
+    serverParsed.origin,
+  );
+  const response = await options.fetchFn(endpoint.href, {
+    method: "POST",
+    credentials: "include",
+    redirect: "error",
+    signal: AbortSignal.timeout(REMOTE_PREVIEW_DISCOVERY_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  const bytes = await readBoundedBytes(
+    response,
+    MAX_REMOTE_PREVIEW_METADATA_BYTES,
+  );
+  if (!bytes) return undefined;
+  let payload: { preview_url?: unknown };
+  try {
+    payload = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
+      preview_url?: unknown;
+    };
+  } catch {
+    return undefined;
+  }
+  const parsedPreview = parseDocumentPreviewUrl(payload?.preview_url);
+  if (!parsedPreview) return undefined;
+  if (
+    serverParsed.protocol === "https:" &&
+    !parsedPreview.origin.startsWith("https://")
+  ) {
+    return undefined;
+  }
+  const previewParsed = new URL(parsedPreview.href);
+  if (
+    !isLoopbackProxyHost(serverParsed.hostname) &&
+    isLoopbackProxyHost(previewParsed.hostname)
+  ) {
+    return undefined;
+  }
+  return parsedPreview.origin;
 }

@@ -519,6 +519,14 @@ the configured Linger Runner Gateway. Runtime executable paths, process
 environment, and physical workspace paths are resolved locally and never come
 from an Operation wire request.
 
+Shared Task storage lays out new Rooms under
+`<StateDirectory>/t/<roomKey>/<taskId>` (where `<roomKey>` is the 32-hex
+SHA-256 prefix of the NUL-separated tenant, Agent, and origin Room IDs) so
+Windows paths stay well below the 260-character `MAX_PATH` limit. Rooms that
+already exist on disk or have registered SQLite links under
+`<StateDirectory>/task-workspaces/tenants/<key>/agents/<key>/rooms/<key>/tasks/`
+stay pinned to that legacy Room directory without migration.
+
 The Daemon pings the Runner Gateway connection every 10 seconds with WebSocket
 control frames and drops it when no data or Pong arrives for 30 seconds, then
 reconnects with the usual backoff, so a half-open connection never leaves Runs
@@ -958,8 +966,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   from the last one, including the first read that finds any and the first
   after a failed read, asks for discovery again.
 - Desktop routing. The daemon applies `LINGER_RUNTIME_HTTPS_PROXY` and
-  `LINGER_RUNTIME_HTTP_PROXY` only to Runtime environments and their
-  reachability checks. Its own HTTP clients keep their destination checks
+  `LINGER_RUNTIME_HTTP_PROXY` only to Runtime and local plugin environments
+  and to Runtime reachability checks. Its own HTTP clients keep their destination checks
   on direct connections. Detached jobs and managed services keep the host
   proxy settings, so they can continue after the daemon's relay closes.
 - Jobs. Kit starts workers independently of the HTTP reader. The Daemon
@@ -1509,20 +1517,23 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 `$(...)`, and the positional parameters of a shell function pass.
 
 - Claude checks it in its tool policy, on both the PreToolUse hook and
-  `can_use_tool`. On Windows, Claude's tool policy also refuses Git Bash GNU
-  `find` invocations (excluding explicit `System32`/`SysWOW64` `find.exe`
-  text-filter calls) targeting `/`, `/proc`, a Windows drive root (`/c`, `C:/`),
-  parent traversal above home (`~/..`), or an unbounded, deep (`-maxdepth > 2`),
-  or symlink-following (`-L`/`-follow`) user-home root (`~`, `~<user>`, `$HOME`,
-  `$USERPROFILE`, `${USERPROFILE//\\//}`, `$(cygpath -u "$USERPROFILE")`,
-  `/c/Users[/<user>]`, `"/c/Users/$USERNAME"`, `C:/Users[/<user>]`), including
-  relative or default-path `find` calls after chained `cd`/`pushd` into a root
-  or home directory (`permission.WindowsGitBashRootFind`) before execution or
-  permission review so they cannot hang in MSYS2's `/proc/registry` or NTFS
-  junctions and AppData.
-- Codex runs `linger-computer-daemon shell-text-hook` as a
-  PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
-  so it gets no hook.
+  `can_use_tool`. On Windows, Claude's tool policy also runs
+  `permission.WindowsGitBashCommandProblem` before execution or permission
+  review, refusing hang-prone Git Bash GNU `find` searches (excluding explicit
+  `System32`/`SysWOW64` `find.exe` text-filter calls), same-family wide
+  traversals (`grep`/`egrep`/`fgrep -r/-R`, `rg` without bounded `--max-depth`
+  or with `-L`/`--follow`, `du`, recursive `ls -R`, and `tree`) targeting `/`,
+  `/proc`, a Windows drive root (`/c`, `C:/`, `/*`), parent traversal above
+  home (`~/..`), Users, or a user-home root — including after chained
+  `cd`/`pushd`/`env -C` — as well as output redirections to literal `NUL`
+  (guiding models to `/dev/null`).
+- Codex runs `linger-computer-daemon shell-text-hook` as a PreToolUse hook for
+  every shell command on all platforms: POSIX uses `command`, while Windows
+  uses `commandWindows` with `--shell powershell; exit $LASTEXITCODE` so
+  `WindowsPowerShellCommandProblem` (TeamHub text rules, wide recursive
+  traversal, POSIX `/dev/null` redirection, and on PowerShell 5.1 `&&`/`||`
+  chaining and bare `curl` POSIX flags) runs and preserves exit code `2` even
+  though Codex's hook payload reports `tool_name: "Bash"`.
 - Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. On
   POSIX, `pi-mcp.mjs` refuses file `read` tool calls targeting non-seekable
   stdin paths (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) ahead of permission
@@ -1540,9 +1551,21 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `GCM_INTERACTIVE=never`, `GIT_PAGER=cat`, `PAGER=cat`, `PIP_NO_INPUT=1`,
   `GH_PROMPT_DISABLED=1`) to `baseProviderEnvironment` (preserving any explicit
   case-insensitive caller override), forwards any non-empty values to Codex via
-  `shell_environment_policy.set.*`, and sets default-if-absent
+  `shell_environment_policy.set.*`, sets default-if-absent
   `CLAUDE_CODE_GIT_BASH_PATH` when a non-WSL Git Bash runtime is resolved so
-  Claude Code inherits Linger's verified Git Bash unless explicitly overridden.
+  Claude Code inherits Linger's verified Git Bash unless explicitly overridden,
+  and sets default-if-absent `GIT_CONFIG_NOSYSTEM=1` (when neither
+  `GIT_CONFIG_NOSYSTEM` nor `GIT_CONFIG_SYSTEM` is set, also forwarded to Codex
+  on Windows when non-empty) on `baseProviderEnvironment` only when the first
+  `git.exe` resolved on `PATH` still configures
+  `[credential] helper = helper-selector` in its `etc/gitconfig` (leaving clean
+  host Git for Windows installations untouched); when a host has a clean
+  `git.exe` ahead on `PATH` while Claude Code (`CLAUDE_CODE_GIT_BASH_PATH`) or
+  Pi's `bash` tool (`LINGER_PI_GIT_BASH_PATH` with the one-shot
+  `LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG=1` flag from the Daemon) invokes an
+  unsanitized bundled Git Bash, Claude's child environment and Pi's `bash`
+  `spawnHook` each apply the same default-if-absent `GIT_CONFIG_NOSYSTEM=1`
+  scoped only to that runtime or tool.
   When a non-WSL Git Bash runtime (bundled PortableGit or installed Git for
   Windows) is available and the connected Agent Service advertises
   `windows_git_bash` in `runner.welcome.service_features`, Pi exposes both
@@ -1559,19 +1582,20 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   (skipping `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
   extension invokes `linger-computer-daemon shell-text-hook` in
   `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
-  (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/`,
-  `\`, `~`, `:`, `$`, or `cd`/`pushd`, refusing root, `/proc`, drive-root,
-  above-home traversal, and unbounded/`-maxdepth > 2`/symlink-following
-  user-home `find` searches — including after chained `cd`/`pushd` — via
-  `permission.WindowsGitBashRootFind` so they never traverse MSYS2's
-  `/proc/registry` or NTFS junctions and AppData) and `powershell` calls (`powershell` passes
-  `tool_name: "powershell"` and `powershell_51` for
-  `teamhub` commands containing `"`, `<<`, or `$`), refusing
-  POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in
-  `"$6.4M"`), and bash-escaped `\$` in double quotes, double-quoted
-  here-strings (`@"..."@`), or bare words on all PowerShell versions, plus
-  embedded double quotes in native `teamhub` arguments (outside PowerShell
-  here-strings) on Windows PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
+  (fast-pathed on `teamhub` with `$`/backticks, guarded wide-traversal commands
+  `find`/`grep`/`egrep`/`fgrep`/`rg`/`du`/`ls -R`/`tree` with
+  path/glob/`cd`/`pushd` triggers, or literal `NUL` redirections via
+  `permission.WindowsGitBashCommandProblem`) and `powershell` calls
+  (`tool_name: "powershell"` and `powershell_51`, fast-pathed on `teamhub` text
+  issues, recursive `Get-ChildItem`/`gci`/`dir`/`ls`/`Select-String`/`sls`/
+  `cmd /c dir /s` traversal, unquoted `/dev/null` redirection, and on
+  PowerShell 5.1 unquoted `&&`/`||` or bare `curl` with POSIX flags via
+  `permission.WindowsPowerShellCommandProblem`), refusing POSIX heredocs
+  (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in `"$6.4M"`), and
+  bash-escaped `\$` in double quotes, double-quoted here-strings (`@"..."@`),
+  or bare words on all PowerShell versions, plus embedded double quotes in
+  native `teamhub` arguments (outside PowerShell here-strings) on Windows
+  PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
   `mcp__computer__ui_exec`, `pi-mcp.mjs` also runs a per-Run consecutive-failure
   loop guard (reset on `before_agent_start`, exempting `--help`/`-h`/`--schema`
   on shell tools and pure `ui.help(...)` on `ui_exec`, and never cleared by
@@ -1604,6 +1628,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   compaction. At settlement the extension signals `linger.repeat_loop` so the
   Daemon reports a non-retryable failure. The separate shell and UI failure
   guards alone do not trigger this stop.
+
+  - On Windows, `tools/pi-windows-path-guards.mjs`, `tools/pi-windows-walk.mjs`,
+    and `tools/pi-windows-grep.mjs` refuse Win32 reserved device paths (`CON`,
+    `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, and
+    `\\.\` / `//./`) on `read`/`write`/`edit`/`grep`/`find`/`ls`, refuse wide
+    root/Users/home targets (including `/mnt/<drive>`, `/cygdrive/<drive>`,
+    `file://` URLs, and unexpanded home environment references) on built-in
+    `find`/`grep`, and override `find` and `grep` with offline-safe
+    implementations that never download `fd`/`rg` from GitHub, report skipped
+    oversized files in pure-Node grep, and safely traverse unignored first-level
+    `./playground/<taskId>` NTFS junctions without global symlink following or
+    cycles.
 
   An automatic compaction (`threshold` or `overflow`) carries no instructions
   from Pi, so `pi-mcp.mjs` gives it the keep requirements an idle compaction
@@ -1703,11 +1739,12 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `abortRequested: true` (while caller cancellation still takes precedence and
   clean replies are preserved).
 
-- Antigravity runs the same `permission.ShellTextRewritten` check inside its
-  managed `PreToolUse` hook for `run_command` (except on Windows, where shells
-  are PowerShell), returning `{"decision":"deny","reason":...}` so the model
-  reads the refusal directly and `{"decision":"allow"}` otherwise so ACP
-  `session/request_permission` review still runs.
+- Antigravity checks `run_command` inside its managed `PreToolUse` hook on all
+  platforms — `permission.ShellTextRewritten` on POSIX and
+  `permission.WindowsPowerShellCommandProblem` (with `IsWindowsPowerShell51Map`
+  auto-detection) on Windows — returning `{"decision":"deny","reason":...}` so
+  the model reads the refusal directly and `{"decision":"allow"}` otherwise so
+  ACP `session/request_permission` review still runs.
 
 A hook that cannot run lets the command through.
 
@@ -1924,8 +1961,8 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 - Managed Antigravity hooks (`PreInvocation`, `PreToolUse`, and `Stop`) bridge
   back to the Daemon over a loopback endpoint (`AntigravityHookTimeout` = 15s).
   Resident `hooks.json` matches `write_file`, `write_to_file`, `edit_file`,
-  `replace_file_content` and `multi_replace_file_content` on all platforms.
-  POSIX also matches `run_command` for `ShellTextHook`. On an idle `Stop`
+  `replace_file_content`, `multi_replace_file_content`, and `run_command` on
+  all platforms. On an idle `Stop`
   (`fullyIdle` true/omitted, no
   error, and normal `NO_TOOL_CALL` termination), the turn invokes `StopHook`
   and answers `{"decision":"continue","reason":...}` on block, guarding against
@@ -2708,10 +2745,16 @@ Each frame includes an opaque `focus` token for the active editable input,
 textarea or contenteditable element. An empty string means no editor has
 focus. Older Daemons omit the field. The token contains no form values or
 element identifiers. Blurring, changing editors or navigating invalidates
-it even when the image is unchanged. Text, Backspace and Enter consume
-the frame version and require the same editor at dispatch. A layout pass
-alone invalidates coordinate input but keeps that editor usable. When a code
-field advances automatically, the next digit needs a fresh frame.
+it even when the image is unchanged. Text, Backspace and Enter consume the
+frame version and require the same editor at dispatch; when focus stays on the
+same editable control afterwards, the bridge advances the version and re-arms
+keyboard-only readiness (`keyReady`) so continuous typing proceeds without a
+full JPEG screenshot round-trip per keystroke (pointer gestures still require a
+fresh frame, and an auto-advancing code field changes focus and needs a fresh
+frame). Pointer gestures verify target hit-test identity, viewport geometry,
+visible dialogs, and stacking order inside an isolated world before dispatch,
+tolerating benign in-place repaints while rejecting same-size DOM shifts or
+overlays with HTTP 409.
 
 After return the Agent must read the original tab without navigating,
 verify the check cleared and observe actual results after submission.

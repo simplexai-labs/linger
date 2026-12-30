@@ -19,6 +19,7 @@ interface ViewProps {
   busy: boolean;
   error: string | undefined;
   onEdit: () => void;
+  onRefresh: () => void;
   submit: (value: string) => Promise<boolean>;
 }
 
@@ -39,7 +40,15 @@ function partsFor(session: Session): Part[] {
   return parts;
 }
 
-function PairingQr({ name, value }: { name: string; value: string }) {
+function PairingQr({
+  canCopy,
+  name,
+  value,
+}: {
+  canCopy: boolean;
+  name: string;
+  value: string;
+}) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -50,7 +59,7 @@ function PairingQr({ name, value }: { name: string; value: string }) {
   return (
     <>
       <QrCodeGraphic label={t(messages.qrAlt, { name })} value={value} />
-      {safeLink(value) ? (
+      {canCopy && safeLink(value) ? (
         <Button
           tone="ghost"
           size="compact"
@@ -84,7 +93,7 @@ function PairingField({
   name,
   error,
   onEdit,
-}: Omit<ViewProps, "session"> & { part: Part; code: boolean }) {
+}: Omit<ViewProps, "session" | "onRefresh"> & { part: Part; code: boolean }) {
   const { language, t } = useTranslation();
   const [value, setValue] = useState("");
   const id = useId();
@@ -148,7 +157,7 @@ function PairingField({
           />
         )}
         <Button
-          className="px-3"
+          className="h-9 px-3"
           type="submit"
           tone="primary"
           size="compact"
@@ -172,11 +181,19 @@ function PairingField({
   );
 }
 
-export function ChannelPairingView({ session, ...actions }: ViewProps) {
+export function ChannelPairingView({
+  session,
+  onRefresh,
+  ...actions
+}: ViewProps) {
   const { name, busy, submit, error } = actions;
   const { language, t } = useTranslation();
   const parts = partsFor(session);
   const hasNotice = parts.some((p) => p.type === "notice");
+  // An error with nothing to scan, open or answer leaves no other way on.
+  const stuck =
+    parts.every((p) => p.type === "notice") &&
+    parts.some((p) => p.tone === "error");
   return (
     <>
       {parts.map((part, index) => {
@@ -185,7 +202,16 @@ export function ChannelPairingView({ session, ...actions }: ViewProps) {
         switch (part.type) {
           case "qr":
             return part.value ? (
-              <PairingQr key={key} name={name} value={part.value} />
+              <PairingQr
+                key={key}
+                name={name}
+                value={part.value}
+                // A local plugin also sends a link when its code can be opened.
+                canCopy={
+                  !session.provider.startsWith("plugin.") ||
+                  parts.some((p) => p.type === "link" && p.value === part.value)
+                }
+              />
             ) : null;
           case "link": {
             const url = safeLink(part.value);
@@ -269,6 +295,17 @@ export function ChannelPairingView({ session, ...actions }: ViewProps) {
               : messages.pairingWaitingScan,
           )}
         </p>
+      ) : null}
+      {stuck ? (
+        <Button
+          className="px-3"
+          onClick={onRefresh}
+          size="compact"
+          tone="primary"
+          type="button"
+        >
+          {t(messages.pairingRefresh)}
+        </Button>
       ) : null}
     </>
   );

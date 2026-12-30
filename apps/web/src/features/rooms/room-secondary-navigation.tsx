@@ -713,8 +713,8 @@ function ChannelRoomLink({
     >
       <ChannelBrandIcon
         channel={room.channel ?? ""}
-        className="rounded-[10px]"
-        size={40}
+        className="rounded-[20%]"
+        size={32}
       />
       <span className="min-w-0 flex-1 px-1">
         <RoomRowTitle pinned={false}>{displayName}</RoomRowTitle>

@@ -32,6 +32,9 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 			return nil, 0, 0, errors.New("agent browser is not running")
 		}
 		preferredTarget := op.pages.currentTargetID()
+		if preferredTarget == "" {
+			preferredTarget, _ = op.pages.returnedTarget()
+		}
 		if preferredTarget == "" && snap.nativeProxy != nil {
 			preferredTarget = snap.nativeProxy.anyPage()
 		}
@@ -48,7 +51,7 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 		if watcher == nil {
 			return nil, 0, 0, errors.New("window capture helper unavailable")
 		}
-		raw, _, _, err := watcher.captureFrame(ctx, spec.WindowID, spec.PID, "", spec.MaxWidth, spec.Quality)
+		raw, _, _, err := watcher.captureFrame(ctx, spec.WindowID, spec.PID, spec.MaxWidth, spec.Quality)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -62,14 +65,11 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 
 var errViewportNoOpenPages = errors.New("browser has no open pages")
 
-func isNoOpenPagesErrorText(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "no open pages") ||
-		strings.Contains(lower, "no open tabs") ||
-		strings.Contains(lower, "active tab is closed") ||
-		strings.Contains(lower, "page has been closed") ||
-		strings.Contains(lower, "target closed")
-}
+const (
+	userChromeMinCaptureBudget     = 500 * time.Millisecond
+	userChromePlaywrightHeadroom   = 250 * time.Millisecond
+	userChromeMinPlaywrightTimeout = 200 * time.Millisecond
+)
 
 // captureUserChromeReadOnlyJPEG captures one tab-scoped read-only screenshot
 // through the active everyday-Chrome Playwright MCP client (bound strictly to
@@ -91,13 +91,14 @@ func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *m
 	}
 	timeout := liveViewportCaptureTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		if rem := time.Until(deadline); rem > 0 && rem < timeout {
+		if rem := time.Until(deadline); rem < timeout {
 			timeout = rem
 		}
 	}
-	if timeout < 250*time.Millisecond {
-		timeout = 250 * time.Millisecond
+	if timeout < userChromeMinCaptureBudget {
+		return nil, 0, 0, errors.New("insufficient remaining capture budget")
 	}
+	playwrightTimeout := max(userChromeMinPlaywrightTimeout, timeout-userChromePlaywrightHeadroom)
 	reqCtx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
 	// Use the internal read-only in-memory observation tool so capturing a frame
@@ -107,14 +108,12 @@ func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *m
 	result, err := client.requestUnobserved(reqCtx, "tools/call", map[string]any{
 		"name": "browser_observe_screenshot",
 		"arguments": map[string]any{
-			"type":    "jpeg",
-			"quality": clampLiveViewportQuality(spec.Quality),
+			"type":      "jpeg",
+			"quality":   clampLiveViewportQuality(spec.Quality),
+			"timeoutMs": int(playwrightTimeout / time.Millisecond),
 		},
 	})
 	if err != nil {
-		if isNoOpenPagesErrorText(err.Error()) {
-			return nil, 0, 0, errViewportNoOpenPages
-		}
 		return nil, 0, 0, err
 	}
 	raw, err := decodeMCPImageBytes(result)
@@ -126,7 +125,10 @@ func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *m
 
 func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
 	var reply struct {
-		IsError bool `json:"isError"`
+		IsError           bool `json:"isError"`
+		StructuredContent struct {
+			Code string `json:"code"`
+		} `json:"structuredContent"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -137,10 +139,8 @@ func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
 		return nil, errors.New("browser screenshot returned an error")
 	}
 	if reply.IsError {
-		for _, item := range reply.Content {
-			if isNoOpenPagesErrorText(item.Text) {
-				return nil, errViewportNoOpenPages
-			}
+		if reply.StructuredContent.Code == "NO_OPEN_PAGES" {
+			return nil, errViewportNoOpenPages
 		}
 		return nil, errors.New("browser screenshot returned an error")
 	}

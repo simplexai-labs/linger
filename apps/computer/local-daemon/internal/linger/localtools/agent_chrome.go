@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 	"log/slog"
 	"maps"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
 // agentChromeWait bounds how long a shared everyday browser may take to start

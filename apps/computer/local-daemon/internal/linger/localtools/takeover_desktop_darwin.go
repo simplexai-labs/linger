@@ -5,12 +5,11 @@ package localtools
 import (
 	"context"
 	"errors"
-	"log/slog"
 )
 
-func desktopWindowTakeoverSupported() bool { return true }
-
-func (m *Manager) recordWindowsCuaSyntheticInput() {}
+func desktopWindowTakeoverSupported() bool {
+	return macQueryDesktopTakeoverSupported(context.Background())
+}
 
 func (m *Manager) isDesktopBusyForTakeover(ctx context.Context) bool {
 	if m != nil && m.desktopBusyFn != nil {
@@ -73,6 +72,13 @@ func mapMacTakeoverErrorCode(code string) error {
 	}
 }
 
+func mapMacHelperTransportError(err error, fallbackCode, fallbackMsg string) error {
+	if errors.Is(err, errMacQueryUnsupportedOp) || errors.Is(err, errMacQueryHelperUnavailable) {
+		return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "Desktop takeover is unavailable on this helper version")
+	}
+	return newTakeoverConflictErr(fallbackCode, fallbackMsg)
+}
+
 func (b *macDesktopWindowBackend) probe(ctx context.Context, pid int, windowID uint32) (desktopWindowProbe, error) {
 	if err := desktopReady(); err != nil {
 		if errors.Is(err, errDesktopLocked) {
@@ -82,18 +88,9 @@ func (b *macDesktopWindowBackend) probe(ctx context.Context, pid int, windowID u
 	}
 	raw, err := queryMacWindowInputProbe(ctx, pid, windowID)
 	if err != nil {
-		return desktopWindowProbe{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+		return desktopWindowProbe{}, mapMacHelperTransportError(err, "FRAME_STALE", "Check the latest screen before acting")
 	}
 	return macProbeToDesktopProbe(raw), nil
-}
-
-func (b *macDesktopWindowBackend) setPiPOverlayHidden(hidden bool) {
-	if b == nil || b.manager == nil {
-		return
-	}
-	if shared := b.manager.sharedWindowShareIfStarted(); shared != nil {
-		shared.setPiPVisible(!hidden)
-	}
 }
 
 func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, windowID uint32) (desktopWindowProbe, error) {
@@ -105,7 +102,7 @@ func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, win
 	}
 	res, err := queryMacWindowBringToFront(ctx, pid, windowID)
 	if err != nil {
-		return desktopWindowProbe{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window is not in front")
+		return desktopWindowProbe{}, mapMacHelperTransportError(err, "WINDOW_NOT_FRONT", "Target window is not in front")
 	}
 	if !res.OK {
 		if res.Code == "SYSTEM_PROMPT_BLOCKED" {
@@ -115,21 +112,7 @@ func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, win
 		}
 		return desktopWindowProbe{}, mapMacTakeoverErrorCode(res.Code)
 	}
-	probe := macProbeToDesktopProbe(res.macWindowInputProbe)
-	if probe.Exists && !probe.FrontAllowed && !probe.SystemPromptActive {
-		slog.Warn(
-			"computer.takeover.bring_to_front_not_front",
-			"pid", pid,
-			"window_id", windowID,
-			"frontmost_pid", res.FrontmostPID,
-			"topmost_layer0_wid", res.TopmostLayer0WID,
-			"topmost_layer0_pid", res.TopmostLayer0PID,
-			"topmost_layer0_owner", res.TopmostLayer0Owner,
-			"on_screen", res.OnScreen,
-			"layer", res.Layer,
-		)
-	}
-	return probe, nil
+	return macProbeToDesktopProbe(res.macWindowInputProbe), nil
 }
 
 func (b *macDesktopWindowBackend) captureFrame(ctx context.Context, pid int, windowID uint32) ([]byte, int, int, error) {
@@ -143,7 +126,7 @@ func (b *macDesktopWindowBackend) captureFrame(ctx context.Context, pid int, win
 	if watcher == nil {
 		return nil, 0, 0, newTakeoverConflictErr("FRAME_STALE", "Window capture helper is unavailable")
 	}
-	raw, _, _, err := watcher.captureFrame(ctx, windowID, pid, "", liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
+	raw, _, _, err := watcher.captureFrame(ctx, windowID, pid, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -170,7 +153,7 @@ func (b *macDesktopWindowBackend) injectInput(ctx context.Context, req desktopWi
 		Text:              req.Text,
 	})
 	if err != nil {
-		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+		return desktopWindowInjectOutcome{}, mapMacHelperTransportError(err, "FRAME_STALE", "Check the latest screen before acting")
 	}
 	if !res.OK {
 		return desktopWindowInjectOutcome{}, mapMacTakeoverErrorCode(res.Code)

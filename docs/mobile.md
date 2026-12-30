@@ -270,9 +270,10 @@ host running both TeamHub and the Computer Daemon. Linger Desktop wires
 `LINGER_BROWSER_TAKEOVER_SOCKET` and `LINGER_BROWSER_TAKEOVER_SECRET`
 automatically for its local installation on macOS, Windows, and Linux once the
 active daemon binary advertises support via `capabilities` (using a private
-`0700` Unix socket directory on macOS/Linux, a deterministic owner-only Named
-Pipe `\\.\pipe\linger-bt-<32hex>` verified by server owner SID on Windows, and
-an instance-scoped private random secret kept outside `services.env`,
+`0700` Unix socket directory on macOS/Linux, a secret-keyed HMAC-SHA256
+owner-only Named Pipe `\\.\pipe\linger-bt-<32hex>` verified by server owner SID
+on Windows so other local users cannot predict or squat the pipe name, and an
+instance-scoped private random secret kept outside `services.env`,
 `native.env`, and all Agent environments). Standalone deployments can enable
 it manually by setting `LINGER_BROWSER_TAKEOVER_SOCKET` to the same private
 Unix socket path (macOS/Linux) or `\\.\pipe\linger-bt-<hex>` Named Pipe name
@@ -281,28 +282,31 @@ least 32 bytes to both TeamHub and the Computer Daemon.
 
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
-origin, reason, expiry, status, optional Task ID, optional `decisionId`
-linking the persisted `browser_takeover` decision card, and `hasCover`
-indicating whether a read-only static cover JPEG is cached. The Computer owner
-must be an active member and participate in the Room. A Thread checks the
+origin, reason, expiry, status, optional Task ID, and `hasCover` indicating
+whether a read-only static cover JPEG is cached. The Computer owner must
+be an active member and participate in the Room. A Thread checks the
 parent Room membership and retains the Thread as the destination. A Task
 accepts its work Room or its origin Room. The owner must also be an active
-participant in the work Room in either case. The query excludes cancelled,
-retired and finished Runs.
+participant in the work Room in either case. The query excludes cancelled, retired and finished Runs. Each pending takeover
+is also persisted by TeamHub's lifecycle consumer as a `browser_takeover`
+Decision Card in the originating Room (or Task work Room) via
+`/browser-takeover/lifecycle` / `/browser-takeover/lifecycle/wait` (deduplicated
+by sequence and last ensured active ID so idle 60 s polls perform zero database
+writes) and settled authoritatively via `/browser-takeover/decision-settle` /
+`/browser-takeover/decision-status` (`done` / `skipped` / `expired` / `lost` /
+`stopped_by_user`). `browser_takeover` decision cards are excluded from
+`GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so posting
+a takeover prompt never falsely marks a Meta Run reply delivered. For connected
+everyday Chrome (`user_chrome`) sessions, `report_blocker` emits a
+non-interactive static-cover checkpoint card (`canTakeover: false`) without
+holding `desktopLane`, allowing the owner to finish in Chrome and tap Done or
+Skip on the card.
 
 When the Daemon opens a takeover prompt, it pre-captures one read-only static
 cover JPEG (scaled to at most 960 px wide, quality 70, capped at 2 MiB) right
 after pinning the page and before any phone viewport resize. Phones read this
 cover once via `GET /v0/rooms/{roomId}/browser-takeover/{id}/cover` (with
 optional `If-None-Match` / `304`) without claiming the page or polling.
-TeamHub also subscribes to `GET /browser-takeover/lifecycle/wait` on the
-private socket and mirrors each active checkpoint into a persisted
-`browser_takeover` decision card in the originating Room; when settled via
-`return` / `cancel` (with or without a `lease` while `pending`), via
-`POST /v0/decisions/{decisionId}` (`done` or `skipped`), or on expiry/stop/tab
-loss, TeamHub records the structured `outcome_code` (`returned`, `cancelled`,
-`stopped_by_user`, `expired`, or `lost`) and broadcasts `card.changed` so
-mobile and desktop clients collapse the card in place.
 
 The Mobile Gateway keeps one authenticated long poll on the private socket,
 even without a job queue. `GET /browser-takeover/wait` includes the previous
@@ -333,7 +337,16 @@ or a successful Room check that finds no outstanding request.
 
 `POST /v0/rooms/{roomId}/browser-takeover/{id}` takes a
 `BrowserTakeoverCommand` and a fresh Idempotency-Key. The Computer grants
-one `claim` lease bound to the phone and current Noise connection.
+one `claim` lease bound to the phone and current Noise connection. In addition
+to browser actions (`tap`, `drag`, `scroll`, `text`, `enter`, `backspace`),
+`BrowserTakeoverCommand` supports `escape` (without re-arming `keyReady`),
+`refocus` (bringing a backgrounded native desktop window forward without a
+second `DESKTOP_USER_ACTIVE` confirmation), and optional `forceForeground` on
+`claim`. Native desktop window takeovers (`source: "desktop_window"`,
+`allowBlindKeyboard: true`, optional `desktopBusy` flag) also accept
+`kind: "user_requested"` from `request_takeover` (guarded on macOS by per-app
+approvals, `ProtectedMacAppBundleIDs`, and running everyday-browser exclusion)
+or from an observe-mode upgrade (`originatedFromObserve: true`).
 
 A `frame` response contains a base64 JPEG, width, height and version.
 The optional `focus` string identifies the focused editable control.
@@ -341,6 +354,8 @@ A nonempty value is an opaque, transient marker. An empty string means
 no editable control has focus. Older computers omit the field, leaving
 focus unknown. The marker contains no field contents or labels. The
 phone can use it to show the keyboard. It never sends it in commands.
+For native desktop windows, the optional `inputBlocked` field reports
+`window_not_front`, `secure_input`, `system_prompt`, or `elevated_window`.
 
 Each input consumes the frame version once. Coordinates are normalized
 to the page viewport. The phone reads a new frame after input, including
@@ -363,11 +378,18 @@ JSON body contains `phoneId`, `sessionId` (random per Noise handshake),
 The Daemon matches its current Operation before returning the Product API
 response. The phone cannot supply these Run identities or a browser target.
 
-HTTP 403 requires a valid lease, 409 requires a fresh frame or another
-claim after the current holder releases, and 410 means the request is
-gone. An unavailable Daemon returns 503. TeamHub discards upstream error
-bodies, follows no redirects and stores no frame, lease, input or command
-receipt. The only at-most-once input guard is the consumed frame version.
+HTTP 403 requires a valid lease, 409 requires a fresh frame, another
+claim after the current holder releases, or a structured takeover conflict
+(`409A` keep-lease codes such as `WINDOW_NOT_FRONT`, `SECURE_INPUT_BLOCKED`,
+`SYSTEM_PROMPT_BLOCKED`, `ELEVATED_WINDOW_BLOCKED`, `FRAME_STALE`,
+`AGENT_ACTION_IN_FLIGHT`, `TAKEOVER_BUSY`, `DESKTOP_USER_ACTIVE`; and `409B`
+release-to-pending codes `DESKTOP_LOCKED` and `ACCESSIBILITY_PERMISSION_REQUIRED`
+that release the active lease without collapsing a persistent chat card to
+`lost`), and 410 means the request or target window is gone (`WINDOW_CLOSED`,
+`BROWSER_TAKEOVER_GONE`). An unavailable Daemon returns 503. TeamHub passes
+through only allowlisted structured `{ code, message }` error payloads from the
+private bridge, follows no redirects, and stores no frame, lease, input or
+command receipt. The only at-most-once input guard is the consumed frame version.
 
 ## Live computer viewport supervision
 
@@ -378,9 +400,9 @@ on macOS/Linux, owner-verified Named Pipe on Windows) and
 
 - `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
   (`{ viewport: LiveViewportState | null, viewports: LiveViewportState[] }`)
-  without capturing any screenshot frame. `viewports` lists every active
-  takeover or observable computer session in the Room ordered with active
-  `takeover` first, then most recently updated `observing` sessions, then
+  without capturing any screenshot frame. `viewports` lists active takeover or
+  observable computer sessions in the Room ordered with active `takeover`
+  first, then most recently updated `observing` sessions, then
   `ListBrowserTakeoverRuns` order; `viewport` always equals `viewports[0]` or
   `null` for backwards compatibility. When a browser-takeover blocker is
   pending or controlled for an authorized Run in the Room, `mode` switches to
@@ -399,28 +421,46 @@ on macOS/Linux, owner-verified Named Pipe on Windows) and
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
   (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
-  never modifies viewport metrics or interrupts Playwright), active everyday
-  Chrome (`user_chrome`, tab-scoped in-memory `browser_observe_screenshot`
-  through the extension-owned tab relay), macOS native windows
-  (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
-  `windowID` and capped at 2 MiB), or Windows native windows
-  (`PrintWindow(..., PW_RENDERFULLCONTENT)` with `flags=0` fallback, bound to
-  the tracked PID before and after capture and refusing frames whenever Windows
-  is locked or on a secure desktop). Supports `If-None-Match` and optional
-  `sinceVersion` returning `304 Not Modified` when the frame content is
-  unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
-  `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
-  and temporarily unobservable, mid-navigation, or takeover-active states
-  return `409` (never `404`, so clients do not cache a capability downgrade).
+  never modifies viewport metrics or interrupts Playwright), a connected
+  everyday Chrome session (`user_chrome`, via the internal read-only in-memory
+  `browser_observe_screenshot` Playwright tool strictly scoped to the Agent's
+  owned extension tab, serialized under
+  `holdBrowserCalls -> browserLane -> holdBrowserFocus -> viewportCaptureSlot`
+  with a 10 s page-generation-keyed cache fallback while the browser lane is
+  busy), a native macOS desktop window (`desktop_window`, via the bundled
+  `LingerWindowShare.app` `capture_frame` ScreenCaptureKit command, gated on
+  binary capability probing so older Desktop Shells degrade cleanly to
+  `canObserveFrame: false`, serialized to at most 2 concurrent captures with
+  screen-lock checks before and after pixel capture, and bounded with a 10 s
+  waiter recycle deadline so a wedged helper recovers cleanly), or a native
+  Windows desktop window (`PrintWindow(..., PW_RENDERFULLCONTENT)` with
+  `flags=0` fallback, bound to the tracked PID before and after capture and
+  refusing frames whenever Windows is locked or on a secure desktop). Supports
+  `If-None-Match` and optional `sinceVersion` returning `304 Not Modified` when
+  the frame content is unchanged, or `200 image/jpeg` with `ETag`,
+  `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Version`, and
+  `Cache-Control: no-store`. Ended sessions return `410` and temporarily
+  unobservable, mid-navigation, or takeover-active states return `409` (never
+  `404`, so clients do not cache a capability downgrade).
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
-  `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
-  Operation's cross-platform `pauseGate` (active on macOS, Windows, and Linux
-  whenever the bridge is enabled, decoupled from the macOS desktop floating PiP
-  toggle), forwards `{"paused": bool}` to `windowShareWatcher` on macOS for
-  compatibility with older desktop PiP helpers (the current buttonless
-  `FloatingPIP.setExternalPaused` is a no-op), and returns
-  `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
-  budgets or non-pausable states return `409`; ended sessions return `410`.
+  `Idempotency-Key` and `{ "action": "pause" | "resume" | "takeover", "forceForeground"?: boolean }`)
+  toggles the Operation's cross-platform `pauseGate` (`pause`/`resume`, active
+  on macOS, Windows, and Linux whenever the bridge is enabled, decoupled from
+  the macOS desktop floating PiP toggle), forwards `{"paused": bool}` to
+  `windowShareWatcher` on macOS for compatibility with older desktop PiP
+  helpers (the current buttonless `FloatingPIP.setExternalPaused` is a no-op),
+  or performs a one-step observe-to-takeover upgrade (`action: "takeover"`)
+  for `agent_browser` and supported `desktop_window` viewports. An upgrade
+  pauses the Agent, drains in-flight work up to 3 seconds, freezes the 10-minute
+  `pauseGate` budget while controlled, skips persistent chat card creation and
+  push alerts (`originatedFromObserve: true`), and returns
+  `{ "paused": boolean, "pauseBudgetRemainingSec": number, "takeover"?: BrowserTakeover, "lease"?: string }`.
+  Explicit `return` hands control back and resumes the Agent (preserving
+  `returnedTarget` on `agent_browser` so the Agent must run `browser_snapshot`
+  first); `release` destroys the temporary upgrade handle and drops back to
+  paused observation. Exhausted pause budgets, busy desktops without
+  `forceForeground`, or non-pausable states return `409`; ended sessions return
+  `410`.
 
 ## Relay protocol
 
@@ -659,10 +699,12 @@ does not need it: every phone uses the official Push Service.
    and sets `mutableContent: true` so the phone's Notification
    Service Extension / native messaging service decrypts and replaces the alert
    locally without contacting the computer; older builds and failures fall back
-   to the generic text. Message alerts set `collapseId` and Android `tag` to
-   `message:<room_id>:<event_id>` with `threadId` set to `<room_id>` so
-   concurrent Agents stack per Room without overwriting each other; `decision`
-   and `verification` alerts still collapse per `<kind>:<room_id>`. A decision
+   to the generic text. Message alerts set `collapseId` and Android `tag` to a
+   40-byte hashed key `message:<hex(sha256(room_id + "\x00" + event_id)[:16])>`
+   (within APNs's 64-byte `apns-collapse-id` limit) with `threadId` set to
+   `<room_id>` so concurrent Agents stack per Room without overwriting each
+   other; `decision` and `verification` alerts still collapse per
+   `<kind>:<room_id>` (hashing `<room_id>` if longer than 64 bytes). A decision
    asks for `time-sensitive`, a reply `active`; iOS treats `time-sensitive` as
    `active` while the app lacks that entitlement. It is enabled by
    `RELAY_PUSH_SEAL_KEY` and `RELAY_PUSH_EXPO_ACCESS_TOKEN`
@@ -697,8 +739,19 @@ while the Human is already looking:
   when no `local_run_id` is recorded) is not still running without having
   replied (for up to 10 minutes), the Human is still an active participating
   member of the Room, and the Human has not read that far on any device. A
-  decision alerts at once, bypasses per-Room mute, and reaches only the phones
-  of the Human it asks.
+  blocking pending decision alerts at once, bypasses per-Room mute, and reaches
+  only the phones of the Human it asks; non-blocking `search_key` tips
+  (`setup_tip` / `quota_tip`) and already-settled or expired decision cards are
+  suppressed and never fall through to reply alerts.
+- Key non-message milestones (`mobile.milestone_push` River job) deliver
+  zero-delay `message` alerts with sealed previews when a foreground meta Run
+  fails abnormally without user cancellation, background-only visibility
+  (`background_routine`, `background_proactive`, `background_callback`,
+  `background_check`), or a still-current final reply (`run_failed_*`), or when
+  a meeting capture finishes generating its summary (`meeting_summary_*`). When
+  quick notes already settled `ready` before `ReplyDelay` elapses, `mobile.push`
+  skips the completion/recovery `meeting_notes` message so the alert is not
+  duplicated.
 - Neither alerts while the phone's own Human looked at the Room in the last
   30 seconds; another member looking does not count.
   The Web sends `POST /v0/rooms/{id}/presence` every 20 seconds while a Room

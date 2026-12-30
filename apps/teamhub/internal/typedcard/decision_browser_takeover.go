@@ -111,7 +111,7 @@ func (command BrowserTakeoverDecision) normalize() (BrowserTakeoverDecision, err
 		view.AgentActorID == "" || len(view.AgentActorID) > 128 ||
 		view.AppName == "" || utf8.RuneCountInString(view.AppName) > 200 ||
 		len(view.RunID) > 128 || len(view.TaskID) > 128 || len(view.SessionID) > 128 ||
-		utf8.RuneCountInString(view.Origin) > 512 || utf8.RuneCountInString(view.BundleID) > 255 {
+		utf8.RuneCountInString(view.Origin) > 512 || utf8.RuneCountInString(view.BundleID) > 200 {
 		return BrowserTakeoverDecision{}, ErrInvalid
 	}
 	switch view.Kind {
@@ -187,6 +187,44 @@ func browserTakeoverTerminalFields(terminalState string, stoppedByUser bool) (st
 	}
 }
 
+// applyBrowserTakeoverSettlementInTx settles a pending browser_takeover
+// decision row inside an open transaction and appends the matching Room event.
+func applyBrowserTakeoverSettlementInTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	queries *store.Queries,
+	tenantID, decisionID, messageID, status string,
+	answerJSON, resultJSON []byte,
+	actorID string,
+) (bool, error) {
+	var rowsAffected int64
+	if status == "answered" {
+		tag, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='answered', answer=$2::jsonb, result=$3::jsonb,
+     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, actorID)
+		if err != nil {
+			return false, err
+		}
+		rowsAffected = tag.RowsAffected()
+	} else {
+		tag, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
+		if err != nil {
+			return false, err
+		}
+		rowsAffected = tag.RowsAffected()
+	}
+	if rowsAffected == 0 {
+		return false, nil
+	}
+	if err := messagecreation.AdvanceCards(ctx, queries, tenantID, actorID, []string{messageID}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // LookupBrowserTakeoverDecisionID returns the persisted decision ID for a
 // takeover prompt, or an empty string if no card has been created yet.
 func (s *Service) LookupBrowserTakeoverDecisionID(ctx context.Context, tenantID, takeoverID string) (string, error) {
@@ -203,6 +241,54 @@ func (s *Service) LookupBrowserTakeoverDecisionID(ctx context.Context, tenantID,
 		return "", nil
 	}
 	return id, err
+}
+
+// EnsureBrowserTakeoverDecisionForRun resolves the originating Room, Human
+// owner, requesting Agent, and optional AlterEgo Task ID for runID and
+// idempotently persists the browser_takeover decision card. Returns ("", nil)
+// when runID no longer points to an active run target.
+func (s *Service) EnsureBrowserTakeoverDecisionForRun(
+	ctx context.Context,
+	runID string,
+	command BrowserTakeoverDecision,
+	expiresAt time.Time,
+) (string, error) {
+	if s == nil || s.pool == nil {
+		return "", ErrInvalid
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return "", ErrInvalid
+	}
+	target, err := store.New(s.pool).GetBrowserTakeoverCardTarget(ctx, runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	taskID := strings.TrimSpace(command.TaskID)
+	if taskID == "" {
+		taskID = target.TaskID
+	}
+	agentActorID := strings.TrimSpace(target.AgentActorID)
+	if agentActorID == "" {
+		agentActorID = strings.TrimSpace(command.AgentActorID)
+	}
+	command.AgentActorID = agentActorID
+	command.RunID = runID
+	command.TaskID = taskID
+	return s.EnsureBrowserTakeoverDecision(
+		ctx,
+		target.TenantID,
+		target.RoomID,
+		agentActorID,
+		target.OwnerActorID,
+		runID,
+		taskID,
+		command,
+		expiresAt,
+	)
 }
 
 // EnsureBrowserTakeoverDecision idempotently persists a browser_takeover
@@ -413,36 +499,12 @@ func (s *Service) settleBrowserTakeoverCard(
 	}); err != nil {
 		return err
 	}
-	if status == "answered" {
-		actorID := deciderActorID
-		if actorID == "" {
-			actorID = cardDeciderID
-		}
-		tag, err := tx.Exec(ctx, `UPDATE decisions
- SET status='answered', answer=$2::jsonb, result=$3::jsonb,
-     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, actorID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		if err := messagecreation.AdvanceCards(ctx, queries, tenantID, actorID, []string{messageID}); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+	actorID := cardDeciderID
+	if status == "answered" && deciderActorID != "" {
+		actorID = deciderActorID
 	}
-	tag, err := tx.Exec(ctx, `UPDATE decisions
- SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil
-	}
-	if err := messagecreation.AdvanceCards(ctx, queries, tenantID, cardDeciderID, []string{messageID}); err != nil {
+	updated, err := applyBrowserTakeoverSettlementInTx(ctx, tx, queries, tenantID, decisionID, messageID, status, answerJSON, resultJSON, actorID)
+	if err != nil || !updated {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -548,30 +610,12 @@ func (s *Service) reconcileBrowserTakeoverDecision(
 		if authority.CardVersion != expectedVersion {
 			return CreateResult{}, ErrConflict
 		}
-		var rowsAffected int64
-		if status == "answered" {
-			tag, execErr := tx.Exec(ctx, `UPDATE decisions
- SET status='answered', answer=$2::jsonb, result=$3::jsonb,
-     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, authority.CallerActorID)
-			if execErr != nil {
-				return CreateResult{}, execErr
-			}
-			rowsAffected = tag.RowsAffected()
-		} else {
-			tag, execErr := tx.Exec(ctx, `UPDATE decisions
- SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
-			if execErr != nil {
-				return CreateResult{}, execErr
-			}
-			rowsAffected = tag.RowsAffected()
+		updated, execErr := applyBrowserTakeoverSettlementInTx(ctx, tx, queries, location.TenantID, decisionID, authority.MessageID, status, answerJSON, resultJSON, authority.CallerActorID)
+		if execErr != nil {
+			return CreateResult{}, execErr
 		}
-		if rowsAffected == 0 {
+		if !updated {
 			return CreateResult{}, ErrConflict
-		}
-		if err := messagecreation.AdvanceCards(ctx, queries, location.TenantID, authority.CallerActorID, []string{authority.MessageID}); err != nil {
-			return CreateResult{}, err
 		}
 	} else {
 		var storedOutcome string
@@ -670,30 +714,9 @@ func (s *Service) expireBrowserTakeoverDecision(
 	}); err != nil {
 		return false, 0, err
 	}
-	var rowsAffected int64
-	if wantStatus == "answered" {
-		tag, execErr := tx.Exec(ctx, `UPDATE decisions
- SET status='answered', answer=$2::jsonb, result=$3::jsonb,
-     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, deciderActorID)
-		if execErr != nil {
-			return false, 0, execErr
-		}
-		rowsAffected = tag.RowsAffected()
-	} else {
-		tag, execErr := tx.Exec(ctx, `UPDATE decisions
- SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
-		if execErr != nil {
-			return false, 0, execErr
-		}
-		rowsAffected = tag.RowsAffected()
-	}
-	if rowsAffected == 0 {
-		return false, 0, nil
-	}
-	if err := messagecreation.AdvanceCards(ctx, queries, tenantID, deciderActorID, []string{messageID}); err != nil {
-		return false, 0, err
+	updated, execErr := applyBrowserTakeoverSettlementInTx(ctx, tx, queries, tenantID, decisionID, messageID, wantStatus, answerJSON, resultJSON, deciderActorID)
+	if execErr != nil || !updated {
+		return false, 0, execErr
 	}
 	return true, 0, tx.Commit(ctx)
 }

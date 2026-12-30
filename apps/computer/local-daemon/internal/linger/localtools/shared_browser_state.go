@@ -113,6 +113,71 @@ func (m *Manager) isSharedEverydayBrowserPID(pid int) bool {
 	return ok
 }
 
+// isEverydayBrowserPIDForTakeover reports whether pid belongs to either a
+// tracked shared everyday browser window or a running macOS/Windows everyday
+// browser (such as pre-existing everyday Chrome/Edge/Firefox). On lookup
+// errors it fails closed so remote desktop takeover never targets the user's
+// everyday browser.
+func (m *Manager) isEverydayBrowserPIDForTakeover(ctx context.Context, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if m.isSharedEverydayBrowserPID(pid) {
+		return true
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		refusedPIDs, err := m.refusedKeyBrowserPIDs(ctx)
+		if err != nil {
+			return true
+		}
+		return slices.Contains(refusedPIDs, pid)
+	case "windows":
+		return m.isWindowsEverydayBrowserPIDForTakeover(ctx, pid)
+	default:
+		return false
+	}
+}
+
+func (m *Manager) isWindowsEverydayBrowserPIDForTakeover(ctx context.Context, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	exe := strings.ToLower(strings.TrimSpace(windowsProcessExeBase(int64(pid))))
+	var targets []windowsAgentBrowser
+	switch exe {
+	case "chrome.exe":
+		targets = []windowsAgentBrowser{{Key: "windows.chrome", Name: "Chrome", Chromium: true}}
+	case "msedge.exe":
+		targets = []windowsAgentBrowser{{Key: "windows.edge", Name: "Edge", Chromium: true}}
+	case "firefox.exe":
+		return true
+	case "":
+		// Process image lookup failed (e.g., transient error or restricted process):
+		// still query both everyday Chromium browsers and fail closed on error.
+		targets = []windowsAgentBrowser{
+			{Key: "windows.chrome", Name: "Chrome", Chromium: true},
+			{Key: "windows.edge", Name: "Edge", Chromium: true},
+		}
+	default:
+		return false
+	}
+	var env []string
+	if m != nil {
+		env = m.env
+	}
+	for _, b := range targets {
+		everydayPID, _, err := windowsEverydayBrowserPID(ctx, b, env)
+		if err != nil {
+			return true
+		}
+		if everydayPID == pid {
+			return true
+		}
+	}
+	return false
+}
+
 // refusedKeyBrowserPIDs returns the sorted PIDs of every running macOS everyday
 // browser that refuses synthetic keys: everyday Chrome plus any tracked shared
 // browser with KeysRefused (such as Edge or Firefox), including when restarted

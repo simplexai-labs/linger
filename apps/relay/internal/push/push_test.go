@@ -113,9 +113,11 @@ func TestAGrantDeliversAGenericAlertForItsComputerOnly(t *testing.T) {
 	if len(expo.requests) != 1 || expo.requests[0]["to"] != token || expo.requests[0]["body"] != "You have a new reply" || expo.auth != "Bearer expo-secret" {
 		t.Fatalf("expo got %v auth %q", expo.requests, expo.auth)
 	}
-	// Message alerts group by Room (threadId) and keep distinct collapse keys so
-	// concurrent Agents in a group chat do not overwrite each other.
-	if r := expo.requests[0]; r["collapseId"] != "message:room_1:event_1" || r["tag"] != "message:room_1:event_1" ||
+	// Message alerts group by Room (threadId) and keep distinct, APNs-safe
+	// collapse keys so concurrent Agents in a group chat do not overwrite each
+	// other.
+	wantCollapseKey := pushCollapseKey("message", "room_1", "event_1")
+	if r := expo.requests[0]; r["collapseId"] != wantCollapseKey || r["tag"] != wantCollapseKey ||
 		r["threadId"] != "room_1" || r["interruptionLevel"] != "active" {
 		t.Fatalf("alert grouping %v", r)
 	}
@@ -273,13 +275,19 @@ func TestEncryptedPreviewCiphertextPassthroughAndValidation(t *testing.T) {
 	grant := grantFor(t, server)
 	validCT := "ASO3u4yRrgCHEfsShGeAvN8eBl-CG9_sSfV-fH3NTEgjmwb2YPkkPwogeFSC4UHbu4zHNw3m5oI7khll4vxFvYvx5-tsZvz0d9MPjKmCAYkUITtEAjf-7cjgEEelureCHy8PBeNWa7WSbNBNp3dL3UwhrE30uKwUcrDKyNd9M-g7mTiPPg9q7VDjmg8"
 
-	// Two messages in the same Room get distinct collapseId/tag values while
-	// sharing threadId and carrying mutableContent + opaque data.ct.
-	for _, eventID := range []string{"event_1", "event_2"} {
+	// Two messages in the same Room get distinct, APNs-safe (<= 64-byte)
+	// collapseId/tag values while sharing threadId and carrying mutableContent
+	// + opaque data.ct, even for real 37-byte room_* and 48-byte milestone IDs.
+	roomID := "room_0123456789abcdef0123456789abcdef"
+	eventIDs := []string{
+		"event_0123456789abcdef0123456789abcdef",
+		"meeting_summary_0123456789abcdef0123456789abcdef",
+	}
+	for _, eventID := range eventIDs {
 		status, _ := post(t, server, "/v1/push/send", map[string]any{
 			"grant":      grant,
 			"kind":       "message",
-			"handle":     map[string]string{"host_id": host, "room_id": "room_1", "event_id": eventID},
+			"handle":     map[string]string{"host_id": host, "room_id": roomID, "event_id": eventID},
 			"ciphertext": validCT,
 		})
 		if status != http.StatusAccepted {
@@ -289,12 +297,17 @@ func TestEncryptedPreviewCiphertextPassthroughAndValidation(t *testing.T) {
 	if len(expo.requests) != 2 {
 		t.Fatalf("expo got %d requests, want 2", len(expo.requests))
 	}
-	for i, eventID := range []string{"event_1", "event_2"} {
+	seenKeys := map[string]bool{}
+	for i, eventID := range eventIDs {
 		msg := expo.requests[i]
-		wantKey := "message:room_1:" + eventID
-		if msg["collapseId"] != wantKey || msg["tag"] != wantKey || msg["threadId"] != "room_1" {
+		wantKey := pushCollapseKey("message", roomID, eventID)
+		if len(wantKey) > maxAPNSCollapseIDBytes {
+			t.Fatalf("msg %d collapseId length %d exceeds APNs 64-byte limit: %q", i, len(wantKey), wantKey)
+		}
+		if msg["collapseId"] != wantKey || msg["tag"] != wantKey || msg["threadId"] != roomID {
 			t.Fatalf("msg %d grouping = %v", i, msg)
 		}
+		seenKeys[wantKey] = true
 		if msg["mutableContent"] != true {
 			t.Fatalf("msg %d mutableContent = %v, want true", i, msg["mutableContent"])
 		}
@@ -303,9 +316,12 @@ func TestEncryptedPreviewCiphertextPassthroughAndValidation(t *testing.T) {
 		}
 		data := msg["data"].(map[string]any)
 		if len(data) != 5 || data["ct"] != validCT || data["host_id"] != host ||
-			data["room_id"] != "room_1" || data["event_id"] != eventID || data["kind"] != "message" {
+			data["room_id"] != roomID || data["event_id"] != eventID || data["kind"] != "message" {
 			t.Fatalf("msg %d data = %v", i, data)
 		}
+	}
+	if len(seenKeys) != 2 {
+		t.Fatalf("expected distinct collapseId values per event, got %v", seenKeys)
 	}
 
 	// Verification with ciphertext preserves per-room collapseId and TTL.

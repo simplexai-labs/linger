@@ -301,6 +301,10 @@ func (f *fakeStore) DeleteIMChannelBinding(_ context.Context, arg store.DeleteIM
 	return 0, nil
 }
 
+func (f *fakeStore) DeleteUninstalledPluginChannels(context.Context, store.DeleteUninstalledPluginChannelsParams) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeStore) UpdateIMChannelRuntimeState(_ context.Context, arg store.UpdateIMChannelRuntimeStateParams) (int64, error) {
 	b, ok := f.bindings[arg.ID]
 	if !ok || !b.Enabled {

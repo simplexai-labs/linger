@@ -25,6 +25,11 @@ export const cardPromptsMessages = defineMessages("cardPrompts", {
   searchKeyQuotaTip:
     "{backend} ran out of quota. Add another provider's key below or top up to keep searching; this won't block your task.",
   webSiteAuth: "Allow signed-in browser access to {site}?",
+  browserTakeoverLogin: "Sign in required",
+  browserTakeoverCaptcha: "Security check required",
+  browserTakeoverVerification: "Verification required",
+  browserTakeoverUserRequested: "Window ready to control",
+  browserTakeoverDefault: "Action required in browser",
   roomCreation: "Create Room “{name}”",
   agentCreate: "Create Agent “{name}”",
   agentChange: "Change Agent “{name}”",

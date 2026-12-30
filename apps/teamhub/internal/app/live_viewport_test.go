@@ -102,9 +102,13 @@ func TestLiveViewportControlRequestValidation(t *testing.T) {
 	}{
 		{`{"action":"pause"}`, true},
 		{`{"action":"resume"}`, true},
+		{`{"action":"takeover"}`, true},
+		{`{"action":"takeover","forceForeground":true}`, true},
+		{`{"action":"takeover","forceForeground":false}`, true},
 		{`{"action":"stop"}`, false},
 		{`{}`, false},
 		{`{"action":"pause","extra":1}`, false},
+		{`{"action":"takeover","extra":1}`, false},
 	} {
 		_, ok := decodeLiveViewportControlRequest(strings.NewReader(tc.body))
 		if ok != tc.want {

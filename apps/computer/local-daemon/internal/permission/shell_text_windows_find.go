@@ -17,7 +17,18 @@ const WindowsGitBashRootFindMessage = "Searching /, /proc, a Windows drive root,
 
 const windowsGitBashHomeMaxDepth = 2
 
-var windowsFindCdOrPushdPattern = regexp.MustCompile(`\b(?:cd|pushd)\b`)
+var windowsGitBashFastPathPattern = regexp.MustCompile(`\b(?:find|grep|egrep|fgrep|rg|du|ls|tree)(?:\.(?:exe|com))?\b`)
+
+type windowsBashProblemKind int
+
+// Ordered from lowest to highest priority so compound commands report
+// deterministic refusals (find > wide traversal > literal NUL).
+const (
+	windowsBashProblemNone windowsBashProblemKind = iota
+	windowsBashProblemLiteralNul
+	windowsBashProblemWideTraversal
+	windowsBashProblemRootFind
+)
 
 type windowsFindTargetKind int
 
@@ -35,109 +46,126 @@ type windowsFindShellState struct {
 	prev windowsFindTargetKind
 }
 
-// WindowsGitBashRootFind reports whether a Bash command invokes GNU find (or
-// find.exe, excluding Windows System32/SysWOW64 text-filter find.exe) with a
-// starting path (or inherited cd/pushd/env-chdir working directory) that can
-// hang in Windows Git Bash (MSYS2):
-//   - MSYS2 root or /proc (/, //, \, /., /.., /proc, ///proc/registry), which
-//     descends into MSYS2's virtual /proc/registry filesystem;
-//   - a Windows drive root (/c, /c/, C:/, C:\, C:) or parent traversal above a
-//     home directory (~/.., ~/../.., "$USERPROFILE/.."); or
-//   - a Windows Users or user-home root (~, ~/, ~<user>, $HOME, $USERPROFILE,
-//     ${USERPROFILE//\\//}, $(cygpath -u "$USERPROFILE"), /c/Users,
-//     /c/Users/<user>, "/c/Users/$USERNAME", C:/Users, C:/Users/<user>) when
-//     -L/-follow is present, -maxdepth is omitted, or the effective -maxdepth
-//     exceeds 2, which traverses NTFS junctions and AppData.
+// WindowsGitBashCommandProblem inspects a Windows Git Bash command for:
+//   - hang-prone GNU find invocations (excluding Windows System32/SysWOW64
+//     text-filter find.exe) targeting /, /proc, a Windows drive root, parent
+//     traversal above home, or an unbounded/deep (-maxdepth > 2)/symlink-following
+//     Users or user-home root (including after chained cd/pushd/env -C);
+//   - same-family wide traversals (recursive grep/egrep/fgrep, unbounded or
+//     symlink-following rg, du, recursive ls -R, and tree); and
+//   - output redirections targeting literal NUL instead of /dev/null.
 //
-// Explicit subdirectories (such as ., ./playground/<scope>, ~/Downloads,
-// "$USERPROFILE/Downloads", or /c/Users/<user>/Downloads) and shallow
-// non-symlink user-home searches (such as find ~ -maxdepth 1 or -maxdepth 2)
-// are allowed. Words containing unrelated parameter or command substitutions
-// (such as $(pwd)/ or "$PWD"/proc) are not treated as literal root paths. A
-// command the parser cannot read is not judged.
-func WindowsGitBashRootFind(command string) bool {
+// Clean commands or commands the parser cannot read return "".
+func WindowsGitBashCommandProblem(command string) string {
 	lower := strings.ToLower(command)
-	if !strings.Contains(lower, "find") {
-		return false
-	}
-	if !strings.ContainsAny(command, `/\~:$`) && !windowsFindCdOrPushdPattern.MatchString(lower) {
-		return false
+	hasTraversalCmd := windowsGitBashFastPathPattern.MatchString(lower)
+	hasNulRedir := strings.Contains(lower, ">") && strings.Contains(lower, "nul")
+	if !hasTraversalCmd && !hasNulRedir {
+		return ""
 	}
 	normalized := strings.ReplaceAll(command, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(normalized), "")
 	if err != nil {
-		return false
+		return ""
 	}
 	state := windowsFindShellState{}
-	return hasBlockedWindowsFindInStmts(file.Stmts, &state)
+	switch scanWindowsGitBashStmts(file.Stmts, &state) {
+	case windowsBashProblemRootFind:
+		return WindowsGitBashRootFindMessage
+	case windowsBashProblemWideTraversal:
+		return WindowsGitBashWideTraversalMessage
+	case windowsBashProblemLiteralNul:
+		return WindowsGitBashLiteralNulMessage
+	default:
+		return ""
+	}
 }
 
-func hasBlockedWindowsFindInStmts(stmts []*syntax.Stmt, state *windowsFindShellState) bool {
+func scanWindowsGitBashStmts(stmts []*syntax.Stmt, state *windowsFindShellState) windowsBashProblemKind {
+	best := windowsBashProblemNone
 	for _, stmt := range stmts {
-		if hasBlockedWindowsFindInStmt(stmt, state) {
-			return true
+		if got := scanWindowsGitBashStmt(stmt, state); got > best {
+			best = got
+			if best == windowsBashProblemRootFind {
+				return best
+			}
 		}
 	}
-	return false
+	return best
 }
 
-func hasBlockedWindowsFindInStmt(stmt *syntax.Stmt, state *windowsFindShellState) bool {
+func scanWindowsGitBashStmt(stmt *syntax.Stmt, state *windowsFindShellState) windowsBashProblemKind {
 	if stmt == nil {
-		return false
+		return windowsBashProblemNone
+	}
+	best := windowsBashProblemNone
+	merge := func(got windowsBashProblemKind) bool {
+		if got > best {
+			best = got
+		}
+		return best == windowsBashProblemRootFind
 	}
 	for _, redir := range stmt.Redirs {
-		if hasBlockedWindowsFindInEmbedded(redir, *state) {
-			return true
+		if merge(scanWindowsGitBashEmbedded(redir, *state)) {
+			return best
+		}
+		if isLiteralNulRedir(redir) {
+			merge(windowsBashProblemLiteralNul)
 		}
 	}
 	if stmt.Cmd == nil {
-		return false
+		return best
 	}
 	switch cmd := stmt.Cmd.(type) {
 	case *syntax.CallExpr:
 		for _, assign := range cmd.Assigns {
-			if hasBlockedWindowsFindInEmbedded(assign, *state) {
-				return true
+			if merge(scanWindowsGitBashEmbedded(assign, *state)) {
+				return best
 			}
 		}
 		for _, arg := range cmd.Args {
-			if hasBlockedWindowsFindInEmbedded(arg, *state) {
-				return true
+			if merge(scanWindowsGitBashEmbedded(arg, *state)) {
+				return best
 			}
 		}
 		if isRootFindCall(cmd, state.cwd) {
-			return true
+			return windowsBashProblemRootFind
+		}
+		if isWideTraversalBashCall(cmd, state.cwd) {
+			merge(windowsBashProblemWideTraversal)
 		}
 		applyDirectoryChangeCall(cmd, state)
-		return false
+		return best
 	case *syntax.BinaryCmd:
 		switch cmd.Op {
 		case syntax.Pipe, syntax.PipeAll:
 			left := *state
-			if hasBlockedWindowsFindInStmt(cmd.X, &left) {
-				return true
+			if merge(scanWindowsGitBashStmt(cmd.X, &left)) {
+				return best
 			}
 			right := *state
-			return hasBlockedWindowsFindInStmt(cmd.Y, &right)
+			merge(scanWindowsGitBashStmt(cmd.Y, &right))
+			return best
 		case syntax.AndStmt:
-			if hasBlockedWindowsFindInStmt(cmd.X, state) {
-				return true
+			if merge(scanWindowsGitBashStmt(cmd.X, state)) {
+				return best
 			}
-			return hasBlockedWindowsFindInStmt(cmd.Y, state)
+			merge(scanWindowsGitBashStmt(cmd.Y, state))
+			return best
 		case syntax.OrStmt:
 			before := *state
 			afterX := before
-			if hasBlockedWindowsFindInStmt(cmd.X, &afterX) {
-				return true
+			if merge(scanWindowsGitBashStmt(cmd.X, &afterX)) {
+				return best
 			}
 			startY := afterX
 			if isSimpleDirectoryChangeStmt(cmd.X) {
 				startY = before
 			}
 			afterY := startY
-			if hasBlockedWindowsFindInStmt(cmd.Y, &afterY) {
-				return true
+			if merge(scanWindowsGitBashStmt(cmd.Y, &afterY)) {
+				return best
 			}
 			switch {
 			case stmtAlwaysExits(cmd.Y):
@@ -155,102 +183,119 @@ func hasBlockedWindowsFindInStmt(stmt *syntax.Stmt, state *windowsFindShellState
 					*state = before
 				}
 			}
-			return false
+			return best
 		default:
-			if hasBlockedWindowsFindInStmt(cmd.X, state) {
-				return true
+			if merge(scanWindowsGitBashStmt(cmd.X, state)) {
+				return best
 			}
-			return hasBlockedWindowsFindInStmt(cmd.Y, state)
+			merge(scanWindowsGitBashStmt(cmd.Y, state))
+			return best
 		}
 	case *syntax.Block:
-		return hasBlockedWindowsFindInStmts(cmd.Stmts, state)
+		merge(scanWindowsGitBashStmts(cmd.Stmts, state))
+		return best
 	case *syntax.Subshell:
 		sub := *state
-		return hasBlockedWindowsFindInStmts(cmd.Stmts, &sub)
+		merge(scanWindowsGitBashStmts(cmd.Stmts, &sub))
+		return best
 	case *syntax.TimeClause:
-		return hasBlockedWindowsFindInStmt(cmd.Stmt, state)
+		merge(scanWindowsGitBashStmt(cmd.Stmt, state))
+		return best
 	case *syntax.CoprocClause:
 		sub := *state
-		return hasBlockedWindowsFindInStmt(cmd.Stmt, &sub)
+		merge(scanWindowsGitBashStmt(cmd.Stmt, &sub))
+		return best
 	case *syntax.IfClause:
-		return hasBlockedWindowsFindInIf(cmd, *state)
+		merge(scanWindowsGitBashIf(cmd, *state))
+		return best
 	case *syntax.WhileClause:
 		branch := *state
-		if hasBlockedWindowsFindInStmts(cmd.Cond, &branch) {
-			return true
+		if merge(scanWindowsGitBashStmts(cmd.Cond, &branch)) {
+			return best
 		}
-		return hasBlockedWindowsFindInStmts(cmd.Do, &branch)
+		merge(scanWindowsGitBashStmts(cmd.Do, &branch))
+		return best
 	case *syntax.ForClause:
-		if hasBlockedWindowsFindInEmbedded(cmd.Loop, *state) {
-			return true
+		if merge(scanWindowsGitBashEmbedded(cmd.Loop, *state)) {
+			return best
 		}
 		branch := *state
-		return hasBlockedWindowsFindInStmts(cmd.Do, &branch)
+		merge(scanWindowsGitBashStmts(cmd.Do, &branch))
+		return best
 	case *syntax.CaseClause:
-		if hasBlockedWindowsFindInEmbedded(cmd.Word, *state) {
-			return true
+		if merge(scanWindowsGitBashEmbedded(cmd.Word, *state)) {
+			return best
 		}
 		for _, item := range cmd.Items {
 			for _, pattern := range item.Patterns {
-				if hasBlockedWindowsFindInEmbedded(pattern, *state) {
-					return true
+				if merge(scanWindowsGitBashEmbedded(pattern, *state)) {
+					return best
 				}
 			}
 			branch := *state
-			if hasBlockedWindowsFindInStmts(item.Stmts, &branch) {
-				return true
+			if merge(scanWindowsGitBashStmts(item.Stmts, &branch)) {
+				return best
 			}
 		}
-		return false
+		return best
 	case *syntax.FuncDecl:
 		fnState := windowsFindShellState{}
-		return hasBlockedWindowsFindInStmt(cmd.Body, &fnState)
+		merge(scanWindowsGitBashStmt(cmd.Body, &fnState))
+		return best
 	default:
-		return hasBlockedWindowsFindInEmbedded(cmd, *state)
+		merge(scanWindowsGitBashEmbedded(cmd, *state))
+		return best
 	}
 }
 
-func hasBlockedWindowsFindInIf(clause *syntax.IfClause, base windowsFindShellState) bool {
+func scanWindowsGitBashIf(clause *syntax.IfClause, base windowsFindShellState) windowsBashProblemKind {
 	if clause == nil {
-		return false
+		return windowsBashProblemNone
 	}
 	condState := base
-	if hasBlockedWindowsFindInStmts(clause.Cond, &condState) {
-		return true
+	best := scanWindowsGitBashStmts(clause.Cond, &condState)
+	if best == windowsBashProblemRootFind {
+		return best
 	}
 	thenState := condState
-	if hasBlockedWindowsFindInStmts(clause.Then, &thenState) {
-		return true
+	if got := scanWindowsGitBashStmts(clause.Then, &thenState); got > best {
+		best = got
+		if best == windowsBashProblemRootFind {
+			return best
+		}
 	}
-	return hasBlockedWindowsFindInIf(clause.Else, base)
+	if got := scanWindowsGitBashIf(clause.Else, base); got > best {
+		best = got
+	}
+	return best
 }
 
-func hasBlockedWindowsFindInEmbedded(node syntax.Node, base windowsFindShellState) bool {
+func scanWindowsGitBashEmbedded(node syntax.Node, base windowsFindShellState) windowsBashProblemKind {
 	if node == nil {
-		return false
+		return windowsBashProblemNone
 	}
-	found := false
+	best := windowsBashProblemNone
 	syntax.Walk(node, func(n syntax.Node) bool {
-		if found || n == nil {
+		if best == windowsBashProblemRootFind || n == nil {
 			return false
 		}
 		switch sub := n.(type) {
 		case *syntax.CmdSubst:
 			subState := base
-			if hasBlockedWindowsFindInStmts(sub.Stmts, &subState) {
-				found = true
+			if got := scanWindowsGitBashStmts(sub.Stmts, &subState); got > best {
+				best = got
 			}
 			return false
 		case *syntax.ProcSubst:
 			subState := base
-			if hasBlockedWindowsFindInStmts(sub.Stmts, &subState) {
-				found = true
+			if got := scanWindowsGitBashStmts(sub.Stmts, &subState); got > best {
+				best = got
 			}
 			return false
 		}
 		return true
 	})
-	return found
+	return best
 }
 
 func isSimpleDirectoryChangeStmt(stmt *syntax.Stmt) bool {

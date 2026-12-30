@@ -168,6 +168,65 @@ describe("useVoiceDevices.selectDevice", () => {
     }
   });
 
+  it("retains the bound microphone when a devicechange listing stalls and can refresh later", async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, () => void>();
+    let settleFirst!: (devices: MediaDeviceInfo[]) => void;
+    const enumerateDevices = vi
+      .fn<() => Promise<MediaDeviceInfo[]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            settleFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([
+        { ...microphone, kind: "audioinput" } as MediaDeviceInfo,
+      ]);
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        enumerateDevices,
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          listeners.set(event, cb);
+        }),
+        removeEventListener: vi.fn((event: string) => {
+          listeners.delete(event);
+        }),
+      },
+    });
+    try {
+      const state = makeState(undefined);
+      state.refs.bindingRef.current = microphone;
+      state.refs.roomRef.current = {} as never;
+      const connect = vi.fn(async () => undefined);
+      const failMedia = vi.fn();
+      function Harness() {
+        useVoiceDeviceChange(state, connect, failMedia);
+        return null;
+      }
+      render(<Harness />);
+      await act(async () => {
+        listeners.get("devicechange")?.();
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(state.setDevices).not.toHaveBeenCalled();
+      expect(state.refs.bindingRef.current).toBe(microphone);
+      expect(failMedia).not.toHaveBeenCalled();
+      await act(async () => {
+        listeners.get("devicechange")?.();
+        settleFirst([]);
+      });
+      expect(state.setDevices).toHaveBeenCalledExactlyOnceWith([microphone]);
+      expect(state.refs.bindingRef.current).toEqual(microphone);
+      expect(failMedia).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves manual: true across internal reconnects and devicechange events for the same device", async () => {
     const iphone = {
       deviceId: "iphone-1",

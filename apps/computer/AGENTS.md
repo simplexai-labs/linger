@@ -252,7 +252,10 @@
     encounters a 5xx or transport error) or on root mean the channel pointer is
     unpublished and never fall back to npm dist-tags; region-ordered npm
     dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN
-    outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
+    outages and probes versioned `cliContract` dist-tags descending
+    (`v5-<ch>`, `v4-<ch>`) before legacy `latest`/`next`, deduplicating
+    identical versions and failing closed on signature or retrieval errors
+    (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
     feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
     with constant `User-Agent: linger-computer-daemon`, no cookie jar, no
     client-added query strings, and redirect
@@ -493,7 +496,9 @@
   Windows orchestration `apply_windows.go`, and Windows filesystem/reparse/registry
   helpers `fs_windows.go`) serves Desktop background self-updates by moving its
   cwd to the config file's folder (Windows refuses to rename a directory that is
-  any process's cwd), waiting for the exiting Desktop PID, promoting `stagedDir`
+  any process's cwd), waiting for the exiting Desktop PID, running bounded-parallel
+  full-tree `ComputeStagedTreeSHA256` verification immediately before promotion
+  when `stagedTreeSha256` is supplied, promoting `stagedDir`
   into `$INSTDIR\app-<version>` without renaming `installDir` as a whole,
   atomically advancing `$INSTDIR\current.json`, syncing the zero-lock outer thin
   launcher (`cmd/linger-win-launcher`, compiled as `resources\launcher\Linger.exe`
@@ -501,11 +506,13 @@
   outer `Linger.exe` is positively confirmed to match the active thin launcher
   SHA-256), preserving `Uninstall Linger.exe` + `resources\stops-services` +
   `resources\app\dist\installer\installer.js` compat markers, logging Windows
-  Restart Manager (`RmGetList`) lock holders on failure, updating HKCU
-  `DisplayVersion` when `InstallLocation` matches, sweeping unlocked legacy flat
-  files best-effort once the outer launcher is confirmed replaced, removing the
-  empty `.Linger-update-*` wrapper, and relaunching `app-<version>\Linger.exe`
-  detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
+  Restart Manager (`RmGetList`) lock holders and writing structured
+  `update-apply-result.json` failure receipts outside `installDir` on failure,
+  updating HKCU `DisplayVersion` when `InstallLocation` matches, sweeping
+  unlocked legacy flat files best-effort once the outer launcher is confirmed
+  replaced, removing the empty `.Linger-update-*` wrapper, retained signed
+  archive, and prior failure receipt on success, and relaunching
+  `app-<version>\Linger.exe` detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
   pure-Go `-H=windowsgui` thin launcher that resolves `$INSTDIR\current.json`
   (with highest-SemVer `app-*` fallback), launches `app-<version>\Linger.exe`
   with `cwd` outside `installDir` and exits immediately on GUI launches (holding
@@ -784,10 +791,17 @@
   (`background_wait: true`, `stop_hook_active: true`) to settle immediately
   when a visible final Room reply is confirmed while keeping unreplied,
   `--continuing`, steered, AlterEgo Task, and orchestration-tool waits intact.
-  The same helper binary also exposes a ScreenCaptureKit-free `--query-daemon`
-  JSON-line mode used by `internal/linger/localtools/cua_mac_query_darwin.go`
-  (mirrored in embedded `mac_cg_query_darwin.swift` for unbundled developer
-  runs, with automatic fallback to `/usr/bin/osascript`).
+  The same helper binary (compiled with
+  `apps/desktop/packaging/mac/DesktopTakeover.swift` alongside
+  `linger-window-share.swift` and `FloatingPIP.swift`) also exposes a
+  ScreenCaptureKit-free `--query-daemon` JSON-line mode used by
+  `internal/linger/localtools/cua_mac_query_darwin.go` and macOS desktop window
+  takeover backend `internal/linger/localtools/takeover_desktop_darwin.go`.
+  Core query ops are mirrored in embedded `mac_cg_query_darwin.swift` for
+  unbundled developer runs (with automatic fallback to `/usr/bin/osascript`),
+  while `desktop_takeover_v1` ops live exclusively in packaged
+  `DesktopTakeover.swift` so unbundled fallbacks omit the capability and fail
+  closed with `unsupported_op`.
 - Live computer viewport supervision (`internal/linger/localtools/live_viewport_state.go`,
   `live_viewport_bridge.go`, `live_viewport_capture.go`) extends the private
   `takeoverBridge` IPC endpoint (Unix domain socket on macOS/Linux via
@@ -802,41 +816,77 @@
   `POST /live-viewport/control` (`pause`/`resume` wired to
   `op.pauseGate.TrySetPaused` and forwarding `{"paused": bool}` to
   `windowShareWatcher` for compatibility with older desktop PiP helpers;
-  current buttonless `FloatingPIP.setExternalPaused` is a no-op),
+  current buttonless `FloatingPIP.setExternalPaused` is a no-op; plus
+  `action: "takeover"` with optional `forceForeground` for one-step
+  observe-to-takeover upgrade on `agent_browser` and supported native
+  `desktop_window` targets, draining `desktopLane` up to 3 s, freezing the
+  10-minute `pauseGate` budget while controlled, suppressing persistent cards
+  and push alerts via `originatedFromObserve: true`, keeping `op.active`
+  transferred until `monitorObserveTakeover` finishes cleanup, and preserving
+  `returnedTarget` across `agent_browser` `return` and paused `release`/re-upgrade),
   `POST /browser-takeover/cover` (pre-captured read-only static JPEG cover
-  taken before `setPhoneViewport`), `GET /browser-takeover/lifecycle[/wait]`,
-  and `POST /browser-takeover/decision-settle` (plus lease-less `return`/
-  `cancel` while `pending`). `Manager.pauseGateEnabled()` enables `pauseGate`
-  on macOS, Windows, and Linux whenever the mobile `takeover` bridge is active
-  (and on macOS when desktop `PiP` is enabled), `nativeBrowserCall` and
+  taken before `setPhoneViewport` or without stealing desktop focus),
+  `GET /browser-takeover/lifecycle[/wait]`,
+  `POST /browser-takeover/decision-settle` (keeping persistent cards `pending`
+  on 409 conflicts such as `DESKTOP_LOCKED`), and
+  `POST /browser-takeover/decision-status` (plus lease-less `return`/`cancel`
+  while `pending`). `request_takeover` (`kind: "user_requested"` plus
+  existing blocker reasons) supports both Agent Chrome and native desktop
+  windows (`takeover_desktop.go`, `takeover_commands.go`, `takeover_lifecycle.go`),
+  resolves targets through a single deterministic `resolveRequestTakeover`
+  helper shared by permission review and execution so macOS
+  `ProtectedMacAppBundleIDs` and per-app grants apply consistently, and excludes
+  both tracked shared browsers and running everyday Chrome
+  (`isEverydayBrowserPIDForTakeover`). Desktop window takeover enforces four
+  security/usability gates (`DESKTOP_LOCKED`,
+  `ACCESSIBILITY_PERMISSION_REQUIRED`, `DESKTOP_USER_ACTIVE` unless
+  `forceForeground`, and `WINDOW_NOT_FRONT`/`SECURE_INPUT_BLOCKED`/
+  `SYSTEM_PROMPT_BLOCKED`/`ELEVATED_WINDOW_BLOCKED`), supports `escape` and
+  `refocus`, and emits structured 409A/409B/410 bridge errors
+  (`linger-computer-daemon capabilities` exposes host takeover capabilities
+  cleanly via CLI). `Manager.pauseGateEnabled()` enables `pauseGate` on macOS,
+  Windows, and Linux whenever the mobile `takeover` bridge is active (and on
+  macOS when desktop `PiP` is enabled), `nativeBrowserCall` and
   `linuxComputerCall` honor `op.pauseGate.Wait(ctx)` before acquiring locks or
-  journal slots, and Linux `run_actions` checks `pauseGate` / revision before
-  each step so a mobile pause stops remaining steps and releases the desktop
-  lease cleanly. Agent Chrome capture opens an ephemeral read-only CDP
-  connection (`Target.attachToTarget` + `Page.captureScreenshot` + awaited
+  journal slots, and Linux `run_actions` checks the entry `startPauseRev`
+  before `paceAgentChrome`, before/after `beginDesktop`, and before each step
+  so a mobile pause stops remaining steps and releases the desktop lease
+  cleanly. Agent Chrome capture opens an ephemeral read-only CDP connection
+  (`Target.attachToTarget` + `Page.captureScreenshot` + awaited
   `Target.detachFromTarget`) serialized with `pinTakeoverPage` via
   `acquireViewportCaptureSlot`, rejects frames while a returned page target is
-  pending cleanup, and never modifies viewport metrics; `user_chrome` captures
-  tab-scoped read-only frames through the active extension-owned Playwright MCP
-  client (`browser_observe_screenshot` via `requestUnobserved` under
-  `holdBrowserCalls -> browserLane -> browserFocus -> viewportCaptureSlot`,
-  purely in memory, isolating HTTP disconnect from `mcpClient.stop()`, and
-  caching the latest frame during in-flight browser calls) and publishes
-  non-interactive static-cover `browser_takeover` checkpoint cards
-  (`canTakeover: false`) on `report_blocker` without dropping the user's Chrome
-  tab or holding `desktopLane`; macOS native windows capture on demand via
-  `linger-window-share`'s `capture_frame` command
-  (`SCScreenshotManager.captureImage`, requiring a non-zero `windowID` and
-  capped at 2 MiB) without keeping background capture streams running when no
-  phone is observing; Windows native windows capture on demand via
-  `window_share_windows.go` (`PrintWindow(..., PW_RENDERFULLCONTENT)` with
-  `flags=0` fallback, `desktopReady()` lock-screen checks before queueing,
+  pending cleanup, and never modifies viewport metrics. Connected everyday
+  Chrome (`user_chrome`) observation uses the internal read-only in-memory
+  `browser_observe_screenshot` Playwright tool (patched into `playwright-core`
+  and verified by `apps/computer/scripts/bundle-computer-tools.mjs`) over
+  `mcpClient.requestUnobserved` (with `unobservedWriteGrace` so caller cancel
+  never kills the Playwright child), following the global lock order
+  `holdBrowserCalls -> browserLane -> holdBrowserFocus -> viewportCaptureSlot`,
+  caching the latest frame during in-flight browser calls, and invalidating
+  cached frames on `navGeneration` / tab close / owner disconnect. macOS native
+  desktop window observation routes through `windowShareWatcher.captureFrame`
+  (`LingerWindowShare.app` `capture_frame` command in
+  `apps/desktop/packaging/mac/linger-window-share.swift`, using
+  `SCScreenshotManager.captureImage`), gated by a cached binary capability probe
+  (`binarySupportsCaptureFrame`) so older Desktop Shells report
+  `canObserveFrame: false`, bounded to 2 concurrent captures with pre/post lock
+  checks and a 10 s waiter recycle deadline, and syncs mobile pause/resume state
+  to `LingerWindowShare` via `setPaused`. Windows native windows capture on
+  demand via `window_share_windows.go` (`PrintWindow(..., PW_RENDERFULLCONTENT)`
+  with `flags=0` fallback, `desktopReady()` lock-screen checks before queueing,
   after acquiring a capture slot, and before returning pixels, and pre/post
   `GetWindowThreadProcessId` + process creation-time binding to the tracked
   PID); Linux supports browser (`agent_browser`) live viewport and
   takeover/blocker reporting (including Wayland graphical sessions where X11
   desktop automation is unavailable via `unavailableComputerTools()`), while
   Linux desktop window capture remains unsupported (`window_share_other.go`).
+  Takeover lifecycle synchronization (`takeover_lifecycle.go`,
+  `takeover_user_chrome.go`) exposes `/browser-takeover/lifecycle`,
+  `/browser-takeover/lifecycle/wait` (64-entry ended history ring buffer),
+  `/browser-takeover/decision-settle`, and `/browser-takeover/decision-status`
+  to TeamHub, and enables non-interactive static-cover blocker checkpoint cards
+  (`canTakeover: false`) for extension-connected everyday Chrome (`user_chrome`)
+  without dropping the user's Chrome tab or holding `desktopLane`.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

@@ -202,9 +202,11 @@ jobs:
             swiftc -O -target "$swift_target" \
               apps/desktop/packaging/mac/linger-window-share.swift \
               apps/desktop/packaging/mac/FloatingPIP.swift \
+              apps/desktop/packaging/mac/DesktopTakeover.swift \
               -o "$out"
             chmod 0755 "$out"
             file "$out"
+            grep -aFq "linger-window-share-capture-frame-v1" "$out"
           done
       - uses: actions/upload-artifact@v7
         with:

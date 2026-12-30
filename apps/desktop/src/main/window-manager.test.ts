@@ -281,11 +281,15 @@ import { ConfigStore } from "./config.js";
 import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
+import { ArtifactPreviewViews } from "./artifact-preview-views.js";
+import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
+  formatArtifactDisplaySourceLabels,
+  resolveRemoteDocumentPreviewOrigin,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
 
@@ -2504,6 +2508,35 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     await host.stop("quit");
   });
 
+  it("does not authorize audio when the macOS microphone state is unknown", async () => {
+    let status = "unknown";
+    const ask = vi.fn(async () => true);
+    const { host, logs } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { microphoneAccess: { getStatus: () => status, ask } },
+    );
+    await host.start();
+    const { request, check } = handlers();
+    for (const unavailable of ["unknown", "unrecognized"]) {
+      status = unavailable;
+      expect(
+        check(null, "media", "http://127.0.0.1:3000", { mediaType: "audio" }),
+      ).toBe(false);
+      const done = vi.fn();
+      request(null, "media", done, {
+        requestingUrl: "http://127.0.0.1:3000/",
+        mediaTypes: ["audio"],
+      });
+      await flush();
+      expect(done).toHaveBeenCalledExactlyOnceWith(false);
+    }
+    expect(ask).not.toHaveBeenCalled();
+    expect(
+      logs.filter((l) => l.event === "window.microphone_permission_denied"),
+    ).toHaveLength(2);
+    await host.stop("quit");
+  });
+
   it("prompts macOS once for concurrent audio requests when status is not-determined", async () => {
     let resolvePrompt!: (granted: boolean) => void;
     const ask = vi.fn(
@@ -2749,5 +2782,282 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     );
 
     await host.stop("quit");
+  });
+
+  it("prefixes and numbers display picker sources so duplicate titles or a window named Cancel never collide with Cancel", () => {
+    const enLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: "Cancel" },
+        { id: "window:2:0", name: "a/index.html" },
+        { id: "window:3:0", name: "b/index.html" },
+        { id: "window:4:0", name: "Notes" },
+        { id: "window:5:0", name: "Notes" },
+        { id: "window:6:0", name: "   " },
+      ],
+      {
+        screen: (index, name) => `Screen ${index}: ${name}`,
+        window: (index, name) => `Window ${index}: ${name}`,
+        untitled: "Untitled",
+      },
+    );
+
+    expect(enLabels).toEqual([
+      "Screen 1: Built-in Display",
+      "Window 2: Cancel",
+      "Window 3: a/index.html",
+      "Window 4: b/index.html",
+      "Window 5: Notes",
+      "Window 6: Notes",
+      "Window 7: Untitled",
+    ]);
+    expect(new Set(enLabels).size).toBe(enLabels.length);
+    expect(enLabels).not.toContain("Cancel");
+
+    const zhLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: zhCN.dialogs.cancel },
+      ],
+      {
+        screen: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerScreenOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        window: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerWindowOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        untitled: zhCN.dialogs.artifactScreenPickerUntitled,
+      },
+    );
+    expect(zhLabels).toEqual([
+      zhCN.dialogs.artifactScreenPickerScreenOption
+        .replace("{index}", "1")
+        .replace("{name}", "Built-in Display"),
+      zhCN.dialogs.artifactScreenPickerWindowOption
+        .replace("{index}", "2")
+        .replace("{name}", zhCN.dialogs.cancel),
+    ]);
+    expect(zhLabels).not.toContain(zhCN.dialogs.cancel);
+  });
+
+  it("suspends open artifact previews before hiding to tray (sync and async hideOnClose) and resumes them when the window shows again", async () => {
+    const suspendSpy = vi.spyOn(ArtifactPreviewViews.prototype, "suspendAll");
+    const resumeSpy = vi.spyOn(
+      ArtifactPreviewViews.prototype,
+      "resumeSuspended",
+    );
+    try {
+      // 1. Synchronous hideOnClose -> suspendAll runs before window.hide().
+      const syncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => true },
+      );
+      await syncApp.host.start();
+      const syncWin = state.windows.at(-1)!;
+      const order: string[] = [];
+      suspendSpy.mockImplementation(() => {
+        order.push("suspend");
+      });
+      syncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        syncWin.visible = false;
+      });
+      const preventSync = vi.fn();
+      syncWin.emit("close", { preventDefault: preventSync });
+      expect(preventSync).toHaveBeenCalledOnce();
+      expect(order).toEqual(["suspend", "hide"]);
+      expect(resumeSpy).not.toHaveBeenCalled();
+
+      syncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await syncApp.host.stop("quit");
+
+      // 2. Asynchronous hideOnClose -> suspendAll runs before window.hide().
+      suspendSpy.mockClear();
+      resumeSpy.mockClear();
+      order.length = 0;
+      const asyncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: async () => true },
+      );
+      await asyncApp.host.start();
+      const asyncWin = state.windows.at(-1)!;
+      asyncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        asyncWin.visible = false;
+      });
+      const preventAsync = vi.fn();
+      asyncWin.emit("close", { preventDefault: preventAsync });
+      expect(preventAsync).toHaveBeenCalledOnce();
+      await flush();
+      expect(order).toEqual(["suspend", "hide"]);
+
+      asyncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await asyncApp.host.stop("quit");
+    } finally {
+      suspendSpy.mockRestore();
+      resumeSpy.mockRestore();
+    }
+  });
+
+  it("discovers remote isolated preview origins via POST /v0/document-versions/:id/preview-sessions and rejects downgrades, loopback targets, and oversized bodies", async () => {
+    const fetchFn = vi.fn(async (_url: string, _init: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          preview_url:
+            "https://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const origin = await resolveRemoteDocumentPreviewOrigin({
+      serverUrl: "https://app.heylinger.test/rooms/1",
+      documentVersionId: "ver_abc",
+      fetchFn,
+    });
+    expect(origin).toBe("https://preview.heylinger.test");
+    expect(fetchFn).toHaveBeenCalledWith(
+      "https://app.heylinger.test/v0/document-versions/ver_abc/preview-sessions",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        redirect: "error",
+      }),
+    );
+
+    // Rejects HTTPS -> HTTP downgrade.
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    // Rejects client-loopback preview origins advertised by non-loopback servers.
+    for (const loopbackUrl of [
+      "https://127.0.0.1:8443/v0/document-previews/tok-1/index.html",
+      "https://localhost:8443/v0/document-previews/tok-1/index.html",
+      "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+    ]) {
+      fetchFn.mockResolvedValueOnce(
+        new Response(JSON.stringify({ preview_url: loopbackUrl }), {
+          status: 201,
+        }),
+      );
+      expect(
+        await resolveRemoteDocumentPreviewOrigin({
+          serverUrl: "http://teamhub.corp.internal:3000",
+          documentVersionId: "ver_abc",
+          fetchFn,
+        }),
+      ).toBeUndefined();
+    }
+
+    // Preserves local development (loopback server -> loopback preview origin).
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "http://localhost:3000",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBe("http://127.0.0.1:7799");
+
+    // Rejects oversized (> 64 KiB) or non-OK responses fail-closed.
+    fetchFn.mockResolvedValueOnce(
+      new Response("x".repeat(70 * 1024), { status: 201 }),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    fetchFn.mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("dismisses any active artifact screen picker on hide, close-to-tray (sync & async), closed, navigation/crash, prepareQuit, and stop", async () => {
+    const dismissSpy = vi.spyOn(
+      ArtifactScreenPickerController.prototype,
+      "dismiss",
+    );
+    try {
+      let hideDecision: boolean | Promise<boolean> = true;
+      const { host, manager } = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => hideDecision },
+      );
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const content = contentView().webContents;
+      dismissSpy.mockClear();
+
+      manager.hide();
+      expect(dismissSpy).toHaveBeenCalledTimes(1);
+
+      // Sync close-to-tray path dismisses before hiding the window.
+      win.emit("close", { preventDefault: vi.fn() });
+      expect(dismissSpy).toHaveBeenCalledTimes(2);
+
+      // Async close-to-tray path dismisses before hiding once resolved.
+      let resolveHide!: (shouldHide: boolean) => void;
+      hideDecision = new Promise<boolean>((resolve) => {
+        resolveHide = resolve;
+      });
+      win.emit("close", { preventDefault: vi.fn() });
+      resolveHide(true);
+      await vi.waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(3));
+
+      // Main page navigation and renderer crash both dismiss any active/pending picker.
+      content.emit("did-navigate");
+      expect(dismissSpy).toHaveBeenCalledTimes(4);
+      content.emit("render-process-gone");
+      expect(dismissSpy).toHaveBeenCalledTimes(5);
+
+      manager.prepareQuit();
+      // prepareQuit() dismisses explicitly and delegates to hide().
+      expect(dismissSpy.mock.calls.length).toBeGreaterThanOrEqual(7);
+
+      const beforeClosed = dismissSpy.mock.calls.length;
+      win.emit("closed");
+      expect(dismissSpy.mock.calls.length).toBe(beforeClosed + 1);
+
+      const beforeStop = dismissSpy.mock.calls.length;
+      await host.stop("quit");
+      expect(dismissSpy.mock.calls.length).toBeGreaterThan(beforeStop);
+    } finally {
+      dismissSpy.mockRestore();
+    }
   });
 });

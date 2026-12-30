@@ -91,7 +91,7 @@ function popupWidthFor({
 }
 
 /**
- * Compact header switcher for Settings › Models and Settings › Computers.
+ * Compact header switcher for Settings › Models, Computers and Plugins.
  * Displays live connection dots and online-first ordering for every fleet size,
  * and progressively reveals search plus All / Online / Offline filters once more
  * than 10 Computers exist.

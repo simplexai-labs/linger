@@ -33,9 +33,13 @@ type verificationAttempt struct {
 	delay   time.Duration
 }
 
+// verificationGrace is how long a desktop presence can defer a browser
+// takeover verification alert (and the base backoff for delivery retries).
+const verificationGrace = 30 * time.Second
+
 // Keep a long outage from spending the phone's quota every thirty seconds.
 func (v *VerificationAlerts) retry(phoneID string) {
-	delay := min(15*time.Minute, max(ReplyDelay, 2*v.attempts[phoneID].delay))
+	delay := min(15*time.Minute, max(verificationGrace, 2*v.attempts[phoneID].delay))
 	v.attempts[phoneID] = verificationAttempt{retryAt: v.worker.now().Add(delay), delay: delay}
 }
 
@@ -49,7 +53,7 @@ func (w *Worker) VerificationAlerts(serviceURL string, onPhone func(phoneID, roo
 func (v *VerificationAlerts) NextCheck() time.Time {
 	now := v.worker.now()
 	var next time.Time
-	if grace := v.firstSeen.Add(ReplyDelay); grace.After(now) {
+	if grace := v.firstSeen.Add(verificationGrace); grace.After(now) {
 		next = grace
 	}
 	for _, attempt := range v.attempts {
@@ -125,7 +129,7 @@ func (v *VerificationAlerts) ready(target store.ListPushTargetsForRoomRow, roomI
 	if v.onPhone != nil && v.onPhone(target.ID, roomID) {
 		return false
 	}
-	return now.Sub(v.firstSeen) >= ReplyDelay || !v.worker.present(target.AccountID, roomID)
+	return now.Sub(v.firstSeen) >= verificationGrace || !v.worker.present(target.AccountID, roomID)
 }
 
 func (v *VerificationAlerts) notify(ctx context.Context, target store.ListPushTargetsForRoomRow, roomID string, pending func() bool) error {

@@ -13,7 +13,7 @@ const getBrowserTakeoverAlertRoom = `-- name: GetBrowserTakeoverAlertRoom :one
 SELECT ctx.tenant_id, registration.created_by_actor_id AS owner_actor_id,
        COALESCE(origin.room_id,live.home_room_id,run.status_room_id)::text AS room_id,
        coalesce(parent_room.name, target_room.name, '')::text AS room_name,
-       (target_room.direct_human_actor_id IS NOT NULL)::boolean AS is_direct,
+       (coalesce(parent_room.direct_human_actor_id, target_room.direct_human_actor_id) IS NOT NULL)::boolean AS is_direct,
        coalesce(agent_actor.display_name, '')::text AS agent_display_name
 FROM agent_local_runs run
 JOIN agent_execution_contexts ctx ON ctx.context_key=run.context_key

@@ -474,12 +474,20 @@ func TestLinuxQueuedSingleActionAbortsWhenPausedWaitingForDesktopLane(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	entered := make(chan struct{})
+	op.testBeforeLinuxDesktopAcquire = func() {
+		close(entered)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		_, callErr := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"must-not-run"}`))
 		errCh <- callErr
 	}()
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for type_text to pass pauseGate.Wait")
+	}
 
 	// Phone pauses while type_text is queued on desktopLane, then the lane frees.
 	op.pauseGate.SetPaused(true)

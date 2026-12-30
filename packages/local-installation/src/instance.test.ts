@@ -146,37 +146,70 @@ it("creates a private takeover bridge secret on demand with Unix sockets on macO
     await readFile(path.join(instance.root, "services.env"), "utf8"),
   ).not.toContain("LINGER_BROWSER_TAKEOVER_SECRET");
 
-  // Long instance paths fall back to a short user-owned directory under tempDir on Unix.
+  const secretA = "a".repeat(64);
+  const secretB = "b".repeat(64);
+
+  // Long instance paths fall back to a short user-owned directory under tempDir
+  // keyed by the private takeover secret on Unix.
   const deepRoot = path.join(root, "a".repeat(90), "instances", "desktop");
   for (const platform of ["darwin", "linux"] as const) {
-    const fallbackSocket = browserTakeoverSocketPath(deepRoot, {
+    expect(() =>
+      browserTakeoverSocketPath(deepRoot, { platform, tempDir: shortTmp }),
+    ).toThrow(/takeover secret/i);
+    const fallbackSocketA = browserTakeoverSocketPath(deepRoot, {
       platform,
       tempDir: shortTmp,
+      secret: secretA,
     });
-    expect(fallbackSocket).toBeDefined();
+    const fallbackSocketB = browserTakeoverSocketPath(deepRoot, {
+      platform,
+      tempDir: shortTmp,
+      secret: secretB,
+    });
+    expect(fallbackSocketA).toBeDefined();
     expect(
-      fallbackSocket!.startsWith(`${path.resolve(shortTmp)}${path.sep}lgr-bt-`),
+      fallbackSocketA!.startsWith(
+        `${path.resolve(shortTmp)}${path.sep}lgr-bt-`,
+      ),
     ).toBe(true);
-    expect(Buffer.byteLength(fallbackSocket!, "utf8")).toBeLessThanOrEqual(100);
+    expect(Buffer.byteLength(fallbackSocketA!, "utf8")).toBeLessThanOrEqual(
+      100,
+    );
+    expect(fallbackSocketB).not.toBe(fallbackSocketA);
   }
 
-  // Windows uses a deterministic Named Pipe without attempting to mkdir \\.\pipe.
+  // Windows uses a secret-keyed Named Pipe without attempting to mkdir \\.\pipe,
+  // preventing local pipe-squatting from a known instance root alone.
+  expect(() =>
+    browserTakeoverSocketPath(
+      "C:\\Users\\Alice\\AppData\\Local\\Linger\\instances\\desktop",
+      { platform: "win32" },
+    ),
+  ).toThrow(/takeover secret/i);
   const winPipeA = browserTakeoverSocketPath(
     "C:\\Users\\Alice\\AppData\\Local\\Linger\\instances\\desktop",
-    { platform: "win32" },
+    { platform: "win32", secret: secretA },
   );
   const winPipeB = browserTakeoverSocketPath(
     "c:/users/alice/appdata/local/linger/instances/desktop/",
-    { platform: "win32" },
+    { platform: "win32", secret: secretA },
+  );
+  const winPipeOtherSecret = browserTakeoverSocketPath(
+    "C:\\Users\\Alice\\AppData\\Local\\Linger\\instances\\desktop",
+    { platform: "win32", secret: secretB },
   );
   expect(winPipeA).toMatch(/^\\\\\.\\pipe\\linger-bt-[a-f0-9]{32}$/);
   expect(winPipeB).toBe(winPipeA);
+  expect(winPipeOtherSecret).not.toBe(winPipeA);
   const winBridge = await ensureBrowserTakeoverBridgeEnv(instance.root, {
     platform: "win32",
   });
   expect(winBridge).toBeDefined();
-  expect(winBridge!.LINGER_BROWSER_TAKEOVER_SOCKET).toMatch(
-    /^\\\\\.\\pipe\\linger-bt-[a-f0-9]{32}$/,
+  expect(winBridge!.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+    browserTakeoverSocketPath(instance.root, {
+      platform: "win32",
+      secret: winBridge!.LINGER_BROWSER_TAKEOVER_SECRET,
+    }),
   );
   expect(winBridge!.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
     await readBrowserTakeoverSecret(instance.root),

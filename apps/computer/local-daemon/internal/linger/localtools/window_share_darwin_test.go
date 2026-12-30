@@ -4,7 +4,11 @@ package localtools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"image/color"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -942,45 +946,6 @@ done
 	}
 }
 
-func TestWindowShareCaptureFrameAndSetPaused(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "commands.log")
-	scriptPath := filepath.Join(t.TempDir(), "fake-capture.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "` + logPath + `"
-  case "$line" in
-    *'"capture_frame"'*)
-      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-      printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
-      ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	watcher := newWindowShareWatcher(scriptPath, nil)
-	defer watcher.close()
-
-	data, w, h, err := watcher.captureFrame(context.Background(), 777, 0, "", 960, 70)
-	if err != nil {
-		t.Fatalf("captureFrame: %v", err)
-	}
-	if w != 320 || h != 200 || len(data) != 3 || data[0] != 1 || data[1] != 2 || data[2] != 3 {
-		t.Fatalf("unexpected frame result: (%dx%d, %v)", w, h, data)
-	}
-	watcher.setPaused(true)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if raw, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(raw), `"paused":true`) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	raw, _ := os.ReadFile(logPath)
-	t.Fatalf("expected paused command in log:\n%s", string(raw))
-}
-
 func TestReleaseOperationComputerUseStopsTaskAndRewatchesWithoutClosingHelper(t *testing.T) {
 	origStart := lookupPIDStart
 	origInfo := lookupPIDAppInfo
@@ -1078,50 +1043,465 @@ done
 	}
 }
 
-func TestWindowShareWatcherPiPVisibleLifecycle(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "helper.log")
-	scriptPath := filepath.Join(dir, "linger-window-share")
-	script := "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"" + logPath + "\"\ndone\n"
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+func TestWindowShareCaptureFrameAndSetPaused(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-capture.sh")
+	script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *'"capture_frame"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	defer watcher.close()
 
-	w := newWindowShareWatcher(scriptPath, nil)
-	w.setPiPEnabled(true)
-	t.Cleanup(func() { w.close() })
+	origReady := darwinCaptureDesktopReady
+	darwinCaptureDesktopReady = func() error { return nil }
+	t.Cleanup(func() { darwinCaptureDesktopReady = origReady })
 
-	// Hiding PiP before the helper starts must replay {"pip_visible":false} once started.
-	w.setPiPVisible(false)
-	w.watchWindowForTask("task-pip", 777, 3336, "Calculator", "com.apple.calculator")
-	w.setPiPVisible(true)
-	w.setPiPVisible(false)
-
+	data, w, h, err := watcher.captureFrame(context.Background(), 777, 4242, 960, 70)
+	if err != nil {
+		t.Fatalf("captureFrame: %v", err)
+	}
+	if w != 320 || h != 200 || len(data) != 3 || data[0] != 1 || data[1] != 2 || data[2] != 3 {
+		t.Fatalf("unexpected frame result: (%dx%d, %v)", w, h, data)
+	}
+	watcher.setPaused(true)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if raw, err := os.ReadFile(logPath); err == nil {
-			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-			if len(lines) >= 4 {
-				break
+		if raw, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(raw), `"paused":true`) {
+			if !strings.Contains(string(raw), `"pid":4242`) {
+				t.Fatalf("expected pid=4242 in capture_frame payload:\n%s", string(raw))
 			}
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	raw, err := os.ReadFile(logPath)
-	if err != nil {
+	raw, _ := os.ReadFile(logPath)
+	t.Fatalf("expected paused command in log:\n%s", string(raw))
+}
+
+func TestWindowShareCaptureFrameGuardsLockAndConcurrency(t *testing.T) {
+	origReady := darwinCaptureDesktopReady
+	t.Cleanup(func() { darwinCaptureDesktopReady = origReady })
+
+	t.Run("locked desktop before dispatch sends no helper command", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "commands.log")
+		scriptPath := filepath.Join(t.TempDir(), "fake-capture-lock.sh")
+		script := "#!/bin/sh\n# " + windowShareCaptureFrameMarker + "\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> \"" + logPath + "\"; done\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		darwinCaptureDesktopReady = func() error { return errDesktopLocked }
+		watcher := newWindowShareWatcher(scriptPath, nil)
+		defer watcher.close()
+
+		if _, _, _, err := watcher.captureFrame(context.Background(), 777, 4242, 960, 70); !errors.Is(err, errDesktopLocked) {
+			t.Fatalf("captureFrame while locked = %v, want errDesktopLocked", err)
+		}
+		if _, err := os.Stat(logPath); err == nil {
+			t.Fatalf("locked capture should not dispatch to helper")
+		}
+	})
+
+	t.Run("screen locking mid-capture suppresses pixel delivery", func(t *testing.T) {
+		scriptPath := filepath.Join(t.TempDir(), "fake-capture-midlock.sh")
+		script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  case "$line" in
+    *'"capture_frame"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		darwinCaptureDesktopReady = func() error {
+			// Allow pre-semaphore and post-semaphore checks, then lock before pixels return.
+			if calls.Add(1) >= 3 {
+				return errDesktopLocked
+			}
+			return nil
+		}
+		watcher := newWindowShareWatcher(scriptPath, nil)
+		defer watcher.close()
+
+		raw, _, _, err := watcher.captureFrame(context.Background(), 777, 4242, 960, 70)
+		if !errors.Is(err, errDesktopLocked) || len(raw) != 0 {
+			t.Fatalf("mid-capture lock = (len=%d, err=%v), want (0, errDesktopLocked)", len(raw), err)
+		}
+	})
+
+	t.Run("canceled capture holds semaphore until helper replies", func(t *testing.T) {
+		gateDir := t.TempDir()
+		releaseFile := filepath.Join(gateDir, "release")
+		logPath := filepath.Join(gateDir, "commands.log")
+		scriptPath := filepath.Join(gateDir, "fake-capture-slow.sh")
+		script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *'"capture_frame"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      (
+        while [ ! -f "` + releaseFile + `" ]; do sleep 0.02; done
+        printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      ) &
+      ;;
+  esac
+done
+wait
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		darwinCaptureDesktopReady = func() error { return nil }
+		watcher := newWindowShareWatcher(scriptPath, nil)
+		defer watcher.close()
+
+		// Fill both concurrency slots and cancel both caller contexts while helper is still blocked.
+		ctx1, cancel1 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel1()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel2()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _, _, _ = watcher.captureFrame(ctx1, 701, 4242, 960, 70)
+		}()
+		go func() {
+			defer wg.Done()
+			_, _, _, _ = watcher.captureFrame(ctx2, 702, 4242, 960, 70)
+		}()
+		wg.Wait()
+
+		// Wait until helper has received the 2 in-flight requests.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if raw, err := os.ReadFile(logPath); err == nil && strings.Count(string(raw), `"capture_frame"`) >= 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// A 3rd capture MUST fail with DeadlineExceeded while the 2 helper tasks remain in flight.
+		ctx3, cancel3 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel3()
+		if _, _, _, err := watcher.captureFrame(ctx3, 703, 4242, 960, 70); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("3rd capture while 2 helper tasks in flight = %v, want DeadlineExceeded", err)
+		}
+
+		// Release the helper replies; once they finish, the semaphore frees and a new capture succeeds.
+		if err := os.WriteFile(releaseFile, []byte("go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx4, cancel4 := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel4()
+		data, w, h, err := watcher.captureFrame(ctx4, 704, 4242, 960, 70)
+		if err != nil || w != 320 || h != 200 || len(data) != 3 {
+			t.Fatalf("capture after helper reply = (len=%d, %dx%d, err=%v), want 3 bytes 320x200", len(data), w, h, err)
+		}
+	})
+
+	t.Run("legacy helper without capture_frame capability marker reports false and fails fast", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "legacy.log")
+		scriptPath := filepath.Join(t.TempDir(), "legacy-window-share.sh")
+		// Even a short "capture_frame" literal without the >15-byte capability marker must fail closed.
+		script := "#!/bin/sh\n# capture_frame\necho spawned >> \"" + logPath + "\"\nwhile IFS= read -r line; do :; done\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		darwinCaptureDesktopReady = func() error { return nil }
+		watcher := newWindowShareWatcher(scriptPath, nil)
+		defer watcher.close()
+
+		if watcher.canCaptureFrame() {
+			t.Fatal("legacy helper without capture_frame marker reported canCaptureFrame=true")
+		}
+		if _, _, _, err := watcher.captureFrame(context.Background(), 777, 4242, 960, 70); err == nil {
+			t.Fatal("legacy helper unexpectedly succeeded captureFrame")
+		}
+		if _, err := os.Stat(logPath); err == nil {
+			t.Fatal("legacy helper should not be spawned by captureFrame")
+		}
+	})
+
+	t.Run("wedged helper hits waiter deadline, clears pendingFrames, recycles helper, and recovers", func(t *testing.T) {
+		origWait := windowShareCaptureWaitLimit
+		windowShareCaptureWaitLimit = 120 * time.Millisecond
+		t.Cleanup(func() { windowShareCaptureWaitLimit = origWait })
+
+		gateDir := t.TempDir()
+		unwedgeFile := filepath.Join(gateDir, "unwedge")
+		scriptPath := filepath.Join(gateDir, "wedged-capture.sh")
+		script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  case "$line" in
+    *'"capture_frame"'*)
+      if [ -f "` + unwedgeFile + `" ]; then
+        id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+        printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      fi
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		darwinCaptureDesktopReady = func() error { return nil }
+		watcher := newWindowShareWatcher(scriptPath, nil)
+		defer watcher.close()
+
+		ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel1()
+		if _, _, _, err := watcher.captureFrame(ctx1, 801, 4242, 960, 70); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wedged captureFrame err = %v, want DeadlineExceeded", err)
+		}
+		stuckPID := watcher.helperPID()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			watcher.mu.Lock()
+			pending := len(watcher.pendingFrames)
+			inFlight := len(watcher.captureSem)
+			cmdNil := watcher.cmd == nil
+			watcher.mu.Unlock()
+			if pending == 0 && inFlight == 0 && cmdNil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		watcher.mu.Lock()
+		if len(watcher.pendingFrames) != 0 || len(watcher.captureSem) != 0 || watcher.cmd != nil {
+			watcher.mu.Unlock()
+			t.Fatalf("wedged helper not recycled cleanly: pending=%d sem=%d cmdNil=%v", len(watcher.pendingFrames), len(watcher.captureSem), watcher.cmd == nil)
+		}
+		watcher.mu.Unlock()
+
+		if err := os.WriteFile(unwedgeFile, []byte("ok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel2()
+		data, w, h, err := watcher.captureFrame(ctx2, 802, 4242, 960, 70)
+		if err != nil || w != 320 || h != 200 || len(data) != 3 {
+			t.Fatalf("recovered captureFrame = (len=%d, %dx%d, err=%v), want 3 bytes 320x200", len(data), w, h, err)
+		}
+		if newPID := watcher.helperPID(); stuckPID != 0 && newPID == stuckPID {
+			t.Fatalf("expected fresh helper PID after recycle, still got %d", newPID)
+		}
+	})
+}
+
+func TestWindowShareWedgedHelperRecyclePreservesManagerPausedDesktopViewport(t *testing.T) {
+	origWait := windowShareCaptureWaitLimit
+	windowShareCaptureWaitLimit = 120 * time.Millisecond
+	t.Cleanup(func() { windowShareCaptureWaitLimit = origWait })
+	origReady := darwinCaptureDesktopReady
+	darwinCaptureDesktopReady = func() error { return nil }
+	t.Cleanup(func() { darwinCaptureDesktopReady = origReady })
+
+	gateDir := t.TempDir()
+	logPath := filepath.Join(gateDir, "commands.log")
+	unwedgeFile := filepath.Join(gateDir, "unwedge")
+	scriptPath := filepath.Join(gateDir, "wedged-manager-helper.sh")
+	script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  printf '%s\n' "$$:$line" >> "` + logPath + `"
+  case "$line" in
+    *'"capture_frame"'*)
+      if [ -f "` + unwedgeFile + `" ]; then
+        id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+        printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      fi
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) < 4 {
-		t.Fatalf("expected >=4 helper commands, got %d:\n%s", len(lines), string(raw))
+
+	b, m, op, run := testLiveViewportFixture(t)
+	m.options.WindowShareHelperPath = scriptPath
+	watcher := m.sharedWindowShare()
+	if watcher == nil {
+		t.Fatal("expected sharedWindowShare watcher")
 	}
-	if lines[0] != `{"pip_visible":false}` {
-		t.Fatalf("first command = %q, want {\"pip_visible\":false}", lines[0])
+	defer watcher.close()
+
+	m.recordComputerUseWindow(op, 4242, "com.apple.TextEdit", "TextEdit", 901)
+	watcher.watchWindowForTask(op.label, 901, 4242, "TextEdit", "com.apple.TextEdit")
+
+	// Pause the desktop operation via mobile control.
+	wPause := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "pause",
+	}, true)
+	if wPause.Code != http.StatusOK || !op.pauseGate.IsPaused() {
+		t.Fatalf("pause control = (%d, paused=%v), want (200, true)", wPause.Code, op.pauseGate.IsPaused())
 	}
-	if !strings.Contains(lines[1], `"watch":777`) {
-		t.Fatalf("second command = %q, want watch 777", lines[1])
+	stuckPID := watcher.helperPID()
+	if stuckPID == 0 {
+		t.Fatal("expected active helper PID before recycle")
 	}
-	if lines[2] != `{"pip_visible":true}` || lines[3] != `{"pip_visible":false}` {
-		t.Fatalf("subsequent pip_visible commands = %q, %q", lines[2], lines[3])
+
+	// Trigger wedged capture timeout -> intentional recycle.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel1()
+	if _, _, _, err := watcher.captureFrame(ctx1, 901, 4242, 960, 70); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wedged captureFrame err = %v, want DeadlineExceeded", err)
 	}
+
+	// Wait until the watcher recycles to a fresh PID and replays watch + paused state.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		newPID := watcher.helperPID()
+		raw, _ := os.ReadFile(logPath)
+		if newPID != 0 && newPID != stuckPID &&
+			strings.Count(string(raw), `"watch":901`) >= 2 &&
+			strings.Count(string(raw), `"paused":true`) >= 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if newPID := watcher.helperPID(); newPID == 0 || newPID == stuckPID {
+		raw, _ := os.ReadFile(logPath)
+		t.Fatalf("expected helper to restart with new PID (was %d, now %d):\n%s", stuckPID, newPID, string(raw))
+	}
+
+	// Manager window tracking, viewport session, and pauseGate MUST remain intact.
+	if snap := op.viewportSnapshot(); snap.source != liveViewportSourceDesktopWindow || snap.windowID != 901 {
+		t.Fatalf("desktop viewport wiped on intentional recycle: %+v", snap)
+	}
+	if !op.pauseGate.IsPaused() {
+		t.Fatal("pauseGate was unexpectedly unpaused during intentional helper recycle")
+	}
+	wDiscover := postBridge(b, "/live-viewport", liveViewportRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", Runs: []takeoverRun{run},
+	}, true)
+	var resp liveViewportResponse
+	if wDiscover.Code != http.StatusOK || json.Unmarshal(wDiscover.Body.Bytes(), &resp) != nil || resp.Viewport == nil || !resp.Viewport.Paused || !resp.Viewport.CanObserveFrame {
+		t.Fatalf("discovery after recycle = (%d, %+v), want paused observable desktop viewport", wDiscover.Code, resp.Viewport)
+	}
+
+	// Unwedge and verify capture succeeds seamlessly.
+	if err := os.WriteFile(unwedgeFile, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	if _, w, h, err := watcher.captureFrame(ctx2, 901, 4242, 960, 70); err != nil || w != 320 || h != 200 {
+		t.Fatalf("capture after intentional recycle = (%dx%d, %v), want 320x200", w, h, err)
+	}
+}
+
+func TestLiveViewportDesktopWindowDiscoveryCaptureNormalizeAndPauseSync(t *testing.T) {
+	origReady := darwinCaptureDesktopReady
+	darwinCaptureDesktopReady = func() error { return nil }
+	t.Cleanup(func() { darwinCaptureDesktopReady = origReady })
+
+	largeJPEG := makeTestJPEG(t, 1280, 720, color.RGBA{R: 40, G: 110, B: 200, A: 255})
+	largeB64 := base64.StdEncoding.EncodeToString(largeJPEG)
+	logPath := filepath.Join(t.TempDir(), "bridge-commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "bridge-capture.sh")
+	script := `#!/bin/sh
+# ` + windowShareCaptureFrameMarker + `
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *'"capture_frame"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"frame_result":{"id":"%s","width":1280,"height":720,"jpeg_base64":"` + largeB64 + `"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	b, m, op, run := testLiveViewportFixture(t)
+	m.options.WindowShareHelperPath = scriptPath
+
+	// Pausing while no watcher is started must NOT lazily allocate m.windowShare.
+	op.recordViewportAgentBrowser(&nativeBrowser{done: make(chan struct{})}, nil)
+	wBrowserPause := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "pause",
+	}, true)
+	if wBrowserPause.Code != http.StatusOK {
+		t.Fatalf("browser pause = %d, want 200", wBrowserPause.Code)
+	}
+	if m.sharedWindowShareIfStarted() != nil {
+		t.Fatal("syncWindowSharePaused must not allocate windowShareWatcher when unstarted")
+	}
+	_ = postBridge(b, "/live-viewport/control", liveViewportControlRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "resume",
+	}, true)
+
+	// Switch to desktop_window: discovery reports canObserveFrame=true via binary probe,
+	// frame capture routes through watcher.captureFrame + normalizeLiveViewportJPEG (1280x720 -> 640x360),
+	// and subsequent pause control syncs {"paused":true} to the started watcher.
+	m.recordComputerUseWindow(op, 5151, "com.apple.Calculator", "Calculator", 999)
+	wMeta := postBridge(b, "/live-viewport", liveViewportRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", Runs: []takeoverRun{run},
+	}, true)
+	var resp liveViewportResponse
+	if wMeta.Code != http.StatusOK || json.Unmarshal(wMeta.Body.Bytes(), &resp) != nil || resp.Viewport == nil || !resp.Viewport.CanObserveFrame {
+		t.Fatalf("desktop_window discovery = (%d, %+v), want canObserveFrame=true", wMeta.Code, resp.Viewport)
+	}
+
+	wFrame := postBridge(b, "/live-viewport/frame", liveViewportFrameRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, MaxWidth: 640, Quality: 70,
+	}, true)
+	if wFrame.Code != http.StatusOK {
+		t.Fatalf("desktop_window frame status = %d, want 200", wFrame.Code)
+	}
+	if wFrame.Header().Get("X-Frame-Width") != "640" || wFrame.Header().Get("X-Frame-Height") != "360" {
+		t.Fatalf("expected normalized 640x360 frame, got %sx%s", wFrame.Header().Get("X-Frame-Width"), wFrame.Header().Get("X-Frame-Height"))
+	}
+	t.Cleanup(func() {
+		if w := m.sharedWindowShareIfStarted(); w != nil {
+			w.close()
+		}
+	})
+
+	wDesktopPause := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: op.viewportSessionID, Runs: []takeoverRun{run}, Action: "pause",
+	}, true)
+	if wDesktopPause.Code != http.StatusOK {
+		t.Fatalf("desktop_window pause = %d, want 200", wDesktopPause.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(logPath); err == nil && strings.Contains(string(raw), `"paused":true`) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, _ := os.ReadFile(logPath)
+	t.Fatalf("expected synced paused:true command in helper log:\n%s", string(raw))
 }

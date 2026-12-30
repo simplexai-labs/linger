@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -717,5 +716,285 @@ func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
 	if got := evalMain(`window.__rowClicks`); got != 0 {
 		t.Fatalf("scrolled inner list unexpectedly received click: %.0f", got)
 	}
-	_ = fmt.Sprintf("verified real browser same-size layout guards")
+
+	// 6. Shadow DOM button overlapping light-DOM backdrop -> tap succeeds (no false 409 from compareDocumentPosition bit 1).
+	evalMain(`(() => {
+		window.__shadowClicks = 0;
+		const host = document.createElement("div");
+		host.style.cssText = "position:fixed;left:320px;top:40px;width:120px;height:44px;z-index:20;";
+		const sr = host.attachShadow({mode: "open"});
+		const btn = document.createElement("button");
+		btn.style.cssText = "width:120px;height:44px;display:block;";
+		btn.textContent = "Shadow";
+		btn.onclick = () => window.__shadowClicks++;
+		sr.appendChild(btn);
+		document.body.appendChild(host);
+		return 1;
+	})()`)
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 6 (shadow dom): %v", err)
+	}
+	shadowX, shadowY := 380.0/599.0, 62.0/399.0
+	if err := page.input(ctx, "tap", shadowX, shadowY, 0, 0, ""); err != nil {
+		t.Fatalf("tap on Shadow DOM button got %v, want nil", err)
+	}
+	if got := evalMain(`window.__shadowClicks`); got != 1 {
+		t.Fatalf("Shadow DOM button clicks = %.0f, want 1", got)
+	}
+
+	// 7. Interactive opacity:0 input overlay (custom checkbox / file input pattern) -> tap succeeds via hitTestable.
+	evalMain(`(() => {
+		window.__opaque0Clicks = 0;
+		const wrap = document.createElement("div");
+		wrap.style.cssText = "position:fixed;left:320px;top:110px;width:120px;height:44px;background:#eef;z-index:20;";
+		const cb = document.createElement("input");
+		cb.type = "checkbox";
+		cb.style.cssText = "position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer;";
+		cb.onclick = () => window.__opaque0Clicks++;
+		wrap.appendChild(cb);
+		document.body.appendChild(wrap);
+		return 1;
+	})()`)
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 7 (opacity 0): %v", err)
+	}
+	op0X, op0Y := 380.0/599.0, 132.0/399.0
+	if err := page.input(ctx, "tap", op0X, op0Y, 0, 0, ""); err != nil {
+		t.Fatalf("tap on opacity:0 input got %v, want nil", err)
+	}
+	if got := evalMain(`window.__opaque0Clicks`); got != 1 {
+		t.Fatalf("opacity:0 input clicks = %.0f, want 1", got)
+	}
+
+	// 8. Visible [role="dialog"] modal rendered over light-DOM page -> tap on modal button succeeds
+	// without ord inversion against <html>/<body>.
+	evalMain(`(() => {
+		window.__modalClicks = 0;
+		const dlg = document.createElement("div");
+		dlg.setAttribute("role", "dialog");
+		dlg.setAttribute("aria-modal", "true");
+		dlg.style.cssText = "position:fixed;left:280px;top:180px;width:220px;height:120px;background:#fff;border:2px solid #222;z-index:2000;";
+		const btn = document.createElement("button");
+		btn.style.cssText = "position:absolute;left:30px;top:36px;width:160px;height:44px;display:block;";
+		btn.textContent = "Confirm";
+		btn.onclick = () => window.__modalClicks++;
+		dlg.appendChild(btn);
+		document.body.appendChild(dlg);
+		return 1;
+	})()`)
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 8 (visible dialog): %v", err)
+	}
+	modalX, modalY := 390.0/599.0, 238.0/399.0
+	if err := page.input(ctx, "tap", modalX, modalY, 0, 0, ""); err != nil {
+		t.Fatalf("tap on visible [role=dialog] button got %v, want nil", err)
+	}
+	if got := evalMain(`window.__modalClicks`); got != 1 {
+		t.Fatalf("visible [role=dialog] button clicks = %.0f, want 1", got)
+	}
+
+	// 9. SPA #root painting (0.1, 0.1) with >8,000 off-screen nodes, >512 off-screen
+	// buttons, AND >250 visible background buttons must NOT starve either:
+	// (a) an in-#root non-ARIA centered portal (where #root has <=64 direct children)
+	//     holding a nested <svg> + off-grid 3-deep <span>, or
+	// (b) a sibling [role="dialog"] positioned off-grid with a Shadow DOM control.
+	evalMain(`(() => {
+		window.__deepClicks = 0;
+		window.__deepDlgClicks = 0;
+		const appRoot = document.createElement("div");
+		appRoot.id = "root";
+		appRoot.style.cssText = "position:fixed;inset:0;z-index:2500;background:rgba(0,0,0,0.02);";
+		const offscreen = document.createElement("div");
+		offscreen.style.cssText = "position:absolute;left:0;top:-5000px;width:100px;height:100px;";
+		for (let i = 0; i < 600; i++) {
+			const b = document.createElement("button");
+			b.textContent = "off";
+			offscreen.appendChild(b);
+		}
+		for (let i = 0; i < 8200; i++) {
+			offscreen.appendChild(document.createElement("div"));
+		}
+		appRoot.appendChild(offscreen);
+
+		// Dense visible background interactive controls behind the modal/portal.
+		const denseBg = document.createElement("div");
+		denseBg.style.cssText = "position:fixed;left:0;top:0;width:200px;height:200px;z-index:2501;overflow:hidden;";
+		for (let i = 0; i < 260; i++) {
+			const b = document.createElement("button");
+			b.style.cssText = "width:10px;height:10px;padding:0;margin:0;";
+			const s = document.createElement("span");
+			const t = document.createElement("span");
+			t.textContent = "x";
+			s.appendChild(t);
+			b.appendChild(s);
+			denseBg.appendChild(b);
+		}
+		appRoot.appendChild(denseBg);
+
+		// Non-ARIA centered portal mounted INSIDE #root (so #root has only 3 direct children <= 64).
+		const portal = document.createElement("div");
+		portal.style.cssText = "position:fixed;left:240px;top:140px;width:280px;height:180px;background:#fff;z-index:3000;";
+		const btn = document.createElement("button");
+		btn.style.cssText = "position:absolute;left:20px;top:20px;width:220px;height:56px;display:flex;align-items:center;justify-content:center;";
+		btn.onclick = () => window.__deepClicks++;
+		const outerSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+		outerSvg.setAttribute("width", "120");
+		outerSvg.setAttribute("height", "40");
+		const innerSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+		innerSvg.setAttribute("width", "120");
+		innerSvg.setAttribute("height", "40");
+		const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+		rect.setAttribute("width", "120");
+		rect.setAttribute("height", "40");
+		rect.setAttribute("role", "button");
+		innerSvg.appendChild(rect);
+		outerSvg.appendChild(innerSvg);
+		btn.appendChild(outerSvg);
+		portal.appendChild(btn);
+
+		// 3-deep clickable non-interactive <div> inside the in-#root portal positioned strictly
+		// off the 5x5 grid (x=[340..390], y=[225..255]) so only near-container seed-walk records it.
+		const w1 = document.createElement("div");
+		w1.style.cssText = "position:absolute;left:100px;top:85px;width:50px;height:30px;";
+		const w2 = document.createElement("div");
+		w2.style.cssText = "width:100%;height:100%;";
+		const w3 = document.createElement("div");
+		w3.style.cssText = "width:100%;height:100%;background:#ddd;";
+		const w4 = document.createElement("span");
+		w4.textContent = "Deep";
+		w4.style.cssText = "display:block;width:100%;height:100%;";
+		w4.onclick = () => window.__deepClicks++;
+		w3.appendChild(w4);
+		w2.appendChild(w3);
+		w1.appendChild(w2);
+		portal.appendChild(w1);
+		appRoot.appendChild(portal);
+		document.body.insertBefore(appRoot, document.body.firstChild);
+
+		// Sibling [role="dialog"] positioned strictly off the 5x5 grid (x=[85..160],
+		// y=[215..265]) containing a Shadow DOM control, so only the dedicated
+		// dialog pass can record it without being starved by #root.
+		const dlg = document.createElement("div");
+		dlg.setAttribute("role", "dialog");
+		dlg.style.cssText = "position:fixed;left:85px;top:215px;width:75px;height:50px;background:#fff;z-index:3100;";
+		const host = document.createElement("div");
+		host.style.cssText = "position:absolute;left:5px;top:5px;width:65px;height:40px;";
+		const sr = host.attachShadow({mode: "open"});
+		const sBtn = document.createElement("div");
+		sBtn.style.cssText = "width:100%;height:100%;background:#cfe;";
+		sBtn.onclick = () => window.__deepDlgClicks++;
+		sr.appendChild(sBtn);
+		dlg.appendChild(host);
+		document.body.appendChild(dlg);
+		return 1;
+	})()`)
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 9a (SPA #root + non-ARIA portal + dialog): %v", err)
+	}
+	// Tap nested <svg> inside non-ARIA portal.
+	if err := page.input(ctx, "tap", 370.0/599.0, 188.0/399.0, 0, 0, ""); err != nil {
+		t.Fatalf("tap on deep-DOM nested-svg portal button got %v, want nil", err)
+	}
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 9b (3-deep portal label): %v", err)
+	}
+	// Tap 3-deep <span> off-grid inside non-ARIA portal.
+	if err := page.input(ctx, "tap", 365.0/599.0, 240.0/399.0, 0, 0, ""); err != nil {
+		t.Fatalf("tap on 3-deep label inside non-ARIA portal got %v, want nil", err)
+	}
+	if got := evalMain(`window.__deepClicks`); got != 2 {
+		t.Fatalf("deep-DOM portal clicks = %.0f, want 2", got)
+	}
+	if _, err := page.frame(ctx); err != nil {
+		t.Fatalf("frame 9c (off-grid dialog Shadow DOM): %v", err)
+	}
+	// Tap Shadow DOM control inside sibling [role="dialog"] not starved by #root.
+	if err := page.input(ctx, "tap", 122.0/599.0, 240.0/399.0, 0, 0, ""); err != nil {
+		t.Fatalf("tap on Shadow DOM control inside dialog got %v, want nil", err)
+	}
+	if got := evalMain(`window.__deepDlgClicks`); got != 1 {
+		t.Fatalf("dialog Shadow DOM clicks = %.0f, want 1", got)
+	}
+}
+
+func TestTakeoverPageEscapeKeyDispatchWithoutFocusAndNoKeyReadyRearm(t *testing.T) {
+	var mu sync.Mutex
+	var keyEvents []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer socket.Close()
+		for {
+			var command struct {
+				ID                uint64
+				Method, SessionID string
+				Params            map[string]any
+			}
+			if socket.ReadJSON(&command) != nil {
+				return
+			}
+			var result any
+			switch command.Method {
+			case "Target.getTargets":
+				result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "targetId": "tab", "url": "https://app.example", "attached": true}}}
+			case "Page.getFrameTree":
+				result = map[string]any{"frameTree": map[string]any{"frame": map[string]string{"id": "tab", "loaderId": "doc", "url": "https://app.example", "securityOrigin": "https://app.example"}}}
+			case "Page.getLayoutMetrics":
+				result = map[string]any{
+					"cssVisualViewport": map[string]any{"clientWidth": 600, "clientHeight": 400, "pageY": 0, "scale": 1},
+					"cssContentSize":    map[string]any{"width": 600, "height": 800},
+				}
+			case "Input.dispatchKeyEvent":
+				mu.Lock()
+				keyEvents = append(keyEvents, command.Params)
+				mu.Unlock()
+				result = map[string]any{}
+			default:
+				t.Errorf("unexpected CDP command during escape: %s", command.Method)
+				return
+			}
+			if socket.WriteJSON(map[string]any{"id": command.ID, "sessionId": command.SessionID, "result": result}) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &takeoverPage{
+		origin:    "https://app.example",
+		targetID:  "tab",
+		sessionID: "session",
+		ws:        ws,
+		focus:     "", // No editable control focused; escape must still dispatch.
+		seen: takeoverView{
+			ClientWidth: 600, ClientHeight: 400, Scale: 1, loader: "doc", url: "https://app.example", contentWidth: 600, contentHeight: 800,
+		},
+	}
+	defer page.close()
+
+	newFocus, keepReady, err := page.keyInputKeepFocus(t.Context(), "escape", "")
+	if err != nil {
+		t.Fatalf("escape dispatch failed: %v", err)
+	}
+	if newFocus != "" || keepReady {
+		t.Fatalf("escape returned (focus=%q, keepReady=%v), want (\"\", false)", newFocus, keepReady)
+	}
+	mu.Lock()
+	gotEvents := append([]map[string]any(nil), keyEvents...)
+	mu.Unlock()
+	if len(gotEvents) != 2 {
+		t.Fatalf("escape dispatched %d key events, want 2 (keyDown + keyUp)", len(gotEvents))
+	}
+	for i, wantType := range []string{"keyDown", "keyUp"} {
+		ev := gotEvents[i]
+		if ev["type"] != wantType || ev["key"] != "Escape" || ev["windowsVirtualKeyCode"] != float64(27) {
+			t.Fatalf("event[%d] = %+v, want type=%s key=Escape code=27", i, ev, wantType)
+		}
+	}
 }

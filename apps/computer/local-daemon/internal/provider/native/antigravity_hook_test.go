@@ -391,10 +391,7 @@ func TestAntigravityPreToolUseMatchers(t *testing.T) {
 				t.Errorf("%s missing matcher in hook command %q", goos, cmd)
 			}
 		}
-		want := []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"}
-		if goos != "windows" {
-			want = append(want, "run_command")
-		}
+		want := []string{"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "run_command"}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s matchers = %v, want %v", goos, got, want)
 		}

@@ -72,7 +72,9 @@ func (op *operation) acquireViewportCaptureSlot(ctx context.Context) (func(), er
 }
 
 func (op *operation) takeoverRunKey() takeoverRun {
+	op.mu.Lock()
 	s := op.spec
+	op.mu.Unlock()
 	return takeoverRun{
 		RunID:        s.ExecutionRunRef,
 		ContextKey:   s.ScopeID,
@@ -145,7 +147,7 @@ func (op *operation) recordViewportAgentBrowser(nb *nativeBrowser, proxy *native
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if sourceChanged {
-		op.clearCachedViewportFrame()
+		op.bumpViewportPageGen()
 	}
 }
 
@@ -234,7 +236,7 @@ func (op *operation) recordViewportDesktopWindow(pid int, bundleID, appName stri
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if sourceChanged {
-		op.clearCachedViewportFrame()
+		op.bumpViewportPageGen()
 	}
 }
 

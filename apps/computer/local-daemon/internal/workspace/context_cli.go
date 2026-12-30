@@ -64,6 +64,7 @@ func codexContextCLIArgsForOS(environment map[string]string, goos string) []stri
 		for _, entry := range WindowsAgentDefaultEnv {
 			appendKey(entry.Key)
 		}
+		appendKey("GIT_CONFIG_NOSYSTEM")
 	}
 	return args
 }

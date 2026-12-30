@@ -26,11 +26,7 @@ import {
   PERSONALITY_SPEC_COMPACT,
   PERSONALITY_SPEC_MINIMAL,
 } from "../../prompt/personality-spec.js";
-import {
-  PERSONAL_CONTEXT_METHOD_STATIC,
-  renderConnectedAppContextSources,
-} from "../../prompt/personal-context-method.js";
-import { webSearchProvidersLine } from "../../prompt/connected-apps.js";
+import { PERSONAL_CONTEXT_METHOD_STATIC } from "../../prompt/personal-context-method.js";
 import {
   PERSONAL_KNOWLEDGE_AND_CONTEXT_MINIMAL,
   PERSONAL_KNOWLEDGE_POLICY,
@@ -46,11 +42,11 @@ interface ExecutionContextDeveloperInstructionsCommonInput {
   readonly sponsor: AgentSponsorIdentity;
   /** TeamHub has a Composio API key, so the connected app commands work. */
   readonly connectedApps: boolean;
-  /** Keys of the apps with an account granted to this Agent. */
-  readonly connectedAppKeys: readonly string[];
-  /** Keys of every catalog app the Human can connect. */
-  readonly connectableAppKeys: readonly string[];
-  /** IDs of web search backends with a usable saved API key. */
+  /** Keys of the apps with an account granted to this Agent (delivered via turn context). */
+  readonly connectedAppKeys?: readonly string[];
+  /** Keys of every catalog app the Human can connect (delivered via turn context). */
+  readonly connectableAppKeys?: readonly string[];
+  /** IDs of web search backends with a usable saved API key (delivered via turn context). */
   readonly webSearchKeyBackends?: readonly string[];
   /** Selected 3-tier prompt sizing for the placed Runtime model. */
   readonly instructionTier: InstructionTier;
@@ -113,8 +109,12 @@ export function assembleExecutionContextDeveloperInstructions(
         ? { roomChannel: input.roomChannel }
         : {}),
       connectedApps: input.connectedApps,
-      connectedAppKeys: input.connectedAppKeys,
-      connectableAppKeys: input.connectableAppKeys,
+      ...(input.connectedAppKeys
+        ? { connectedAppKeys: input.connectedAppKeys }
+        : {}),
+      ...(input.connectableAppKeys
+        ? { connectableAppKeys: input.connectableAppKeys }
+        : {}),
       ...(input.webSearchKeyBackends?.length
         ? { webSearchKeyBackends: input.webSearchKeyBackends }
         : {}),
@@ -157,13 +157,6 @@ export function assembleExecutionContextDeveloperInstructions(
     if (input.taskSkills?.length) {
       dynamicParts.push(renderTaskSkillReminder(input.taskSkills));
     }
-    const appSources = renderConnectedAppContextSources(
-      input.connectedApps,
-      input.connectedAppKeys,
-    );
-    if (appSources) dynamicParts.push(appSources);
-    const webSearchLine = webSearchProvidersLine(input.webSearchKeyBackends);
-    if (webSearchLine) dynamicParts.push(webSearchLine);
   }
   return {
     static: staticParts.join("\n\n"),

@@ -72,7 +72,7 @@ export function SettingsPageHeader({
   title,
 }: {
   actions?: ReactNode;
-  title: string;
+  title: ReactNode;
 }) {
   return (
     <header>

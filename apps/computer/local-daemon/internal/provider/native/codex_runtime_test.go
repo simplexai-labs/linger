@@ -1089,8 +1089,22 @@ func TestCodexThreadRunsTheShellTextHookBeforeShellCommands(t *testing.T) {
 		t.Fatalf("outcome = %+v", out)
 	}
 	config, _ := fake.requests("thread/start")[0]["params"].(map[string]any)["config"].(map[string]any)
-	hooks, _ := json.Marshal(config["hooks"])
-	found := strings.Contains(string(hooks), `"PreToolUse":[{"hooks":[{"command":"'/opt/linger/linger-computer-daemon' shell-text-hook"`) && strings.Contains(string(hooks), `"matcher":"^Bash$"`)
+	hooksRaw, _ := json.Marshal(config["hooks"])
+	var parsedHooks struct {
+		PreToolUse []struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command        string `json:"command"`
+				CommandWindows string `json:"commandWindows"`
+			} `json:"hooks"`
+		} `json:"PreToolUse"`
+	}
+	_ = json.Unmarshal(hooksRaw, &parsedHooks)
+	found := len(parsedHooks.PreToolUse) == 1 &&
+		parsedHooks.PreToolUse[0].Matcher == "^Bash$" &&
+		len(parsedHooks.PreToolUse[0].Hooks) == 1 &&
+		parsedHooks.PreToolUse[0].Hooks[0].Command == "'/opt/linger/linger-computer-daemon' shell-text-hook" &&
+		parsedHooks.PreToolUse[0].Hooks[0].CommandWindows == "& '/opt/linger/linger-computer-daemon' shell-text-hook --shell powershell; exit $LASTEXITCODE"
 	if !found || config["bypass_hook_trust"] != true {
 		t.Fatalf("config = %v", config)
 	}

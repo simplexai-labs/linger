@@ -134,7 +134,7 @@ describe("DesktopIMessageCard", () => {
       }),
     );
     expect(
-      screen.getByRole("img", { name: "QR code to message Another Me" }),
+      screen.getByRole("img", { name: "QR code to message Linger" }),
     ).toBeVisible();
     expect(
       screen.getByText(
@@ -175,7 +175,7 @@ describe("DesktopIMessageCard", () => {
     );
     expect(screen.getByText("+14155550100")).toBeVisible();
     expect(
-      screen.queryByRole("img", { name: "QR code to message Another Me" }),
+      screen.queryByRole("img", { name: "QR code to message Linger" }),
     ).toBeNull();
   });
 
@@ -217,7 +217,7 @@ describe("DesktopIMessageCard", () => {
     expect(screen.getByText("+14155550100")).toBeVisible();
     expect(api.act).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByRole("img", { name: "QR code to message Another Me" }),
+      screen.queryByRole("img", { name: "QR code to message Linger" }),
     ).toBeNull();
   });
 
@@ -287,7 +287,7 @@ describe("DesktopIMessageCard", () => {
       }),
     );
     expect(
-      screen.getByRole("img", { name: "QR code to message Another Me" }),
+      screen.getByRole("img", { name: "QR code to message Linger" }),
     ).toBeVisible();
 
     act(() =>
@@ -299,7 +299,7 @@ describe("DesktopIMessageCard", () => {
     );
     expect(screen.getByText("me@icloud.com")).toBeVisible();
     expect(
-      screen.queryByRole("img", { name: "QR code to message Another Me" }),
+      screen.queryByRole("img", { name: "QR code to message Linger" }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Add sender" })).toBeVisible();
   });
@@ -328,9 +328,7 @@ describe("DesktopIMessageCard", () => {
       screen.getByText("Sign in to Linger to use iMessage."),
     ).toBeVisible();
     act(() => push({ ...STATUS, enabled: true, bridge: "no_another_me" }));
-    expect(
-      screen.getByText("Set up Another Me to use iMessage."),
-    ).toBeVisible();
+    expect(screen.getByText("Set up Linger to use iMessage.")).toBeVisible();
     act(() =>
       push({
         ...STATUS,
@@ -368,7 +366,7 @@ describe("DesktopIMessageCard", () => {
     );
     expect(
       screen.getByText(
-        "This is Another Me's own Apple ID. Remove it and add the number you message from.",
+        "This is Linger's own Apple ID. Remove it and add the number you message from.",
       ),
     ).toBeVisible();
   });
@@ -402,7 +400,7 @@ describe("DesktopIMessageCard", () => {
     // Normalized phone matching warns even when iMessageAccount includes formatting chars.
     expect(
       await screen.findByText(
-        "This is Another Me's own Apple ID. Remove it and add the number you message from.",
+        "This is Linger's own Apple ID. Remove it and add the number you message from.",
       ),
     ).toBeVisible();
 

@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -274,6 +275,148 @@ describe("ChannelsSettingsPage", () => {
     }
   });
 
+  it.each([
+    {
+      name: "a code only for scanning",
+      parts: [{ type: "qr", value: "https://example.org/pair" }],
+      env: [],
+      copy: 0,
+      settings: undefined,
+    },
+    {
+      name: "a code with a link and a saved token",
+      parts: [
+        { type: "qr", value: "https://example.org/pair" },
+        { type: "link", value: "https://example.org/pair" },
+      ],
+      env: [{ key: "DEMO_TOKEN" }],
+      copy: 1,
+      settings: "/t/test/settings/plugins?computer=mac&plugin=demo",
+    },
+  ])(
+    "offers what a local plugin supports for $name",
+    async ({ parts, env, copy, settings }) => {
+      const provider = "plugin.demo.chat";
+      const session = {
+        pairing_id: "pair_demo",
+        provider,
+        status: "waiting",
+        challenge: { type: "view", components: parts },
+      };
+      const api = {
+        GET: vi.fn(async (path: string) => ({
+          data: path.includes("/pairings/")
+            ? session
+            : { available: true, supported_providers: [], bindings: [] },
+        })),
+        POST: vi.fn(async () => ({ data: session })),
+      };
+      renderPage(api, "/t/test/settings/channels", [
+        {
+          computer_id: "mac",
+          status: "online",
+          local_plugins: [
+            {
+              id: "demo",
+              source: "local",
+              enabled: true,
+              fingerprint: "demo-fp",
+              allowed_env: env,
+              channels: [{ id: "chat", name: "Demo", status: "pairable" }],
+            },
+          ],
+        },
+      ]);
+      const toggle = await screen.findByRole("switch", { name: "Use Demo" });
+      await waitFor(() => expect(toggle).toBeEnabled());
+      fireEvent.click(toggle);
+      await screen.findByRole("img", { name: "Demo pairing QR code" });
+      expect(
+        screen.queryAllByRole("button", { name: "Copy link" }),
+      ).toHaveLength(copy);
+      expect(
+        screen
+          .queryByRole("link", { name: "Plugin settings" })
+          ?.getAttribute("href"),
+      ).toBe(settings);
+    },
+  );
+
+  it.each([
+    { name: "alone", rest: [], retry: true },
+    {
+      name: "beside a link",
+      rest: [{ type: "link", value: "https://example.org/pair" }],
+      retry: false,
+    },
+    {
+      name: "beside an input",
+      rest: [{ type: "input", label: "Number" }],
+      retry: false,
+    },
+  ])("offers a new attempt for an error $name: $retry", async (sample) => {
+    const provider = "plugin.demo.chat";
+    const view = (...components: object[]) => ({
+      data: {
+        pairing_id: "pair_demo",
+        provider,
+        status: "waiting",
+        challenge: { type: "view", components },
+      },
+    });
+    const refused = { type: "notice", tone: "error", label: "Refused" };
+    const api = {
+      GET: vi.fn(async (path: string) =>
+        path.includes("/pairings/")
+          ? view(refused, ...sample.rest)
+          : {
+              data: {
+                available: true,
+                supported_providers: [],
+                bindings: [
+                  {
+                    id: "imc_demo",
+                    provider,
+                    computer_id: "mac",
+                    enabled: true,
+                    runtime_status: "connected",
+                  },
+                ],
+              },
+            },
+      ),
+      POST: vi
+        .fn()
+        .mockResolvedValueOnce(view(refused, ...sample.rest))
+        .mockResolvedValue(view({ type: "notice", label: "Second attempt" })),
+    };
+    renderPage(api, `/t/test/settings/channels?open=${provider}`, [
+      {
+        computer_id: "mac",
+        display_name: "Studio",
+        status: "online",
+        local_plugins: [
+          {
+            id: "demo",
+            source: "local",
+            enabled: true,
+            fingerprint: "demo-fp",
+            channels: [{ id: "chat", name: "Demo", status: "pairable" }],
+          },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("Pair again on Studio.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByText("Refused")).toBeVisible();
+    const retry = screen.queryByRole("button", { name: "Try again" });
+    expect(Boolean(retry)).toBe(sample.retry);
+    if (!retry) return;
+    fireEvent.click(retry);
+    expect(await screen.findByText("Second attempt")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("renders an unknown server plugin and its browser challenge without opening it automatically", async () => {
     const api = {
       GET: vi.fn(async () => ({
@@ -452,14 +595,28 @@ describe("ChannelsSettingsPage", () => {
     expect(expand).toHaveAttribute("aria-expanded", "true");
     expect(expand).toHaveTextContent("bot_9@im.bot");
     for (const [label, id] of [
-      ["Another Me's account", "bot_9@im.bot"],
+      ["Linger's account", "bot_9@im.bot"],
       ["Only accepts messages from", "u_123@im.wechat"],
     ])
       expect(screen.getByText(label!).nextElementSibling).toHaveTextContent(
         id!,
       );
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const disconnect = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    disconnect();
+    const confirmation = within(
+      screen.getByRole("dialog", { name: "Disconnect WeChat?" }),
+    );
+    fireEvent.click(confirmation.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.DELETE).not.toHaveBeenCalled();
+    disconnect();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Disconnect",
+      }),
+    );
     await waitFor(() =>
       expect(api.DELETE).toHaveBeenCalledWith("/v0/channels/{provider}", {
         params: { path: { provider: "wechat" } },
@@ -569,9 +726,7 @@ describe("ChannelsSettingsPage", () => {
         "Enter the verification code shown in WeChat:",
       );
       expect(
-        screen.getByText(
-          "Scan with WeChat on your phone to link to Another Me.",
-        ),
+        screen.getByText("Scan with WeChat on your phone to link to Linger."),
       ).toBeVisible();
       const qr = screen.getByRole("img", { name: "WeChat pairing QR code" });
       expect(screen.getByRole("button", { name: "Copy link" })).toBeVisible();
@@ -669,9 +824,7 @@ describe("ChannelsSettingsPage", () => {
       ).toBeVisible();
 
       expect(
-        screen.getByText(
-          "Scan with Example on your phone to link to Another Me.",
-        ),
+        screen.getByText("Scan with Example on your phone to link to Linger."),
       ).toBeVisible();
       expect(screen.queryByPlaceholderText("Verification code")).toBeNull();
       await act(async () => {

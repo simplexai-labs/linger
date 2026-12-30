@@ -170,8 +170,14 @@ export function useVoiceDeviceChange(
     const changed = () => {
       const binding = refs.bindingRef.current;
       const room = refs.roomRef.current;
-      void listVoiceMicrophones().then((available) => {
-        if (!refs.mountedRef.current || binding !== refs.bindingRef.current)
+      // A failed refresh does not prove that the bound microphone is gone.
+      const listing = listVoiceMicrophones().catch(() => undefined);
+      void listing.then((available) => {
+        if (
+          !available ||
+          !refs.mountedRef.current ||
+          binding !== refs.bindingRef.current
+        )
           return;
         setDevices(available);
         if (!binding) return;

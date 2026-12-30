@@ -2717,6 +2717,18 @@ const stagePiComputerTools = async (root: string): Promise<void> => {
       "extensions/pi-tool-output-guard.mjs",
       path.join(computerRoot, "tools/pi-tool-output-guard.mjs"),
     ],
+    [
+      "extensions/pi-windows-path-guards.mjs",
+      path.join(computerRoot, "tools/pi-windows-path-guards.mjs"),
+    ],
+    [
+      "extensions/pi-windows-walk.mjs",
+      path.join(computerRoot, "tools/pi-windows-walk.mjs"),
+    ],
+    [
+      "extensions/pi-windows-grep.mjs",
+      path.join(computerRoot, "tools/pi-windows-grep.mjs"),
+    ],
     ...quickjs.map(
       (f) =>
         [

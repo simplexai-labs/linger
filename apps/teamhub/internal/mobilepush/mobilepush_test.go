@@ -82,15 +82,15 @@ func TestClassify(t *testing.T) {
 		{"the Human's own message", with(func(f *store.GetMobilePushMessageRow) { f.FromAgent = false }), phone, ""},
 		{"a runtime message", with(func(f *store.GetMobilePushMessageRow) { f.MessageKind = "agent_runtime" }), phone, ""},
 		{"a decision", with(func(f *store.GetMobilePushMessageRow) { f.HasDecision, f.DeciderActorIds = true, []string{human} }), phone, KindDecision},
-		{"a browser_takeover decision is suppressed to avoid dual push with VerificationAlerts", with(func(f *store.GetMobilePushMessageRow) {
-			f.HasDecision, f.DecisionKind, f.DeciderActorIds = true, "browser_takeover", []string{human}
-		}), phone, ""},
 		{"a filtered or settled decision card never falls through to reply push", with(func(f *store.GetMobilePushMessageRow) {
 			f.HasDecision, f.DeciderActorIds = true, nil
 		}), phone, ""},
 		{"a blocking search_key decision alerts", with(func(f *store.GetMobilePushMessageRow) {
-			f.HasDecision, f.DecisionKind, f.DeciderActorIds = true, "search_key", []string{human}
+			f.HasDecision, f.DeciderActorIds = true, []string{human}
 		}), phone, KindDecision},
+		{"a meeting notes message whose summary already settled ready is suppressed", with(func(f *store.GetMobilePushMessageRow) {
+			f.MeetingSummaryReady = true
+		}), phone, ""},
 		{"a decision bypasses per-room mute and global none", with(func(f *store.GetMobilePushMessageRow) {
 			f.FromDirectAgent, f.DirectHumanActorID, f.DeciderActorIds = false, "", []string{human}
 		}), withPhone(func(p *store.ListPushTargetsForRoomRow) {

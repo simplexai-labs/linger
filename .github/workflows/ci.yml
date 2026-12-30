@@ -587,7 +587,7 @@ jobs:
       - run: go test ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./cmd/linger-win-launcher ./internal/computercli ./internal/computerconfig ./internal/localmodels ./internal/process ./internal/platform/winprocess ./internal/platform/privatefs ./internal/platform/winupdate ./cmd/linger-computer-daemon
       - run: go test -v ./internal/provider -run '^TestWindowsAntigravityProbeUsesPrivateTempBase$'
       - run: go test -v ./internal/plugins -run '^(TestPackageExecutableNeedsExecuteBitsOnlyWhereTheHostHasThem|TestUnchangedDependenciesAreReadOnce)$'
-      - run: go test -v ./internal/linger/localtools -run '^(TestStartTakeoverWindowsNamedPipe|TestWindowsWindowShare|TestVerifyWindowsWindowOwner)'
+      - run: go test -v ./internal/linger/localtools -run '^(TestStartTakeoverWindowsNamedPipe|TestWindowsWindowShare|TestVerifyWindowsWindowOwner|TestWin32)'
       # A failed run saves unpruned; the next successful push prunes.
       - if: success() && github.event_name == 'push'
         run: |

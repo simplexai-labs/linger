@@ -131,26 +131,55 @@ func win32CurrentTickCount() uint32 {
 	return uint32(ret)
 }
 
+func win32LastInputTick() (uint32, bool) {
+	var info win32LastInputInfo
+	info.cbSize = uint32(unsafe.Sizeof(info))
+	ok, _, _ := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return 0, false
+	}
+	return info.dwTime, true
+}
+
+func (m *Manager) snapshotWindowsLastInputTick() (uint32, bool) {
+	return win32LastInputTick()
+}
+
 func (m *Manager) recordWindowsCuaSyntheticInput() {
 	if m == nil {
 		return
 	}
+	if tick, ok := win32LastInputTick(); ok {
+		m.recordSyntheticWindowsInput(time.Now(), tick)
+		return
+	}
 	m.recordSyntheticWindowsInput(time.Now(), win32CurrentTickCount())
+}
+
+func (m *Manager) recordWindowsCuaSyntheticInputIfAdvanced(beforeTick uint32, hadBefore bool) {
+	if m == nil {
+		return
+	}
+	afterTick, ok := win32LastInputTick()
+	if !ok {
+		return
+	}
+	if !hadBefore || afterTick != beforeTick {
+		m.recordSyntheticWindowsInput(time.Now(), afterTick)
+	}
 }
 
 func (m *Manager) isDesktopBusyForTakeover(ctx context.Context) bool {
 	if m != nil && m.desktopBusyFn != nil {
 		return m.desktopBusyFn(ctx)
 	}
-	var info win32LastInputInfo
-	info.cbSize = uint32(unsafe.Sizeof(info))
-	ok, _, _ := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&info)))
-	if ok == 0 {
+	lastInputTick, ok := win32LastInputTick()
+	if !ok {
 		return false
 	}
 	nowTick := win32CurrentTickCount()
 	lastWall, lastTick := m.lastSyntheticWindowsInput()
-	return windowsDesktopBusyFromTicks(time.Now(), nowTick, info.dwTime, lastWall, lastTick)
+	return windowsDesktopBusyFromTicks(time.Now(), nowTick, lastInputTick, lastWall, lastTick)
 }
 
 func (m *Manager) newDesktopWindowBackend() desktopWindowBackend {
@@ -212,35 +241,14 @@ func win32TargetBlockedByUIPI(ownerToken windowsWindowOwnerToken) bool {
 	return checkPID(ownerToken.ownerPID) || checkPID(ownerToken.hostedPID)
 }
 
-func win32WindowMatchesTarget(candidateHwnd, targetHwnd uintptr, expectedPID int, ownerToken windowsWindowOwnerToken, info windowsWindowIdentity) bool {
+func win32WindowMatchesTarget(candidateHwnd, targetHwnd uintptr, info windowsWindowIdentity) bool {
 	if candidateHwnd == 0 || targetHwnd == 0 {
 		return false
 	}
 	if candidateHwnd == targetHwnd {
 		return true
 	}
-	if info.HostedWindowID > 0 && candidateHwnd == uintptr(info.HostedWindowID) {
-		return true
-	}
-	// Accept owned popup dialogs whose owner chain terminates at targetHwnd,
-	// without accepting unrelated sibling top-level windows of the same PID.
-	cur := candidateHwnd
-	for range 8 {
-		owner, _, _ := procGetWindow.Call(cur, gwOwner)
-		if owner == 0 {
-			break
-		}
-		if owner == targetHwnd || (info.HostedWindowID > 0 && owner == uintptr(info.HostedWindowID)) {
-			var candPID uint32
-			procGetWindowThreadProcessID.Call(candidateHwnd, uintptr(unsafe.Pointer(&candPID)))
-			if int(candPID) == expectedPID || (ownerToken.hostedPID != 0 && candPID == ownerToken.hostedPID) || candPID == ownerToken.ownerPID {
-				return true
-			}
-			break
-		}
-		cur = owner
-	}
-	return false
+	return info.HostedWindowID > 0 && candidateHwnd == uintptr(info.HostedWindowID)
 }
 
 func win32ProbeEditableFocus(fgHwnd uintptr, pid int, windowID uint32) (bool, string) {
@@ -277,6 +285,27 @@ func win32ProbeEditableFocus(fgHwnd uintptr, pid int, windowID uint32) (bool, st
 	return true, fmt.Sprintf("%d:%d:%x:%s", pid, windowID, focusHwnd, cls)
 }
 
+func win32ProbeWindowBounds(hwnd uintptr, onScreen bool) desktopWindowBounds {
+	if !onScreen {
+		return desktopWindowBounds{}
+	}
+	rect, ok := win32GetWindowRect(hwnd)
+	if !ok {
+		return desktopWindowBounds{}
+	}
+	w := float64(rect.right - rect.left)
+	h := float64(rect.bottom - rect.top)
+	if w < 1 || h < 1 {
+		return desktopWindowBounds{}
+	}
+	return desktopWindowBounds{
+		X:      float64(rect.left),
+		Y:      float64(rect.top),
+		Width:  w,
+		Height: h,
+	}
+}
+
 func (b *windowsDesktopWindowBackend) probeLockedThread(pid int, windowID uint32) (desktopWindowProbe, windowsWindowOwnerToken, windowsWindowIdentity, error) {
 	if err := windowsDesktopReady(); err != nil {
 		return desktopWindowProbe{DesktopLocked: true}, windowsWindowOwnerToken{}, windowsWindowIdentity{}, nil
@@ -284,6 +313,32 @@ func (b *windowsDesktopWindowBackend) probeLockedThread(pid int, windowID uint32
 	hwnd := uintptr(windowID)
 	ownerToken, err := windowsCheckWindowOwner(hwnd, pid)
 	if err != nil {
+		// Elevated processes fail OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)
+		// with ERROR_ACCESS_DENIED inside windowsCheckWindowOwner. Confirm window
+		// existence + PID ownership directly and check UIPI elevation so elevated
+		// targets surface 409 ELEVATED_WINDOW_BLOCKED instead of 410 WINDOW_CLOSED.
+		if valid, _, _ := procIsWindow.Call(hwnd); valid != 0 {
+			var actualPID uint32
+			procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&actualPID)))
+			if actualPID != 0 {
+				info := windowsInspectWindow(int64(pid), int64(windowID))
+				if int(actualPID) == pid || (info.HostedPID > 0 && int(info.HostedPID) == pid) {
+					elevToken := windowsWindowOwnerToken{ownerPID: actualPID}
+					if info.HostedPID > 0 {
+						elevToken.hostedPID = uint32(info.HostedPID)
+					}
+					if win32TargetBlockedByUIPI(elevToken) {
+						onScreen := info.Visible && !info.Minimized
+						return desktopWindowProbe{
+							Exists:   true,
+							OnScreen: onScreen,
+							Bounds:   win32ProbeWindowBounds(hwnd, onScreen),
+							Elevated: true,
+						}, elevToken, info, nil
+					}
+				}
+			}
+		}
 		return desktopWindowProbe{Exists: false}, windowsWindowOwnerToken{}, windowsWindowIdentity{}, nil
 	}
 	info := windowsInspectWindow(int64(pid), int64(windowID))
@@ -292,23 +347,9 @@ func (b *windowsDesktopWindowBackend) probeLockedThread(pid int, windowID uint32
 	}
 	elevated := win32TargetBlockedByUIPI(ownerToken)
 	onScreen := info.Visible && !info.Minimized
-	var bounds desktopWindowBounds
-	if onScreen {
-		if rect, ok := win32GetWindowRect(hwnd); ok {
-			w := float64(rect.right - rect.left)
-			h := float64(rect.bottom - rect.top)
-			if w >= 1 && h >= 1 {
-				bounds = desktopWindowBounds{
-					X:      float64(rect.left),
-					Y:      float64(rect.top),
-					Width:  w,
-					Height: h,
-				}
-			}
-		}
-	}
+	bounds := win32ProbeWindowBounds(hwnd, onScreen)
 	fgHwnd, _, _ := procGetForegroundWindow.Call()
-	frontAllowed := onScreen && bounds.valid() && win32WindowMatchesTarget(fgHwnd, hwnd, pid, ownerToken, info)
+	frontAllowed := onScreen && bounds.valid() && win32WindowMatchesTarget(fgHwnd, hwnd, info)
 	var editable bool
 	var focusID string
 	if frontAllowed && !elevated {
@@ -327,7 +368,7 @@ func (b *windowsDesktopWindowBackend) probeLockedThread(pid int, windowID uint32
 
 func (b *windowsDesktopWindowBackend) probe(ctx context.Context, pid int, windowID uint32) (desktopWindowProbe, error) {
 	if err := ctx.Err(); err != nil {
-		return desktopWindowProbe{}, err
+		return desktopWindowProbe{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -446,7 +487,7 @@ func (b *windowsDesktopWindowBackend) bringToFront(ctx context.Context, pid int,
 			)
 		},
 		recordSyntheticInput: b.manager.recordWindowsCuaSyntheticInput,
-		sleep:                sleepWithContext,
+		sleep:                sleepContext,
 	})
 }
 
@@ -461,7 +502,7 @@ func (b *windowsDesktopWindowBackend) captureFrame(ctx context.Context, pid int,
 	if watcher == nil {
 		return nil, 0, 0, newTakeoverConflictErr("FRAME_STALE", "Window capture helper is unavailable")
 	}
-	return watcher.captureFrame(ctx, windowID, pid, "", liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
+	return watcher.captureFrame(ctx, windowID, pid, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
 }
 
 func sendWin32MouseInput(inputs ...win32InputMouse) bool {
@@ -522,7 +563,7 @@ func win32KeyboardInputsForStep(step windowsTextStep) []win32InputKeyboard {
 	return nil
 }
 
-func win32PointBelongsToTarget(physX, physY int, targetHwnd uintptr, expectedPID int, ownerToken windowsWindowOwnerToken, info windowsWindowIdentity) bool {
+func win32PointBelongsToTarget(physX, physY int, targetHwnd uintptr, info windowsWindowIdentity) bool {
 	// WindowFromPoint takes POINT by value: low 32 bits = X, high 32 bits = Y on 64-bit Windows.
 	ptArg := uintptr(uint32(int32(physX))) | (uintptr(uint32(int32(physY))) << 32)
 	hitHwnd, _, _ := procWindowFromPoint.Call(ptArg)
@@ -533,20 +574,12 @@ func win32PointBelongsToTarget(physX, physY int, targetHwnd uintptr, expectedPID
 	if rootHwnd == 0 {
 		rootHwnd = hitHwnd
 	}
-	if win32WindowMatchesTarget(rootHwnd, targetHwnd, expectedPID, ownerToken, info) {
-		return true
-	}
-	var hitPID uint32
-	procGetWindowThreadProcessID.Call(rootHwnd, uintptr(unsafe.Pointer(&hitPID)))
-	if ownerToken.hostedPID != 0 && hitPID == ownerToken.hostedPID {
-		return true
-	}
-	return false
+	return win32WindowMatchesTarget(rootHwnd, targetHwnd, info)
 }
 
 func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req desktopWindowInjectReq) (desktopWindowInjectOutcome, error) {
 	if err := ctx.Err(); err != nil {
-		return desktopWindowInjectOutcome{}, err
+		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -556,7 +589,7 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 	}
 	defer restoreDPI()
 
-	pre, ownerToken, info, err := b.probeLockedThread(req.PID, req.WindowID)
+	pre, _, info, err := b.probeLockedThread(req.PID, req.WindowID)
 	if err != nil {
 		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 	}
@@ -576,14 +609,17 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 	isPointer := req.Action == "tap" || req.Action == "drag" || req.Action == "scroll"
 	hwnd := uintptr(req.WindowID)
 
-	vxRaw, _, _ := procGetSystemMetrics.Call(win32SMXVirtualScreen)
-	vyRaw, _, _ := procGetSystemMetrics.Call(win32SMYVirtualScreen)
-	vwRaw, _, _ := procGetSystemMetrics.Call(win32SMCXVirtualScreen)
-	vhRaw, _, _ := procGetSystemMetrics.Call(win32SMCYVirtualScreen)
-	vx, vy, vw, vh := int(int32(vxRaw)), int(int32(vyRaw)), int(int32(vwRaw)), int(int32(vhRaw))
-
+	var vx, vy, vw, vh int
 	var startX, startY, endX, endY int
 	if isPointer {
+		vxRaw, _, _ := procGetSystemMetrics.Call(win32SMXVirtualScreen)
+		vyRaw, _, _ := procGetSystemMetrics.Call(win32SMYVirtualScreen)
+		vwRaw, _, _ := procGetSystemMetrics.Call(win32SMCXVirtualScreen)
+		vhRaw, _, _ := procGetSystemMetrics.Call(win32SMCYVirtualScreen)
+		vx, vy, vw, vh = int(int32(vxRaw)), int(int32(vyRaw)), int(int32(vwRaw)), int(int32(vhRaw))
+		if vw < 1 || vh < 1 {
+			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+		}
 		if req.HasExpectedBounds && !pre.Bounds.closeTo(req.ExpectedBounds) {
 			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 		}
@@ -591,19 +627,20 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 		maxH := max(0.0, pre.Bounds.Height-1.0)
 		startX = int(math.Round(pre.Bounds.X + min(1.0, max(0.0, req.NX))*maxW))
 		startY = int(math.Round(pre.Bounds.Y + min(1.0, max(0.0, req.NY))*maxH))
-		if !win32PointBelongsToTarget(startX, startY, hwnd, req.PID, ownerToken, info) {
+		if !win32PointBelongsToTarget(startX, startY, hwnd, info) {
 			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window is occluded")
 		}
 		if req.Action == "drag" {
 			endX = int(math.Round(pre.Bounds.X + min(1.0, max(0.0, req.ToNX))*maxW))
 			endY = int(math.Round(pre.Bounds.Y + min(1.0, max(0.0, req.ToNY))*maxH))
-			if !win32PointBelongsToTarget(endX, endY, hwnd, req.PID, ownerToken, info) {
+			if !win32PointBelongsToTarget(endX, endY, hwnd, info) {
 				return desktopWindowInjectOutcome{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window is occluded")
 			}
 		}
 	}
 
-	defer b.manager.recordWindowsCuaSyntheticInput()
+	beforeTick, hadBefore := b.manager.snapshotWindowsLastInputTick()
+	defer b.manager.recordWindowsCuaSyntheticInputIfAdvanced(beforeTick, hadBefore)
 
 	failSend := func(fallbackMsg string) (desktopWindowInjectOutcome, error) {
 		post, _, _, postErr := b.probeLockedThread(req.PID, req.WindowID)
@@ -612,162 +649,198 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 
 	switch req.Action {
 	case "tap":
-		ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
-		flags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
-		downSent := false
-		defer func() {
-			if downSent {
-				_ = sendWin32MouseInput(
-					win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
-				)
-			}
-		}()
-		if !sendWin32MouseInput(
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}},
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftDown}},
-		) {
-			return failSend("Failed to dispatch mouse click")
-		}
-		downSent = true
-		time.Sleep(12 * time.Millisecond)
-		downSent = false
-		if !sendWin32MouseInput(
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
-		) {
-			return failSend("Failed to complete mouse click")
-		}
-		return desktopWindowInjectOutcome{}, nil
-
+		return b.injectWindowsTap(startX, startY, vx, vy, vw, vh, failSend)
 	case "drag":
-		ax0, ay0 := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
-		flags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
-		downSent := false
-		lastAx, lastAy := ax0, ay0
-		defer func() {
-			if downSent {
-				_ = sendWin32MouseInput(
-					win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
-				)
-			}
-		}()
-		if !sendWin32MouseInput(
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags}},
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags | win32MouseEventLeftDown}},
-		) {
-			return failSend("Failed to dispatch mouse drag")
-		}
-		downSent = true
-		const steps = 12
-		deadline := time.Now().Add(280 * time.Millisecond)
-		for i := 1; i <= steps; i++ {
-			if time.Now().After(deadline) {
-				break
-			}
-			t := float64(i) / float64(steps)
-			px := int(math.Round(float64(startX) + float64(endX-startX)*t))
-			py := int(math.Round(float64(startY) + float64(endY-startY)*t))
-			ax, ay := windowsNormalizeVirtualDesktopCoord(px, py, vx, vy, vw, vh)
-			if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}}) {
-				return failSend("Failed to dispatch mouse drag")
-			}
-			lastAx, lastAy = ax, ay
-			time.Sleep(16 * time.Millisecond)
-		}
-		downSent = false
-		if !sendWin32MouseInput(
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
-		) {
-			return failSend("Failed to complete mouse drag")
-		}
-		return desktopWindowInjectOutcome{}, nil
-
+		return b.injectWindowsDrag(startX, startY, endX, endY, vx, vy, vw, vh, failSend)
 	case "scroll":
-		ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
-		moveFlags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
-		if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: moveFlags}}) {
-			return failSend("Failed to position cursor for scroll")
-		}
-		time.Sleep(6 * time.Millisecond)
-		vDelta := windowsScrollWheelDelta(req.NY-req.ToNY, pre.Bounds.Height)
-		hDelta := -windowsScrollWheelDelta(req.NX-req.ToNX, pre.Bounds.Width)
-		if vDelta != 0 {
-			if !sendWin32MouseInput(win32InputMouse{
-				inputType: win32InputMouseType,
-				mi:        win32MouseInput{mouseData: uint32(vDelta), dwFlags: win32MouseEventWheel},
-			}) {
-				return failSend("Failed to dispatch vertical scroll")
-			}
-		}
-		if hDelta != 0 {
-			if !sendWin32MouseInput(win32InputMouse{
-				inputType: win32InputMouseType,
-				mi:        win32MouseInput{mouseData: uint32(hDelta), dwFlags: win32MouseEventHWheel},
-			}) {
-				return failSend("Failed to dispatch horizontal scroll")
-			}
-		}
-		return desktopWindowInjectOutcome{}, nil
-
+		return b.injectWindowsScroll(req, pre.Bounds, startX, startY, vx, vy, vw, vh, failSend)
 	case "text":
-		checkStillFront := func() bool {
-			if windowsDesktopReady() != nil {
-				return false
-			}
-			fg, _, _ := procGetForegroundWindow.Call()
-			return win32WindowMatchesTarget(fg, hwnd, req.PID, ownerToken, info)
-		}
-		sentOK, dispatchErr := dispatchWindowsTextSteps(
-			ctx,
-			req.Text,
-			checkStillFront,
-			func(step windowsTextStep) bool {
-				return sendWin32KeyboardInput(win32KeyboardInputsForStep(step)...)
-			},
-			sleepWithContext,
-		)
-		if dispatchErr != nil {
-			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
-		}
-		if !sentOK {
-			return failSend("Failed to dispatch text input")
-		}
-		post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
-		return desktopWindowInjectOutcome{
-			FrontAllowed:     post.FrontAllowed && !post.Elevated,
-			FocusEditable:    post.FocusEditable,
-			FocusFingerprint: post.FocusFingerprint,
-		}, nil
-
+		return b.injectWindowsText(ctx, req, hwnd, info, failSend)
 	case "enter", "backspace", "escape":
-		var vk uint16
-		switch req.Action {
-		case "enter":
-			vk = win32VKReturn
-		case "backspace":
-			vk = win32VKBack
-		case "escape":
-			vk = win32VKEscape
-		}
-		if !sendWin32KeyboardInput(
-			win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk}},
-			win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk, dwFlags: win32KeyEventKeyUp}},
-		) {
-			return failSend("Failed to dispatch keyboard input")
-		}
-		if req.Action == "escape" {
-			return desktopWindowInjectOutcome{}, nil
-		}
-		if err := sleepWithContext(ctx, windowsKeyPostSettleDelay); err != nil {
-			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
-		}
-		post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
-		return desktopWindowInjectOutcome{
-			FrontAllowed:     post.FrontAllowed && !post.Elevated,
-			FocusEditable:    post.FocusEditable,
-			FocusFingerprint: post.FocusFingerprint,
-		}, nil
-
+		return b.injectWindowsKey(ctx, req, failSend)
 	default:
 		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 	}
+}
+
+func (b *windowsDesktopWindowBackend) injectWindowsTap(
+	startX, startY, vx, vy, vw, vh int,
+	failSend func(string) (desktopWindowInjectOutcome, error),
+) (desktopWindowInjectOutcome, error) {
+	ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
+	flags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
+	downSent := false
+	defer func() {
+		if downSent {
+			_ = sendWin32MouseInput(
+				win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
+			)
+		}
+	}()
+	if !sendWin32MouseInput(
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}},
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftDown}},
+	) {
+		return failSend("Failed to dispatch mouse click")
+	}
+	downSent = true
+	time.Sleep(12 * time.Millisecond)
+	downSent = false
+	if !sendWin32MouseInput(
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
+	) {
+		return failSend("Failed to complete mouse click")
+	}
+	return desktopWindowInjectOutcome{}, nil
+}
+
+func (b *windowsDesktopWindowBackend) injectWindowsDrag(
+	startX, startY, endX, endY, vx, vy, vw, vh int,
+	failSend func(string) (desktopWindowInjectOutcome, error),
+) (desktopWindowInjectOutcome, error) {
+	ax0, ay0 := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
+	flags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
+	downSent := false
+	lastAx, lastAy := ax0, ay0
+	defer func() {
+		if downSent {
+			_ = sendWin32MouseInput(
+				win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
+			)
+		}
+	}()
+	if !sendWin32MouseInput(
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags}},
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags | win32MouseEventLeftDown}},
+	) {
+		return failSend("Failed to dispatch mouse drag")
+	}
+	downSent = true
+	const steps = 12
+	deadline := time.Now().Add(280 * time.Millisecond)
+	for i := 1; i <= steps; i++ {
+		if time.Now().After(deadline) {
+			break
+		}
+		t := float64(i) / float64(steps)
+		px := int(math.Round(float64(startX) + float64(endX-startX)*t))
+		py := int(math.Round(float64(startY) + float64(endY-startY)*t))
+		ax, ay := windowsNormalizeVirtualDesktopCoord(px, py, vx, vy, vw, vh)
+		if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}}) {
+			return failSend("Failed to dispatch mouse drag")
+		}
+		lastAx, lastAy = ax, ay
+		time.Sleep(16 * time.Millisecond)
+	}
+	downSent = false
+	if !sendWin32MouseInput(
+		win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
+	) {
+		return failSend("Failed to complete mouse drag")
+	}
+	return desktopWindowInjectOutcome{}, nil
+}
+
+func (b *windowsDesktopWindowBackend) injectWindowsScroll(
+	req desktopWindowInjectReq,
+	bounds desktopWindowBounds,
+	startX, startY, vx, vy, vw, vh int,
+	failSend func(string) (desktopWindowInjectOutcome, error),
+) (desktopWindowInjectOutcome, error) {
+	ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
+	moveFlags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
+	if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: moveFlags}}) {
+		return failSend("Failed to position cursor for scroll")
+	}
+	time.Sleep(6 * time.Millisecond)
+	vDelta := windowsScrollWheelDelta(req.NY-req.ToNY, bounds.Height)
+	hDelta := -windowsScrollWheelDelta(req.NX-req.ToNX, bounds.Width)
+	if vDelta != 0 {
+		if !sendWin32MouseInput(win32InputMouse{
+			inputType: win32InputMouseType,
+			mi:        win32MouseInput{mouseData: uint32(vDelta), dwFlags: win32MouseEventWheel},
+		}) {
+			return failSend("Failed to dispatch vertical scroll")
+		}
+	}
+	if hDelta != 0 {
+		if !sendWin32MouseInput(win32InputMouse{
+			inputType: win32InputMouseType,
+			mi:        win32MouseInput{mouseData: uint32(hDelta), dwFlags: win32MouseEventHWheel},
+		}) {
+			return failSend("Failed to dispatch horizontal scroll")
+		}
+	}
+	return desktopWindowInjectOutcome{}, nil
+}
+
+func (b *windowsDesktopWindowBackend) injectWindowsText(
+	ctx context.Context,
+	req desktopWindowInjectReq,
+	hwnd uintptr,
+	info windowsWindowIdentity,
+	failSend func(string) (desktopWindowInjectOutcome, error),
+) (desktopWindowInjectOutcome, error) {
+	checkStillFront := func() bool {
+		if windowsDesktopReady() != nil {
+			return false
+		}
+		fg, _, _ := procGetForegroundWindow.Call()
+		return win32WindowMatchesTarget(fg, hwnd, info)
+	}
+	sentOK, dispatchErr := dispatchWindowsTextSteps(
+		ctx,
+		req.Text,
+		checkStillFront,
+		func(step windowsTextStep) bool {
+			return sendWin32KeyboardInput(win32KeyboardInputsForStep(step)...)
+		},
+		sleepContext,
+	)
+	if dispatchErr != nil {
+		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+	}
+	if !sentOK {
+		return failSend("Failed to dispatch text input")
+	}
+	post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
+	return desktopWindowInjectOutcome{
+		FrontAllowed:     post.FrontAllowed && !post.Elevated,
+		FocusEditable:    post.FocusEditable,
+		FocusFingerprint: post.FocusFingerprint,
+	}, nil
+}
+
+func (b *windowsDesktopWindowBackend) injectWindowsKey(
+	ctx context.Context,
+	req desktopWindowInjectReq,
+	failSend func(string) (desktopWindowInjectOutcome, error),
+) (desktopWindowInjectOutcome, error) {
+	var vk uint16
+	switch req.Action {
+	case "enter":
+		vk = win32VKReturn
+	case "backspace":
+		vk = win32VKBack
+	case "escape":
+		vk = win32VKEscape
+	}
+	if !sendWin32KeyboardInput(
+		win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk}},
+		win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk, dwFlags: win32KeyEventKeyUp}},
+	) {
+		return failSend("Failed to dispatch keyboard input")
+	}
+	if req.Action == "escape" {
+		return desktopWindowInjectOutcome{}, nil
+	}
+	if err := sleepContext(ctx, windowsKeyPostSettleDelay); err != nil {
+		return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+	}
+	post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
+	return desktopWindowInjectOutcome{
+		FrontAllowed:     post.FrontAllowed && !post.Elevated,
+		FocusEditable:    post.FocusEditable,
+		FocusFingerprint: post.FocusFingerprint,
+	}, nil
 }

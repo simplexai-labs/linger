@@ -71,7 +71,19 @@ import {
   type AppManifestV3,
   type UpdatePackage,
 } from "./update-manifest.js";
+import { isSuppressibleShellUpdateFailure } from "./update-state.js";
+import {
+  WINDOWS_APPLY_RESULT_FILE,
+  consumeWindowsApplyFailureReceipt,
+  verifyRetainedWindowsArchive,
+  type RetainedWindowsStage,
+} from "./windows-apply-recovery.js";
 import { parseWindowsInstallLayout } from "./windows-install-layout.js";
+import {
+  computeWindowsFileSha256,
+  computeWindowsStagedCriticalSha256,
+  computeWindowsStagedDigests,
+} from "./windows-staged-digest.js";
 import { cleanupVersionedWindowsInstall } from "./windows-versioned-gc.js";
 
 export type UpdateState =
@@ -94,6 +106,8 @@ export type UpdateState =
       readonly error: string;
       readonly phase?: UpdateFailurePhase;
       readonly errorCode?: UpdateFailureCode;
+      readonly lockingApps?: readonly string[];
+      readonly failedVersion?: string;
     };
 
 export type AnnouncedUpdate = Extract<
@@ -274,6 +288,13 @@ export class UpdaterModule implements Module {
   // The unpacked app bundle (macOS), unpacked portable folder (Windows
   // archive), or downloaded setup program (Windows fallback).
   #staged: StagedUpdate | undefined;
+  // Verified signed Windows archive preserved across an external apply failure
+  // so clicking Try Again reuses it with 0 bytes re-downloaded once the signed
+  // manifest confirms the same version and sha256.
+  #retainedFailedWindowsStage: RetainedWindowsStage | undefined;
+  // Promoted app-<version> directory preserved across startup GC when
+  // current.json write or relaunch failed and rollback could not move it back.
+  #rollbackProtectedWindowsDir: string | undefined;
   #timer: NodeJS.Timeout | undefined;
   #cleanupTimer: NodeJS.Timeout | undefined;
   #cleanupOnce: Promise<void> | undefined;
@@ -323,6 +344,28 @@ export class UpdaterModule implements Module {
     if (!this.#cleanupRunning) this.#cleanupOnce = undefined;
     for (const off of this.#unsubscribe.splice(0)) off();
     if (!this.#options.install) return;
+    if (
+      this.#options.platform === "win32" &&
+      this.#options.install.kind === "windows-setup" &&
+      this.#options.install.installDir
+    ) {
+      const consumed = await consumeWindowsApplyFailureReceipt({
+        currentVersion: this.#options.version,
+        downloadDirectory: this.#options.downloadDirectory,
+        installDir: this.#options.install.installDir,
+        platform: this.#options.platform,
+        log: ctx.log,
+      });
+      if (this.#generation !== generation) return;
+      if (consumed) {
+        this.#retainedFailedWindowsStage = consumed.retainedArchive;
+        this.#rollbackProtectedWindowsDir = consumed.rollbackProtectedDir;
+        this.#staged = undefined;
+        await this.#clearStagedMetadata();
+        if (this.#generation !== generation) return;
+        this.#setState(consumed.failedState);
+      }
+    }
     if (!this.#staged && this.#state.kind === "idle") {
       const restore = this.#restoreStaged(generation);
       this.#restorePromise = restore;
@@ -339,6 +382,10 @@ export class UpdaterModule implements Module {
     );
     this.#scheduleCleanup(generation, fallbackDelay);
     this.#unsubscribe.push(
+      ctx.bus.on("release.committed", () => {
+        if (this.#generation !== generation) return;
+        this.clearFailure({ force: true, clearRetainedStage: true });
+      }),
       ctx.bus.on("local-server.busy", (busy) => {
         if (this.#generation !== generation || this.#cleanupOnce) return;
         if (busy) {
@@ -359,7 +406,7 @@ export class UpdaterModule implements Module {
         void this.#runScheduledCheck(generation).finally(() => {
           if (this.#generation !== generation) return;
           schedule(
-            this.#state.kind === "failed" || this.#consecutiveCheckFailures > 0
+            this.#consecutiveCheckFailures > 0
               ? this.#nextRetryDelayMs()
               : (this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS),
           );
@@ -405,6 +452,10 @@ export class UpdaterModule implements Module {
 
   state(): UpdateState {
     return this.#state;
+  }
+
+  retainedFailedWindowsVersion(): string | undefined {
+    return this.#retainedFailedWindowsStage?.version;
   }
 
   lastCheckFailed(): boolean {
@@ -658,10 +709,26 @@ export class UpdaterModule implements Module {
     return checking;
   }
 
-  // Clears a prior check/download failure once a coordinated V2 check succeeds
-  // with a compatible manifest (never discards an active or ready shell update).
-  clearFailure(): void {
+  // Clears a prior Shell failure once a coordinated V2 check succeeds with a
+  // compatible manifest or a newer 2+1 bundle commits. Background polls clear
+  // only check or transient network/server failures so non-transient install
+  // failures (locked/disk_full/permission/unknown) stay surfaced; manual checks
+  // (`force: true`) clear the failed UI banner without discarding a retained
+  // signed Windows archive so a subsequent Shell retry can still reuse it with
+  // 0 bytes re-downloaded. Pass `clearRetainedStage: true` only on terminal
+  // states (such as `release.committed`) where the old retained archive is no
+  // longer needed.
+  clearFailure(options?: {
+    readonly force?: boolean;
+    readonly clearRetainedStage?: boolean;
+  }): void {
+    if (options?.clearRetainedStage) {
+      this.#retainedFailedWindowsStage = undefined;
+    }
     if (this.#state.kind !== "failed") return;
+    if (!options?.force && !isSuppressibleShellUpdateFailure(this.#state)) {
+      return;
+    }
     this.#clearCheckFailures();
     this.#setState({ kind: "idle" });
   }
@@ -752,6 +819,7 @@ export class UpdaterModule implements Module {
       readonly installTookOver: () => boolean;
       readonly keepPriorReady: () => boolean;
       readonly checkStopped: () => boolean;
+      readonly markInstallPhase: (version: string) => void;
     }) => Promise<void>,
   ): Promise<void> {
     const generation = this.#generation;
@@ -786,6 +854,13 @@ export class UpdaterModule implements Module {
       this.#generation !== generation ||
       downloadAbort.signal.aborted ||
       installTookOver();
+    const failureContext: { phase: UpdateFailurePhase; version?: string } = {
+      phase: "check",
+    };
+    const markInstallPhase = (version: string): void => {
+      failureContext.phase = "install";
+      failureContext.version = version;
+    };
     try {
       await fn({
         generation,
@@ -797,16 +872,18 @@ export class UpdaterModule implements Module {
         installTookOver,
         keepPriorReady,
         checkStopped,
+        markInstallPhase,
       });
     } catch (error) {
       if (checkStopped()) return;
-      const phase: UpdateFailurePhase =
-        this.#state.kind === "downloading" ? "install" : "check";
       this.#failCheck(error, {
         preserveReady: keepPriorReady(),
         silent: this.#activeCheckBackground,
         previousState,
-        phase,
+        phase: failureContext.phase,
+        ...(failureContext.phase === "install" && failureContext.version
+          ? { failedVersion: failureContext.version }
+          : {}),
       });
     } finally {
       if (this.#downloadAbort === downloadAbort) {
@@ -828,6 +905,7 @@ export class UpdaterModule implements Module {
     downloadAbort,
     installTookOver,
     checkStopped,
+    markInstallPhase,
   }: {
     readonly generation: number;
     readonly ctx: ModuleContext;
@@ -841,6 +919,7 @@ export class UpdaterModule implements Module {
     readonly downloadAbort: AbortController;
     readonly installTookOver: () => boolean;
     readonly checkStopped: () => boolean;
+    readonly markInstallPhase: (version: string) => void;
   }): Promise<void> {
     if (priorStagedRef.current) {
       const stillPresent = await this.#stagedExists(priorStagedRef.current);
@@ -900,11 +979,49 @@ export class UpdaterModule implements Module {
       return;
     }
     if (this.#generation !== generation || installTookOver()) return;
+    // Do not let scheduled background polls silently overwrite a recovered or
+    // non-transient local install failure (for example, locked/disk_full/
+    // permission) with the same or older version; transient network/server
+    // download errors still auto-recover in the background once connectivity
+    // returns, and manual retries or strictly newer releases always proceed.
+    if (
+      this.#activeCheckBackground &&
+      this.#state.kind === "failed" &&
+      this.#state.failedVersion &&
+      this.#state.errorCode !== "network" &&
+      this.#state.errorCode !== "server"
+    ) {
+      let isNewerThanFailed = false;
+      try {
+        isNewerThanFailed =
+          compareVersions(version, this.#state.failedVersion) > 0;
+      } catch {
+        // Keep false for unparseable versions so background polls never clear failed state.
+      }
+      if (!isNewerThanFailed) {
+        this.#clearCheckFailures();
+        return;
+      }
+    }
     if (install.kind === "app-bundle") {
       await access(path.dirname(install.appBundle), constants.W_OK);
       if (this.#generation !== generation || installTookOver()) return;
     }
-    if (!priorStaged) this.#setState({ kind: "downloading", version });
+    // From download / retained-archive reuse / extraction onward, any failure
+    // belongs to the install phase rather than the manifest check phase.
+    markInstallPhase(version);
+    const retained = this.#retainedFailedWindowsStage;
+    const mayReuseRetained = Boolean(
+      retained &&
+      useWindowsArchive &&
+      install.kind === "windows-setup" &&
+      install.installDir &&
+      retained.version === version &&
+      retained.sha256 === selectedPkg.sha256.toLowerCase(),
+    );
+    if (!priorStaged && !mayReuseRetained) {
+      this.#setState({ kind: "downloading", version });
+    }
     let file = path.join(this.#options.downloadDirectory, selectedPkg.file);
     if (
       priorStaged &&
@@ -930,44 +1047,71 @@ export class UpdaterModule implements Module {
     try {
       await this.#runCleanupOnce();
       if (checkStopped()) return;
-      trackCheckPath(file);
-      let lastDownloadError: unknown;
-      let downloaded = false;
-      for (const candidateUrl of downloadUrls) {
-        try {
-          await downloadUpdatePackage({
-            url: candidateUrl,
-            file,
-            partFile,
-            pkg: selectedPkg,
-            platform: this.#options.platform,
-            signal: downloadAbort.signal,
-            fetch: this.#options.fetch,
-            maxAttempts: this.#options.downloadMaxAttempts,
-            retryDelayMs: this.#options.downloadRetryDelayMs,
-            rmOptions: this.#rmOptions(),
-            onProgress: (bytesDownloaded, bytesTotal, force) =>
-              this.#reportDownloadProgress(
-                version,
-                bytesDownloaded,
-                bytesTotal,
-                force,
-              ),
-          });
-          downloaded = true;
-          break;
-        } catch (error) {
-          lastDownloadError = error;
-          if (checkStopped()) return;
+
+      let reusedRetainedArchive = false;
+      if (mayReuseRetained && retained) {
+        const validRetained = await verifyRetainedWindowsArchive({
+          archivePath: retained.archivePath,
+          pkg: selectedPkg,
+          downloadDirectory: this.#options.downloadDirectory,
+          platform: this.#options.platform,
+        });
+        if (checkStopped()) return;
+        if (validRetained) {
+          file = retained.archivePath;
+          reusedRetainedArchive = true;
+          trackCheckPath(file);
+          ctx.log.info("update.windows_archive_reused", { version });
+        } else {
+          this.#retainedFailedWindowsStage = undefined;
+          await rm(retained.archivePath, this.#rmOptions()).catch(
+            () => undefined,
+          );
+          if (!priorStaged) this.#setState({ kind: "downloading", version });
         }
       }
-      if (!downloaded) {
-        throw lastDownloadError ?? new UpdateError("No update package URL");
+
+      if (!reusedRetainedArchive) {
+        trackCheckPath(file);
+        let lastDownloadError: unknown;
+        let downloaded = false;
+        for (const candidateUrl of downloadUrls) {
+          try {
+            await downloadUpdatePackage({
+              url: candidateUrl,
+              file,
+              partFile,
+              pkg: selectedPkg,
+              platform: this.#options.platform,
+              signal: downloadAbort.signal,
+              fetch: this.#options.fetch,
+              maxAttempts: this.#options.downloadMaxAttempts,
+              retryDelayMs: this.#options.downloadRetryDelayMs,
+              rmOptions: this.#rmOptions(),
+              onProgress: (bytesDownloaded, bytesTotal, force) =>
+                this.#reportDownloadProgress(
+                  version,
+                  bytesDownloaded,
+                  bytesTotal,
+                  force,
+                ),
+            });
+            downloaded = true;
+            break;
+          } catch (error) {
+            lastDownloadError = error;
+            if (checkStopped()) return;
+          }
+        }
+        if (!downloaded) {
+          throw lastDownloadError ?? new UpdateError("No update package URL");
+        }
+        if (checkStopped()) {
+          await rm(file, this.#rmOptions()).catch(() => undefined);
+          return;
+        }
       }
-      if (checkStopped()) {
-        await rm(file, this.#rmOptions()).catch(() => undefined);
-        return;
-      }
+
       if (install.kind === "app-bundle") {
         let stagedPath: string;
         try {
@@ -986,25 +1130,44 @@ export class UpdaterModule implements Module {
         install.kind === "windows-setup" &&
         install.installDir
       ) {
-        let stagedPath: string;
+        // Keep the signed archive on disk until apply-windows-update succeeds
+        // so any post-exit failure can authenticate and retry with 0 bytes
+        // downloaded. Only remove a freshly downloaded file on unpack error.
+        let extracted: {
+          readonly path: string;
+          readonly treeSha256: string;
+          readonly criticalSha256: string;
+          readonly helperSha256?: string;
+        };
         try {
-          stagedPath = await this.#extractWindowsArchive(
+          extracted = await this.#extractWindowsArchive(
             file,
             version,
             install.installDir,
             trackCheckPath,
           );
-        } finally {
-          await rm(file, this.#rmOptions()).catch((error) => {
-            ctx.log.warn("update.cleanup_failed", { error: String(error) });
-          });
+        } catch (error) {
+          if (!reusedRetainedArchive) {
+            await rm(file, this.#rmOptions()).catch((cleanupError) => {
+              ctx.log.warn("update.cleanup_failed", {
+                error: String(cleanupError),
+              });
+            });
+          }
+          throw error;
         }
         staged = {
           mode: "windows-archive",
-          path: stagedPath,
+          path: extracted.path,
+          archivePath: file,
           installDir: install.installDir,
           version,
           pkg: selectedPkg,
+          treeSha256: extracted.treeSha256,
+          criticalSha256: extracted.criticalSha256,
+          ...(extracted.helperSha256
+            ? { helperSha256: extracted.helperSha256 }
+            : {}),
         };
       } else {
         staged = {
@@ -1053,6 +1216,7 @@ export class UpdaterModule implements Module {
       if (this.#generation !== generation || installTookOver()) return;
       replaced = priorStaged;
       this.#staged = staged;
+      this.#retainedFailedWindowsStage = undefined;
       committed = true;
     } finally {
       if (staged && !committed) {
@@ -1205,7 +1369,121 @@ export class UpdaterModule implements Module {
         await this.#clearStagedMetadata();
         throw error;
       }
+      const retryDelayMs =
+        this.#options.spawnRetryDelayMs ?? SPAWN_RETRY_DELAY_MS;
+      const retryTransientLock = async <T>(
+        stage: string,
+        operation: () => Promise<T>,
+      ): Promise<T> => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await operation();
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            if (!code || !SPAWN_RETRY_CODES.has(code)) {
+              throw error;
+            }
+            if (attempt >= SPAWN_MAX_ATTEMPTS) {
+              this.#ctx?.log.warn("update.staged_integrity_io_busy", {
+                version: staged.version,
+                stage,
+                code,
+                attempts: attempt,
+                error: String(error),
+              });
+              throw error;
+            }
+            await new Promise<void>((resolve) =>
+              setTimeout(resolve, retryDelayMs),
+            );
+          }
+        }
+      };
+      const failIntegrity = async (
+        stage: string,
+        reason: string,
+      ): Promise<never> => {
+        this.#ctx?.log.warn("update.staged_integrity_failed", {
+          version: staged.version,
+          stage,
+          reason,
+        });
+        this.#staged = undefined;
+        await this.#clearStagedMetadata();
+        await this.#removeStaged(staged);
+        throw new UpdateError(
+          "Staged update integrity check failed; check for updates again.",
+        );
+      };
+      const runIntegrityCheck = async <T>(
+        stage: string,
+        operation: () => Promise<T>,
+      ): Promise<T> => {
+        try {
+          return await retryTransientLock(stage, operation);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          // Preserve staged files and metadata when Windows Defender or
+          // another scanner transiently locks a file after retries exhaust.
+          if (code && SPAWN_RETRY_CODES.has(code)) {
+            throw error;
+          }
+          return await failIntegrity(stage, String(error));
+        }
+      };
+
+      let expectedHelperSha256 = staged.helperSha256;
+      if (staged.treeSha256) {
+        if (staged.criticalSha256 && staged.helperSha256) {
+          // Fast preflight on critical boot/helper files (<= 5 files) before
+          // copying/spawning the helper; the authenticated detached Go helper
+          // runs full parallel tree verification immediately before promotion.
+          const currentCriticalSha256 = await runIntegrityCheck(
+            "preflight_critical",
+            () => computeWindowsStagedCriticalSha256(staged.path),
+          );
+          if (currentCriticalSha256 !== staged.criticalSha256) {
+            return await failIntegrity(
+              "preflight_critical",
+              "critical digest mismatch",
+            );
+          }
+        } else {
+          // Fallback when a staged record carries treeSha256 without separate
+          // critical/helper digests: run bounded-concurrency full-tree check
+          // and carry forward the verified helper digest to authenticate the
+          // copied spawn target.
+          const currentDigests = await runIntegrityCheck("preflight_tree", () =>
+            computeWindowsStagedDigests(staged.path),
+          );
+          if (currentDigests.treeSha256 !== staged.treeSha256) {
+            return await failIntegrity(
+              "preflight_tree",
+              "tree digest mismatch",
+            );
+          }
+          expectedHelperSha256 ??= currentDigests.helperSha256;
+        }
+      }
       await copyFile(sourceHelper, helperPath);
+      if (expectedHelperSha256) {
+        // Authenticate the copied helper binary directly at its spawn target
+        // so no TOCTOU swap between preflight and spawn can execute untrusted code.
+        const copiedHelperSha256 = await runIntegrityCheck(
+          "copied_helper",
+          () => computeWindowsFileSha256(helperPath),
+        );
+        if (copiedHelperSha256 !== expectedHelperSha256) {
+          return await failIntegrity(
+            "copied_helper",
+            "copied helper digest mismatch",
+          );
+        }
+      }
+      const resultPath = path.join(
+        this.#options.downloadDirectory,
+        WINDOWS_APPLY_RESULT_FILE,
+      );
       const stagedPrefix = this.#stagedPrefix();
       const oldPrefix = this.#oldPrefix();
       const registryKey = this.#options.uninstallRegistryKey;
@@ -1215,8 +1493,12 @@ export class UpdaterModule implements Module {
           parentPid: process.pid,
           installDir: staged.installDir,
           stagedDir: staged.path,
+          ...(staged.archivePath ? { archivePath: staged.archivePath } : {}),
           version: staged.version,
           logPath,
+          resultPath,
+          stagedSha256: staged.pkg.sha256,
+          ...(staged.treeSha256 ? { stagedTreeSha256: staged.treeSha256 } : {}),
           ...(registryKey && registryKey !== DEFAULT_WINDOWS_UNINSTALL_KEY
             ? { registryKey }
             : {}),
@@ -1231,8 +1513,6 @@ export class UpdaterModule implements Module {
         { mode: 0o600 },
       );
       const spawnFn = this.#options.spawn ?? (spawnProcess as SpawnSetup);
-      const retryDelayMs =
-        this.#options.spawnRetryDelayMs ?? SPAWN_RETRY_DELAY_MS;
       let child: SetupProcess | undefined;
       for (let attempt = 1; attempt <= SPAWN_MAX_ATTEMPTS; attempt++) {
         try {
@@ -1292,7 +1572,12 @@ export class UpdaterModule implements Module {
     version: string,
     installDir: string,
     trackPath: (target: string) => void,
-  ): Promise<string> {
+  ): Promise<{
+    readonly path: string;
+    readonly treeSha256: string;
+    readonly criticalSha256: string;
+    readonly helperSha256?: string;
+  }> {
     const parent = path.dirname(installDir);
     const stagedParent = path.join(parent, `${this.#stagedPrefix()}${version}`);
     trackPath(stagedParent);
@@ -1303,7 +1588,13 @@ export class UpdaterModule implements Module {
       if (this.#options.extract) await this.#options.extract(archive, app);
       else await unpackWindowsApp(archive, app, this.#options.platform);
       await verifyStagedWindowsApp(app);
-      return app;
+      const digests = await computeWindowsStagedDigests(app);
+      return {
+        path: app,
+        treeSha256: digests.treeSha256,
+        criticalSha256: digests.criticalSha256,
+        ...(digests.helperSha256 ? { helperSha256: digests.helperSha256 } : {}),
+      };
     } catch (error) {
       await rm(stagedParent, this.#rmOptions(true)).catch((cleanupError) => {
         this.#ctx?.log.warn("update.cleanup_failed", {
@@ -1312,7 +1603,9 @@ export class UpdaterModule implements Module {
       });
       throw error instanceof UpdateError
         ? error
-        : new UpdateError(`Couldn't unpack the update: ${String(error)}`);
+        : new UpdateError(`Couldn't unpack the update: ${String(error)}`, {
+            cause: error,
+          });
     }
   }
 
@@ -1357,7 +1650,9 @@ export class UpdaterModule implements Module {
       await rm(staged, { recursive: true, force: true });
       throw error instanceof UpdateError
         ? error
-        : new UpdateError(`Couldn't unpack the update: ${String(error)}`);
+        : new UpdateError(`Couldn't unpack the update: ${String(error)}`, {
+            cause: error,
+          });
     }
   }
 
@@ -1528,17 +1823,38 @@ export class UpdaterModule implements Module {
   ): Promise<void> {
     const target = stagedRootPath(staged);
     if (
-      keep &&
-      this.#normalizeCleanupPath(stagedRootPath(keep)) ===
-        this.#normalizeCleanupPath(target)
+      !(
+        keep &&
+        this.#normalizeCleanupPath(stagedRootPath(keep)) ===
+          this.#normalizeCleanupPath(target)
+      )
     ) {
-      return;
+      await rm(target, this.#rmOptions(staged.mode !== "windows-setup")).catch(
+        (error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            error: String(error),
+          });
+        },
+      );
     }
-    await rm(target, this.#rmOptions(staged.mode !== "windows-setup")).catch(
-      (error) => {
-        this.#ctx?.log.warn("update.cleanup_failed", { error: String(error) });
-      },
-    );
+    if (staged.mode === "windows-archive" && staged.archivePath) {
+      const keepArchive =
+        keep?.mode === "windows-archive" ? keep.archivePath : undefined;
+      const retainedArchive = this.#retainedFailedWindowsStage?.archivePath;
+      const normalizedArchive = this.#normalizeCleanupPath(staged.archivePath);
+      if (
+        (!keepArchive ||
+          this.#normalizeCleanupPath(keepArchive) !== normalizedArchive) &&
+        (!retainedArchive ||
+          this.#normalizeCleanupPath(retainedArchive) !== normalizedArchive)
+      ) {
+        await rm(staged.archivePath, this.#rmOptions()).catch((error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            error: String(error),
+          });
+        });
+      }
+    }
   }
 
   #writeStagedMetadata(
@@ -1585,9 +1901,19 @@ export class UpdaterModule implements Module {
     if (staged) {
       protectedPaths.add(this.#normalizeCleanupPath(staged.path));
       protectedPaths.add(this.#normalizeCleanupPath(stagedRootPath(staged)));
+      if (staged.mode === "windows-archive" && staged.archivePath) {
+        protectedPaths.add(this.#normalizeCleanupPath(staged.archivePath));
+      }
       protectedPaths.add(
         this.#normalizeCleanupPath(
           stagedMetadataPath(this.#options.downloadDirectory),
+        ),
+      );
+    }
+    if (this.#retainedFailedWindowsStage) {
+      protectedPaths.add(
+        this.#normalizeCleanupPath(
+          this.#retainedFailedWindowsStage.archivePath,
         ),
       );
     }
@@ -1723,6 +2049,9 @@ export class UpdaterModule implements Module {
       await cleanupVersionedWindowsInstall({
         installDir: install.installDir,
         runningVersionDir: install.versionDir,
+        ...(this.#rollbackProtectedWindowsDir
+          ? { protectedDirs: new Set([this.#rollbackProtectedWindowsDir]) }
+          : {}),
         platform: "win32",
         ...(this.#ctx?.log ? { log: this.#ctx.log } : {}),
       });
@@ -1769,6 +2098,7 @@ export class UpdaterModule implements Module {
       readonly silent: boolean;
       readonly previousState: UpdateState;
       readonly phase: UpdateFailurePhase;
+      readonly failedVersion?: string;
     },
   ): void {
     const message =
@@ -1810,6 +2140,9 @@ export class UpdaterModule implements Module {
       error: message,
       phase: options.phase,
       errorCode: classifyUpdateError(error),
+      ...(options.phase === "install" && options.failedVersion
+        ? { failedVersion: options.failedVersion }
+        : {}),
     });
   }
 

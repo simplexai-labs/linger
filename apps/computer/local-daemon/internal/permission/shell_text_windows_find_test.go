@@ -194,8 +194,8 @@ func TestWindowsGitBashRootFind(t *testing.T) {
 		`echo "$(find ~)"`,
 	}
 	for _, command := range positives {
-		if !WindowsGitBashRootFind(command) {
-			t.Errorf("WindowsGitBashRootFind(%q) = false, want true", command)
+		if got := WindowsGitBashCommandProblem(command); got != WindowsGitBashRootFindMessage {
+			t.Errorf("WindowsGitBashCommandProblem(%q) = %q, want WindowsGitBashRootFindMessage", command, got)
 		}
 	}
 
@@ -295,8 +295,8 @@ func TestWindowsGitBashRootFind(t *testing.T) {
 		"",
 	}
 	for _, command := range negatives {
-		if WindowsGitBashRootFind(command) {
-			t.Errorf("WindowsGitBashRootFind(%q) = true, want false", command)
+		if got := WindowsGitBashCommandProblem(command); got != "" {
+			t.Errorf("WindowsGitBashCommandProblem(%q) = %q, want empty", command, got)
 		}
 	}
 }
@@ -343,6 +343,140 @@ func TestShellTextHookWindowsGitBashRootFind(t *testing.T) {
 		stderr.Reset()
 		if code := shellTextHookForOS(tc.goos, strings.NewReader(tc.input), &stderr); code != 0 || stderr.Len() != 0 {
 			t.Errorf("shellTextHookForOS(%q, %q) = %d with %q, want 0 and no output", tc.goos, tc.input, code, stderr.String())
+		}
+	}
+}
+
+func TestWindowsGitBashCommandProblem(t *testing.T) {
+	wideTraversal := []string{
+		`grep -R foo ~`,
+		`grep -r foo /`,
+		`grep -r foo /*`,
+		`grep -rni foo /c/*`,
+		`grep -rn -e foo ~`,
+		`grep -r --color foo ~`,
+		`grep -r --colour foo /`,
+		`grep -r -e"$PAT" ~`,
+		`grep -rC2 foo ~`,
+		`grep -rA3 foo /`,
+		`grep -rm5 foo ~`,
+		`grep -re"foo" ~`,
+		`grep --directories="recurse" foo ~`,
+		`egrep -r foo C:/`,
+		`fgrep -R foo C:\*`,
+		`cd ~ && grep -r foo`,
+		`grep --recursive --include="*.ts" foo ~`,
+		`rg -L foo C:/`,
+		`rg -L --max-depth 1 foo ~`,
+		`rg -L -d 1 foo ~`,
+		`rg --follow --max-depth 1 foo /`,
+		`rg foo /`,
+		`rg foo ~`,
+		`rg --max-depth 2 foo /`,
+		`rg -d 2 foo C:/`,
+		`rg --max-depth 3 foo ~`,
+		`rg -d 3 foo ~`,
+		`rg --max-depth "$D" foo ~`,
+		`rg -d 2 --max-depth="$D" foo ~`,
+		`rg --files ~`,
+		`rg -g "*.ts" foo ~`,
+		`rg -g"$G" foo ~`,
+		`cd / && rg foo`,
+		`du -sh /*`,
+		`du -sh /`,
+		`du -d 1 ~`,
+		`du --max-depth=1 ~`,
+		`du --time /`,
+		`du --time ~`,
+		`du C:/`,
+		`cd / && du -sh .`,
+		`cd / && du -d"$N"`,
+		`ls -R /`,
+		`ls -Rl /`,
+		`ls -Rla ~`,
+		`ls -laR ~`,
+		`ls -R1 /`,
+		`ls -1R ~`,
+		`ls -la1R /`,
+		`ls -R --color /`,
+		`ls -R --hyperlink ~`,
+		`ls --recursive C:/Users`,
+		`cd ~ && ls -R`,
+		`tree /`,
+		`tree ~`,
+		`tree C:/`,
+		`cd / && tree`,
+	}
+	for _, cmd := range wideTraversal {
+		if got := WindowsGitBashCommandProblem(cmd); got != WindowsGitBashWideTraversalMessage {
+			t.Errorf("WindowsGitBashCommandProblem(%q) = %q, want WindowsGitBashWideTraversalMessage", cmd, got)
+		}
+	}
+
+	literalNul := []string{
+		`echo hi > NUL`,
+		`echo hi >| NUL`,
+		`echo hi > C:NUL`,
+		`echo hi > ./nul/`,
+		`echo hi 2> nul`,
+		`echo hi 2> ./nul`,
+		`echo hi &> ./NUL`,
+		`echo hi >> foo/NUL`,
+		`echo hi > \\.\NUL`,
+		`echo hi > '\\.\NUL'`,
+		`echo hi > "NUL"`,
+	}
+	for _, cmd := range literalNul {
+		if got := WindowsGitBashCommandProblem(cmd); got != WindowsGitBashLiteralNulMessage {
+			t.Errorf("WindowsGitBashCommandProblem(%q) = %q, want WindowsGitBashLiteralNulMessage", cmd, got)
+		}
+	}
+
+	// Deterministic priority: find > wide traversal > literal NUL.
+	if got := WindowsGitBashCommandProblem(`echo hi > NUL && find /`); got != WindowsGitBashRootFindMessage {
+		t.Errorf("priority find > nul = %q", got)
+	}
+	if got := WindowsGitBashCommandProblem(`echo hi > NUL && du -sh /*`); got != WindowsGitBashWideTraversalMessage {
+		t.Errorf("priority wide > nul = %q", got)
+	}
+
+	allowed := []string{
+		`grep -r foo ./playground/room1`,
+		`grep -r foo ~/Downloads`,
+		`grep -r --color "/" ./playground/room1`,
+		`grep -r --include="$EXT" "/" ./playground/room1`,
+		`grep foo /etc/hosts`,
+		`grep -e / file.txt`,
+		`rg --max-depth 2 foo ~`,
+		`rg -d 2 foo ~`,
+		`rg -d2 foo ~`,
+		`rg -id2 foo ~`,
+		`rg -d 1 foo C:/`,
+		`rg -d 2 "C:/" ./playground/room1`,
+		`rg --glob="$G" "C:/" ./playground/room1`,
+		`rg --max-depth=1 foo /`,
+		`rg foo .`,
+		`rg foo ./playground/room1`,
+		`rg foo ~/Downloads`,
+		`du -sh .`,
+		`du -sh ./playground/room1`,
+		`du -sh ~/Downloads`,
+		`ls /`,
+		`ls -la ~`,
+		`ls -r ~`,
+		`ls -R ./playground/room1`,
+		`tree .`,
+		`tree ./sub`,
+		`tree /f`,
+		`echo NUL`,
+		`grep NUL file.txt`,
+		`echo hi > /dev/null`,
+		`echo hi 2>/dev/null`,
+		`echo hi > null.txt`,
+	}
+	for _, cmd := range allowed {
+		if got := WindowsGitBashCommandProblem(cmd); got != "" {
+			t.Errorf("WindowsGitBashCommandProblem(%q) = %q, want empty", cmd, got)
 		}
 	}
 }

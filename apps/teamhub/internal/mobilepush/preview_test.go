@@ -212,10 +212,12 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 		t.Fatalf("direct preview = %+v", got)
 	}
 
-	// Image attachment fallback when body is empty.
+	// Image attachment fallback works on realistic persisted rows (non-empty MessageBody + file segment).
 	imgOnly := store.GetMobilePushMessageRow{
 		RoomName:                 "Team",
 		AuthorDisplayName:        "Designer",
+		MessageBody:              "mockup.png",
+		MessageSegments:          []byte(`[{"type":"file","content":"mockup.png"}]`),
 		FirstAttachmentFilename:  "mockup.png",
 		FirstAttachmentMediaType: "image/png",
 	}
@@ -224,6 +226,52 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 	}
 	if got := BuildMessagePreview(imgOnly, enTarget, KindMessage); got.Body != "Designer: [Image]" {
 		t.Fatalf("en image fallback = %+v", got)
+	}
+
+	// Document, file, artifact_tree, and html_fragment-only messages with non-empty MessageBody use localized fallbacks.
+	docOnly := store.GetMobilePushMessageRow{
+		RoomName:          "Team",
+		AuthorDisplayName: "Writer",
+		MessageBody:       "Q3 Launch Plan",
+		MessageSegments:   []byte(`[{"type":"document","content":"Q3 Launch Plan"}]`),
+	}
+	if got := BuildMessagePreview(docOnly, enTarget, KindMessage); got.Body != "Writer: [Document] Q3 Launch Plan" {
+		t.Fatalf("en doc fallback = %+v", got)
+	}
+	if got := BuildMessagePreview(docOnly, zhTarget, KindMessage); got.Body != "Writer\uff1a[\u6587\u6863] Q3 Launch Plan" {
+		t.Fatalf("zh doc fallback = %+v", got)
+	}
+
+	fileOnly := store.GetMobilePushMessageRow{
+		RoomName:                 "Team",
+		AuthorDisplayName:        "Analyst",
+		MessageBody:              "report.pdf",
+		MessageSegments:          []byte(`[{"type":"file","content":"report.pdf"}]`),
+		FirstAttachmentFilename:  "report.pdf",
+		FirstAttachmentMediaType: "application/pdf",
+	}
+	if got := BuildMessagePreview(fileOnly, enTarget, KindMessage); got.Body != "Analyst: [File] report.pdf" {
+		t.Fatalf("en file fallback = %+v", got)
+	}
+
+	treeOnly := store.GetMobilePushMessageRow{
+		RoomName:          "Team",
+		AuthorDisplayName: "Builder",
+		MessageBody:       "dist/bundle",
+		MessageSegments:   []byte(`[{"type":"artifact_tree","content":"dist/bundle","root_path":"dist/bundle"}]`),
+	}
+	if got := BuildMessagePreview(treeOnly, enTarget, KindMessage); got.Body != "Builder: [File] dist/bundle" {
+		t.Fatalf("en artifact_tree fallback = %+v", got)
+	}
+
+	htmlFrag := store.GetMobilePushMessageRow{
+		RoomName:          "Team",
+		AuthorDisplayName: "ChartBot",
+		MessageBody:       "raw-fallback",
+		MessageSegments:   []byte(`[{"type":"html_fragment","content":"Latency chart"}]`),
+	}
+	if got := BuildMessagePreview(htmlFrag, enTarget, KindMessage); got.Body != "ChartBot: Latency chart" {
+		t.Fatalf("en html_fragment fallback = %+v", got)
 	}
 
 	// Decision preview includes localized subtitle.

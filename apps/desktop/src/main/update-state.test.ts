@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   checkDesktopUpdates,
   installDesktopUpdate,
+  isSuppressibleShellUpdateFailure,
   mergeDesktopUpdateState,
   shellUpdateView,
   toTrayUpdateState,
@@ -456,9 +457,11 @@ describe("update-state merging", () => {
     const installFailed = mergeDesktopUpdateState({
       shellState: shellUpdateView({
         kind: "failed",
-        error: "Update package does not match its checksum",
+        error: "Windows update 0.2.9 failed (locked)",
         phase: "install",
-        errorCode: "unknown",
+        errorCode: "locked",
+        lockingApps: ["Google Chrome"],
+        failedVersion: "0.2.9",
       }),
       orchestratorState: { kind: "idle" },
       bundleState: { kind: "idle" },
@@ -467,15 +470,115 @@ describe("update-state merging", () => {
     });
     expect(installFailed).toEqual({
       kind: "failed",
-      error: "Update package does not match its checksum",
+      error: "Windows update 0.2.9 failed (locked)",
       phase: "install",
-      errorCode: "unknown",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.2.9",
     });
     expect(toTrayUpdateState(installFailed)).toEqual({
       kind: "failed",
-      error: "Update package does not match its checksum",
+      error: "Windows update 0.2.9 failed (locked)",
       phase: "install",
-      errorCode: "unknown",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.2.9",
     });
+  });
+
+  it("preserves non-transient install failures across custom V2 feeds and compatible manifest polls while suppressing check/network/server failures", () => {
+    const nonTransientCodes = [
+      "locked",
+      "disk_full",
+      "permission",
+      "unknown",
+    ] as const;
+    for (const errorCode of nonTransientCodes) {
+      const shellFailed = {
+        kind: "failed" as const,
+        error: `Windows update 0.2.10 failed (${errorCode})`,
+        phase: "install" as const,
+        errorCode,
+        ...(errorCode === "locked"
+          ? { lockingApps: ["Windows PowerShell 5.1"] }
+          : {}),
+        failedVersion: "0.2.10",
+      };
+      expect(isSuppressibleShellUpdateFailure(shellFailed), errorCode).toBe(
+        false,
+      );
+
+      // Custom V2 feed + successful compatible manifest check must NOT mask it.
+      const mergedIdle = mergeDesktopUpdateState({
+        shellState: shellUpdateView(shellFailed),
+        orchestratorState: { kind: "idle" },
+        bundleState: { kind: "idle" },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: true,
+      });
+      expect(mergedIdle, `idle ${errorCode}`).toEqual(shellFailed);
+      expect(toTrayUpdateState(mergedIdle), `tray ${errorCode}`).toEqual(
+        shellFailed,
+      );
+
+      // Even a transient bundle check failure must not hide a local install lock.
+      const mergedBundleFailed = mergeDesktopUpdateState({
+        shellState: shellUpdateView(shellFailed),
+        orchestratorState: { kind: "idle" },
+        bundleState: { kind: "failed", error: "transient bundle check error" },
+        bundleLastCheckSucceeded: false,
+        hasCustomV2Feed: true,
+      });
+      expect(mergedBundleFailed, `bundle-failed ${errorCode}`).toEqual(
+        shellFailed,
+      );
+    }
+
+    // Check failures and transient network/server failures still clear/suppress
+    // under a custom V2 feed when bundleLastCheckSucceeded is true.
+    const suppressibleCases: readonly (
+      | {
+          readonly kind: "failed";
+          readonly error: string;
+          readonly phase: "check" | "install";
+          readonly errorCode: "network" | "server" | "unknown";
+        }
+      | { readonly kind: "failed"; readonly error: string }
+    )[] = [
+      {
+        kind: "failed",
+        error: "manifest check failed",
+        phase: "check",
+        errorCode: "unknown",
+      },
+      {
+        kind: "failed",
+        error: "net::ERR_INTERNET_DISCONNECTED",
+        phase: "install",
+        errorCode: "network",
+      },
+      {
+        kind: "failed",
+        error: "HTTP 503",
+        phase: "install",
+        errorCode: "server",
+      },
+      {
+        kind: "failed",
+        error: "legacy untyped check error",
+      },
+    ];
+    for (const suppressible of suppressibleCases) {
+      expect(isSuppressibleShellUpdateFailure(suppressible)).toBe(true);
+      const merged = mergeDesktopUpdateState({
+        shellState: shellUpdateView(suppressible),
+        orchestratorState: { kind: "idle" },
+        bundleState: { kind: "idle" },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: true,
+      });
+      expect(merged).toEqual({ kind: "idle" });
+      expect(toTrayUpdateState(merged)).toEqual({ kind: "idle" });
+    }
   });
 });

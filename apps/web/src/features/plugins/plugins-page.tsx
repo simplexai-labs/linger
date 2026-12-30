@@ -1,34 +1,16 @@
-import {
-  Add01Icon,
-  ArrowRight01Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+import { Add01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
 import {
   useMutation,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useParams, useSearchParams } from "react-router";
 
-import { Button } from "@/components/ui/button";
-import { SegmentedTabs } from "@/components/ui/segmented-tabs";
-import {
-  SettingsCard,
-  SettingsPage,
-  SettingsPageHeader,
-  SettingsPageBody,
-  SettingRow,
-} from "@/features/settings/settings-ui";
+import { Button, buttonClassName } from "@/components/ui/button";
+import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
-import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
 import { Hint } from "@/features/local-computer/computer-hint";
-import {
-  resolvePluginCapabilities,
-  runtimeBlockedByPolicy,
-} from "@/features/local-computer/local-plugin";
-import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
-import { computersMessages } from "@/features/local-computer/computers.messages";
 import {
   desktopComputerApi,
   useDesktopComputer,
@@ -38,29 +20,60 @@ import {
   localComputersQueryKey,
   localComputersQueryOptions,
 } from "@/features/local-computer/local-computer-queries";
+import {
+  localExecutionBlocked,
+  resolvePluginCapabilities,
+  runtimeBlockedByPolicy,
+} from "@/features/local-computer/local-plugin";
+import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
+import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
+import { ComputerPicker } from "@/features/local-models/computer-picker";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsPage,
+  SettingsPageBody,
+  SettingsPageHeader,
+} from "@/features/settings/settings-ui";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPlugin,
-  TeamHubPluginCapability,
   TeamHubPluginConfigureRequest,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import {
+  NewBadge,
+  PLUGINS_MARKETPLACES_SEEN_STORAGE_KEY,
+  useFirstVisit,
+} from "./first-visit-badge";
+import { PluginDetails, PluginRow } from "./installed-plugin";
+import {
+  AddMenu,
   availablePlugins,
-  updateAction,
-  MarketActions,
+  marketDisplayName,
   MarketDialog,
-  MarketplaceRows,
-  CatalogRows,
+  updateAction,
   useMarketplace,
   type MarketApi,
 } from "./marketplace";
-import { PluginDetails, PluginRow } from "./installed-plugin";
+import { MarketplacesView, MarketplaceView } from "./marketplace-views";
+import {
+  Breadcrumbs,
+  CategoryDropdown,
+  groupByCapability,
+  SearchBox,
+  TileGroups,
+  type PluginFilter,
+} from "./plugin-list";
 import { connectorState } from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
+import {
+  UnverifiedConfirmDialog,
+  UnverifiedPolicyBanner,
+} from "./unverified-policy";
 
 interface DesktopPluginImportResult {
   readonly ok: boolean;
@@ -83,8 +96,15 @@ function desktopPluginsApi(): DesktopPluginsApi | undefined {
 
 const LOCAL_POLICY_PLUGIN_ID = "local-policy";
 
-const filters = ["all", "runtime", "connector", "skill", "channel"] as const;
-type PluginFilter = "all" | "markets" | TeamHubPluginCapability;
+/** The page address with `params` added, relative to the current page. */
+function withParams(
+  base: URLSearchParams,
+  params: Record<string, string>,
+): string {
+  const next = new URLSearchParams(base);
+  for (const [key, value] of Object.entries(params)) next.set(key, value);
+  return next.toString();
+}
 
 export function PluginsPage() {
   const t = useT();
@@ -92,9 +112,7 @@ export function PluginsPage() {
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const [searchParams, setSearchParams] = useSearchParams();
-  const [browsing, setBrowsing] = useState(false);
-  const [filter, setFilter] = useState<PluginFilter>("all");
-  const [search, setSearch] = useState("");
+  const location = useLocation() as { state: { search?: string } | null };
   const desktopComputer = useDesktopComputer();
   const thisComputerId = desktopComputer?.status?.computerId;
 
@@ -117,6 +135,43 @@ export function PluginsPage() {
     null,
   );
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [confirmComputerId, setConfirmComputerId] = useState<
+    string | undefined
+  >(undefined);
+  const confirmUnverified =
+    confirmComputerId !== undefined &&
+    confirmComputerId === selectedComputer?.computer_id;
+
+  const api = desktopPluginsApi();
+  const local = Boolean(
+    api && thisComputerId && selectedComputer?.computer_id === thisComputerId,
+  );
+  const hasMarket = local && !!api?.marketplace;
+
+  const marketParam = hasMarket ? searchParams.get("marketplace") : null;
+  const viewMarkets =
+    hasMarket && !marketParam && searchParams.get("view") === "marketplaces";
+  const inMarketplace = Boolean(marketParam || viewMarkets);
+  const marketplacesNew = useFirstVisit(
+    PLUGINS_MARKETPLACES_SEEN_STORAGE_KEY,
+    inMarketplace,
+  );
+  const viewKey = marketParam
+    ? `market:${marketParam}`
+    : viewMarkets
+      ? "markets"
+      : "home";
+
+  // The home page can hand its search over to the marketplaces.
+  const initialSearch = location.state?.search ?? "";
+  const [lastViewKey, setLastViewKey] = useState(viewKey);
+  const [filter, setFilter] = useState<PluginFilter>("all");
+  const [search, setSearch] = useState(initialSearch);
+  if (viewKey !== lastViewKey) {
+    setLastViewKey(viewKey);
+    setFilter("all");
+    setSearch(initialSearch);
+  }
 
   const invalidateInventory = async () => {
     await queryClient.invalidateQueries({
@@ -134,12 +189,7 @@ export function PluginsPage() {
       ),
   };
 
-  const api = desktopPluginsApi();
-  const local = Boolean(
-    api && thisComputerId && selectedComputer?.computer_id === thisComputerId,
-  );
-  const hasMarket = local && !!api?.marketplace;
-  const installed = async (pluginId: string) => {
+  const refreshInstalledPlugin = async (pluginId: string) => {
     if (!selectedComputer) return;
     const current = await desktopComputerApi()
       ?.getStatus()
@@ -156,27 +206,18 @@ export function PluginsPage() {
       pluginId,
       {},
     ).catch(() => undefined);
-    setBrowsing(false);
-    setSearch("");
-    setFilter("all");
   };
+
   const market = useMarketplace(
     local ? thisComputerId : undefined,
     api?.marketplace,
-    async (id) => {
-      await installed(id);
+    inMarketplace,
+    async (pluginId) => {
+      await refreshInstalledPlugin(pluginId);
       await invalidateInventory();
     },
   );
-  const catalog = hasMarket && browsing;
-  const markets = hasMarket && filter === "markets";
-  const browse = (repo: string) => {
-    market.setSource(repo);
-    setBrowsing(true);
-    setFilter("all");
-    setSearch("");
-    market.open();
-  };
+
   const importMutation = useMutation({
     ...mutationOptions,
     onSettled: invalidateInventory,
@@ -198,7 +239,12 @@ export function PluginsPage() {
           imported.message || t(pluginsMessages.importFailedFallback),
         );
       }
-      if (imported.pluginId) await installed(imported.pluginId);
+      if (imported.pluginId) {
+        await refreshInstalledPlugin(imported.pluginId);
+        // A filter must not hide the plugin that was just imported.
+        setFilter("all");
+        setSearch("");
+      }
       return imported;
     },
   });
@@ -210,10 +256,11 @@ export function PluginsPage() {
         typeof variables.action === "object" &&
         "uninstall" in variables.action &&
         hasMarket
-      )
+      ) {
         await queryClient.invalidateQueries({
           queryKey: ["plugin-marketplaces", thisComputerId],
         });
+      }
       if (!result) return invalidateInventory();
       await applyPluginConfigureView(queryClient, client, tenantId, result);
     },
@@ -275,7 +322,7 @@ export function PluginsPage() {
   if (!selectedComputer) {
     return (
       <SettingsPage title={t(pluginsMessages.title)}>
-        <SettingsCard className="p-5 space-y-3">
+        <SettingsCard className="space-y-3 p-5" divided={false}>
           <div className="text-sm font-medium text-foreground">
             {t(pluginsMessages.noComputersTitle)}
           </div>
@@ -284,7 +331,7 @@ export function PluginsPage() {
           </p>
           <div>
             <Link
-              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-accent"
+              className={buttonClassName({ size: "compact", tone: "subtle" })}
               to={`/t/${tenantId}/settings/computers`}
             >
               {t(pluginsMessages.openComputers)}
@@ -304,94 +351,161 @@ export function PluginsPage() {
 
   const selectedId = searchParams.get("plugin");
   const detail =
-    requestedComputerId === selectedComputer.computer_id
+    selectedId &&
+    (!requestedComputerId ||
+      requestedComputerId === selectedComputer.computer_id)
       ? plugins?.find((item) => item.id === selectedId)
       : undefined;
+
   const retryCredentials = (plugin: TeamHubLocalComputerPlugin) =>
     configureMutation.mutate({ plugin, action: "retryCredentials" });
+
   const busy =
     configureMutation.isPending ||
     importMutation.isPending ||
     (market.mutation.isPending &&
       market.mutation.variables?.action === "install");
-  const listParams = new URLSearchParams(searchParams);
-  listParams.delete("plugin");
+
+  const listSearch = new URLSearchParams(searchParams);
+  listSearch.delete("plugin");
+  const homeSearch = new URLSearchParams(listSearch);
+  homeSearch.delete("marketplace");
+  homeSearch.delete("view");
+  const marketsSearch = withParams(homeSearch, { view: "marketplaces" });
+  const marketSearch = (repo: string) =>
+    withParams(homeSearch, { marketplace: repo });
+  const detailSearch = (plugin: string) =>
+    withParams(listSearch, { computer: selectedComputer.computer_id, plugin });
+
+  const homeCrumb = {
+    label: t(pluginsMessages.title),
+    search: homeSearch.toString(),
+  };
+  const marketsCrumb = {
+    label: t(pluginsMessages.markets),
+    search: marketsSearch,
+  };
+
+  const openUnverifiedConfirm = () => {
+    setBannerError(null);
+    setConfirmComputerId(selectedComputer.computer_id);
+  };
+
+  const closeUnverifiedConfirm = () => {
+    if (busy) return;
+    setBannerError(null);
+    setConfirmComputerId(undefined);
+  };
+
+  const isAllowingUnverified =
+    configureMutation.isPending &&
+    typeof configureMutation.variables?.action === "object" &&
+    "allow_unverified" in configureMutation.variables.action;
+
+  const handleTogglePlugin = (
+    plugin: TeamHubLocalComputerPlugin,
+    enabled: boolean,
+  ) => {
+    if (enabled && runtimeBlockedByPolicy(selectedComputer, plugin)) {
+      openUnverifiedConfirm();
+      return;
+    }
+    configureMutation.mutate({ plugin, action: { enabled } });
+  };
+
+  const setAllowUnverified = (allow_unverified: boolean) =>
+    configureMutation.mutate(
+      { plugin: { id: LOCAL_POLICY_PLUGIN_ID }, action: { allow_unverified } },
+      { onSuccess: () => setConfirmComputerId(undefined) },
+    );
+
   const notices = (
     <>
       {selectedComputer.upgrade_required ? (
-        <p role="status">{t(pluginsMessages.upgrade)}</p>
+        <FormFeedback tone="warning">{t(pluginsMessages.upgrade)}</FormFeedback>
       ) : !online ? (
-        <div
-          className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
-          role="status"
-        >
+        <FormFeedback tone="info">
           {t(pluginsMessages.offlineHint, {
             computer: selectedComputer.display_name,
           })}
-        </div>
+        </FormFeedback>
       ) : null}
-
-      {bannerError ? (
-        <div
-          className="rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-xs text-app-danger"
-          role="alert"
-        >
-          {bannerError}
-        </div>
+      {!confirmUnverified && bannerError ? (
+        <FormFeedback tone="danger">{bannerError}</FormFeedback>
       ) : null}
     </>
   );
+
   const setupDialog = configureTarget ? (
     <ComputerPluginSetupDialog
-      tenantId={tenantId}
       computer={selectedComputer}
-      plugin={configureTarget}
       onClose={() => setConfigurePluginId(null)}
+      plugin={configureTarget}
+      tenantId={tenantId}
     />
   ) : null;
 
+  const marketDialog = market.dialog ? (
+    <MarketDialog
+      disabled={!online || !plugins || busy}
+      market={market}
+      onAdded={(repo) => setSearchParams(marketSearch(repo))}
+      onRemoved={(repo) => {
+        if (repo === marketParam)
+          setSearchParams(marketsSearch, { replace: true });
+      }}
+    />
+  ) : null;
+
+  const unverifiedModal = (
+    <UnverifiedConfirmDialog
+      disabled={!online || busy}
+      error={confirmUnverified ? bannerError : null}
+      loading={isAllowingUnverified}
+      onClose={closeUnverifiedConfirm}
+      onConfirm={() => setAllowUnverified(true)}
+      open={confirmUnverified}
+    />
+  );
+
   if (detail) {
+    const parents = [homeCrumb];
+    if (inMarketplace) parents.push(marketsCrumb);
+    if (marketParam)
+      parents.push({
+        label: marketDisplayName(
+          market.state.sources.find((src) => src.repo === marketParam),
+          marketParam,
+        ),
+        search: listSearch.toString(),
+      });
     return (
       <SettingsPage>
-        <nav className="flex items-center gap-3 text-sm">
-          <Link
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-            replace
-            to={{ search: listParams.toString() }}
-          >
-            {t(pluginsMessages.title)}
-          </Link>
-          <Icon
-            icon={ArrowRight01Icon}
-            size={14}
-            className="shrink-0 text-muted-foreground"
-          />
-          <span aria-current="page" className="truncate">
-            {detail.name}
-          </span>
-        </nav>
+        <Breadcrumbs current={detail.name} parents={parents} replace />
         <SettingsPageBody>
           {notices}
+          {localExecutionBlocked(selectedComputer, detail) ? (
+            <UnverifiedPolicyBanner
+              disabled={!online || busy}
+              onReview={openUnverifiedConfirm}
+            />
+          ) : null}
           <PluginDetails
-            online={online}
+            blocked={runtimeBlockedByPolicy(selectedComputer, detail)}
+            computerId={selectedComputer.computer_id}
+            disabled={!online || busy}
             key={[
               selectedComputer.computer_id,
               detail.id,
               detail.fingerprint,
             ].join(":")}
-            plugin={detail}
-            repository={
-              hasMarket
-                ? market.state.installed.find((p) => p.id === detail.id)?.repo
-                : undefined
-            }
-            disabled={!online || busy}
             onAuthorize={(id) =>
               configureMutation.mutate({
                 plugin: detail,
                 action: { authorize_connector: id },
               })
             }
+            onConfigure={() => setConfigurePluginId(detail.id)}
             onDisconnect={(id) =>
               configureMutation.mutate({
                 plugin: detail,
@@ -399,42 +513,69 @@ export function PluginsPage() {
               })
             }
             onRetryCredentials={retryCredentials}
-            onConfigure={() => setConfigurePluginId(detail.id)}
+            onToggle={(enabled) => handleTogglePlugin(detail, enabled)}
             onUninstall={() =>
               configureMutation.mutate(
                 { plugin: detail, action: { uninstall: true } },
                 {
                   onSuccess: () =>
-                    setSearchParams(listParams, { replace: true }),
+                    setSearchParams(listSearch, { replace: true }),
                 },
               )
+            }
+            online={online}
+            plugin={detail}
+            repository={
+              hasMarket
+                ? market.state.installed.find((p) => p.id === detail.id)?.repo
+                : undefined
             }
           />
         </SettingsPageBody>
         {setupDialog}
+        {unverifiedModal}
+      </SettingsPage>
+    );
+  }
+
+  if (inMarketplace) {
+    const view = {
+      market,
+      notices,
+      plugins: plugins ?? [],
+      disabled: !online || !plugins || busy,
+      search,
+      onSearch: setSearch,
+      detailSearch,
+    };
+    return (
+      <SettingsPage>
+        {marketParam ? (
+          <MarketplaceView
+            {...view}
+            filter={filter}
+            onFilter={setFilter}
+            parents={[homeCrumb, marketsCrumb]}
+            repo={marketParam}
+          />
+        ) : (
+          <MarketplacesView
+            {...view}
+            marketSearch={marketSearch}
+            parents={[homeCrumb]}
+          />
+        )}
+        {marketDialog}
       </SettingsPage>
     );
   }
 
   const query = search.trim().toLowerCase();
-  const entries = hasMarket
-    ? availablePlugins(market, catalog ? market.source : "")
-    : [];
-  const listings = entries.filter(
-    ({ plugin, repo }) =>
-      (filter === "all" ||
-        (filter !== "markets" && plugin.capabilities.includes(filter))) &&
-      [plugin.name, plugin.id, plugin.description, repo].some((s) =>
-        s.toLowerCase().includes(query),
-      ),
-  );
-  const tabs: PluginFilter[] =
-    hasMarket && !catalog ? [...filters, "markets"] : [...filters];
-  const matches = plugins?.filter(
+  const allCatalogItems = hasMarket ? availablePlugins(market, "") : [];
+  const filteredInstalled = plugins?.filter(
     (plugin) =>
       (filter === "all" ||
-        (filter !== "markets" &&
-          resolvePluginCapabilities(plugin).includes(filter))) &&
+        resolvePluginCapabilities(plugin).includes(filter)) &&
       (!query ||
         [
           plugin.name,
@@ -446,65 +587,165 @@ export function PluginsPage() {
         ].some((text) => text?.toLowerCase().includes(query))),
   );
 
+  const toolbar = plugins?.length ? (
+    <div className="flex items-center gap-2">
+      <SearchBox
+        onChange={setSearch}
+        placeholder={t(pluginsMessages.search)}
+        value={search}
+      />
+      <CategoryDropdown
+        capabilities={plugins.map(resolvePluginCapabilities)}
+        onChange={setFilter}
+        value={filter}
+      />
+    </div>
+  ) : null;
+
+  const capabilityGroups =
+    filter === "all"
+      ? groupByCapability(filteredInstalled ?? [], resolvePluginCapabilities, t)
+      : [];
+
+  const installedContent = plugins ? (
+    plugins.length === 0 ? (
+      <SettingsCard className="px-4 py-8 text-center" divided={false}>
+        <p className="text-sm text-muted-foreground">
+          {t(pluginsMessages.emptyTitle)}
+        </p>
+        {hasMarket ? (
+          <div className="mt-3 flex justify-center">
+            <Link
+              className={buttonClassName({ size: "compact", tone: "subtle" })}
+              to={{ search: marketsSearch }}
+            >
+              <Icon icon={GridViewIcon} size={14} />
+              {t(pluginsMessages.markets)}
+            </Link>
+          </div>
+        ) : null}
+      </SettingsCard>
+    ) : filteredInstalled?.length ? (
+      <TileGroups
+        groups={
+          // One group left by a search needs no heading.
+          capabilityGroups.length > (query ? 1 : 0)
+            ? capabilityGroups
+            : [{ key: filter, items: filteredInstalled }]
+        }
+        renderTile={(plugin) => (
+          <PluginRow
+            blocked={runtimeBlockedByPolicy(selectedComputer, plugin)}
+            disabled={!online || busy}
+            key={plugin.id}
+            onAuthorize={(id) =>
+              configureMutation.mutate({
+                plugin,
+                action: { authorize_connector: id },
+              })
+            }
+            onConfigure={() => setConfigurePluginId(plugin.id)}
+            onRetryCredentials={retryCredentials}
+            onToggle={(enabled) => handleTogglePlugin(plugin, enabled)}
+            onUpdate={
+              market.mutation.isPending
+                ? undefined
+                : updateAction(market, allCatalogItems, plugin.id)
+            }
+            online={online}
+            plugin={plugin}
+            search={detailSearch(plugin.id)}
+          />
+        )}
+      />
+    ) : (
+      <SettingsCard
+        className="px-4 py-8 text-center"
+        divided={false}
+        role="status"
+      >
+        <p className="text-sm text-muted-foreground">
+          {query
+            ? t(pluginsMessages.noResults)
+            : t(pluginsMessages.emptyCategory, {
+                category: t(pluginsMessages[filter]),
+              })}
+        </p>
+        {query && hasMarket ? (
+          <div className="mt-3 flex justify-center">
+            <Link
+              className={buttonClassName({ size: "compact", tone: "subtle" })}
+              state={{ search: search.trim() }}
+              to={{ search: marketsSearch }}
+            >
+              {t(pluginsMessages.searchInMarketplaces)}
+            </Link>
+          </div>
+        ) : null}
+      </SettingsCard>
+    )
+  ) : online ? (
+    <SettingsCard divided={false}>
+      <SettingRow label={t(pluginsMessages.inventoryUnavailable)}>
+        <Button
+          onClick={() => void invalidateInventory()}
+          size="compact"
+          tone="subtle"
+        >
+          {t(commonMessages.retry)}
+        </Button>
+      </SettingRow>
+    </SettingsCard>
+  ) : null;
+
   return (
     <SettingsPage>
       <SettingsPageHeader
-        title={t(catalog ? pluginsMessages.catalog : pluginsMessages.title)}
         actions={
           <>
             {computers.length > 1 ? (
-              <select
-                aria-label={t(pluginsMessages.computerLabel)}
-                className="h-7 rounded-full border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onChange={(event) => {
+              <ComputerPicker
+                onSelect={(nextId) => {
                   setConfigurePluginId(null);
-                  setBrowsing(false);
                   setFilter("all");
                   setSearch("");
                   market.show();
-                  const nextId = event.target.value;
                   setSearchParams(
-                    (prev) => {
-                      const next = new URLSearchParams(prev);
-                      next.set("computer", nextId);
-                      next.delete("plugin");
-                      return next;
+                    withParams(homeSearch, { computer: nextId }),
+                    {
+                      replace: true,
                     },
-                    { replace: true },
                   );
                 }}
+                options={computers.map((computer) => ({
+                  computerId: computer.computer_id,
+                  displayName: computer.display_name,
+                  online: computer.status === "online",
+                }))}
                 value={selectedComputer.computer_id}
-              >
-                {computers.map((computer) => (
-                  <option
-                    key={computer.computer_id}
-                    value={computer.computer_id}
-                  >
-                    {computer.display_name}
-                  </option>
-                ))}
-              </select>
+              />
             ) : null}
             {hasMarket ? (
-              <MarketActions
-                market={market}
-                browsing={catalog}
-                toggle={() => {
-                  if (!catalog) browse("");
-                  else {
-                    setBrowsing(false);
-                    setFilter("all");
-                    setSearch("");
-                  }
-                }}
+              <Link
+                className={buttonClassName({ size: "compact", tone: "subtle" })}
+                to={{ search: marketsSearch }}
+              >
+                <Icon icon={GridViewIcon} size={14} />
+                <span>{t(pluginsMessages.markets)}</span>
+                {marketplacesNew ? <NewBadge /> : null}
+              </Link>
+            ) : null}
+            {hasMarket ? (
+              <AddMenu
                 disabled={!online || !plugins || busy}
+                market={market}
                 onImport={() => importMutation.mutate()}
               />
             ) : (
               <Hint
                 align="end"
-                placement="bottom"
                 focusable
+                placement="bottom"
                 text={
                   online && !local
                     ? t(pluginsMessages.desktopOnlyHint, {
@@ -518,7 +759,7 @@ export function PluginsPage() {
                   loading={importMutation.isPending}
                   onClick={() => importMutation.mutate()}
                   size="compact"
-                  tone="primary"
+                  tone="subtle"
                 >
                   <Icon icon={Add01Icon} size={14} />
                   {t(
@@ -531,213 +772,53 @@ export function PluginsPage() {
             )}
           </>
         }
+        title={t(pluginsMessages.title)}
       />
-      <p className="mt-1 text-sm text-muted-foreground">
-        {t(pluginsMessages.subtitle)}
-      </p>
-      <SettingsPageBody
-        tabs={
-          plugins?.length || hasMarket ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SegmentedTabs<PluginFilter>
-                className="flex-wrap"
-                items={tabs.map((id) => ({
-                  id,
-                  label: (
-                    <>
-                      {t(pluginsMessages[id])}
-                      <span className="text-muted-foreground tabular-nums">
-                        {id === "markets"
-                          ? market.state.sources.length
-                          : catalog
-                            ? entries.filter(
-                                (e) =>
-                                  id === "all" ||
-                                  e.plugin.capabilities.includes(id),
-                              ).length
-                            : (plugins?.filter(
-                                (p) =>
-                                  id === "all" ||
-                                  resolvePluginCapabilities(p).includes(id),
-                              ).length ?? 0)}
-                      </span>
-                    </>
-                  ),
-                }))}
-                label={t(pluginsMessages.category)}
-                onChange={(id) => {
-                  if (id === "markets") market.open();
-                  if (id === "markets" || markets) setSearch("");
-                  setFilter(id);
-                }}
-                value={filter}
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                {catalog ? (
-                  <select
-                    aria-label={t(pluginsMessages.source)}
-                    className="h-8 max-w-56 rounded-lg border border-border bg-background px-2 text-xs"
-                    value={market.source}
-                    onChange={(ev) => market.setSource(ev.target.value)}
-                  >
-                    <option value="">{t(pluginsMessages.allSources)}</option>
-                    {market.state.sources.map((s) => (
-                      <option value={s.repo} key={s.repo}>
-                        {s.repo}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-                <label className="relative w-full sm:w-48">
-                  <Icon
-                    icon={Search01Icon}
-                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
-                    size={14}
-                  />
-                  <input
-                    className="h-8 w-full rounded-lg border border-border bg-background pr-3 pl-9 text-sm placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    type="search"
-                    aria-label={t(
-                      markets
-                        ? pluginsMessages.searchMarket
-                        : pluginsMessages.search,
-                    )}
-                    placeholder={t(
-                      markets
-                        ? pluginsMessages.searchMarket
-                        : pluginsMessages.search,
-                    )}
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
-                </label>
-              </div>
-            </div>
-          ) : null
-        }
-      >
+      <SettingsPageBody tabs={toolbar}>
         {notices}
+        {plugins?.some((plugin) =>
+          localExecutionBlocked(selectedComputer, plugin),
+        ) ? (
+          <UnverifiedPolicyBanner
+            disabled={!online || busy}
+            onReview={openUnverifiedConfirm}
+          />
+        ) : null}
         {hasMarket && !market.dialog && market.error ? (
-          <p role="alert" className="text-xs text-app-danger">
-            {market.error.message}
-          </p>
+          <FormFeedback tone="danger">{market.error.message}</FormFeedback>
         ) : null}
         {hasMarket
           ? market.state.installed.map((p) => {
-              const withdrawn = market.state.sources
-                .find((s) => s.repo === p.repo)
-                ?.catalog?.withdrawn.find(
-                  (w) => w.id === p.id && w.versions.includes(p.version),
-                );
-              return withdrawn ? (
-                <p role="alert" className="text-xs text-app-danger" key={p.id}>
-                  {p.id} {p.version} · {t(pluginsMessages.withdrawn)} ·{" "}
+              const src = market.state.sources.find((s) => s.repo === p.repo);
+              const withdrawn = src?.catalog?.withdrawn.find(
+                (w) => w.id === p.id && w.versions.includes(p.version),
+              );
+              if (!withdrawn) return null;
+              const displayName =
+                plugins?.find((pl) => pl.id === p.id)?.name ??
+                src?.catalog?.plugins.find((pl) => pl.id === p.id)?.name ??
+                p.id;
+              return (
+                <FormFeedback key={p.id} tone="danger">
+                  {displayName} {p.version} · {t(pluginsMessages.withdrawn)} ·{" "}
                   {withdrawn.reason}
-                </p>
-              ) : null;
+                </FormFeedback>
+              );
             })
           : null}
-        {markets ? (
-          <MarketplaceRows market={market} query={query} onBrowse={browse} />
-        ) : catalog ? (
-          <CatalogRows
-            market={market}
-            items={listings}
-            plugins={plugins ?? []}
-            filtered={!!query || filter !== "all"}
-            disabled={!online || !plugins || busy || market.mutation.isPending}
-          />
-        ) : !plugins ? (
-          online ? (
-            <SettingRow label={t(pluginsMessages.inventoryUnavailable)}>
-              <Button size="compact" onClick={() => void invalidateInventory()}>
-                {t(commonMessages.retry)}
-              </Button>
-            </SettingRow>
-          ) : null
-        ) : plugins.length === 0 ? (
-          <SettingsCard className="space-y-1 px-4 py-5">
-            <div className="text-sm font-medium text-foreground">
-              {t(pluginsMessages.emptyTitle)}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                hasMarket
-                  ? pluginsMessages.marketEmptyDescription
-                  : pluginsMessages.emptyDescription,
-              )}
-            </p>
-          </SettingsCard>
-        ) : !matches?.length ? (
-          <p
-            role="status"
-            className="py-8 text-center text-sm text-muted-foreground"
-          >
-            {t(pluginsMessages.noResults)}
-          </p>
-        ) : (
-          <ul className="divide-y divide-border">
-            {matches.map((plugin) => {
-              const params = new URLSearchParams(listParams);
-              params.set("computer", selectedComputer.computer_id);
-              params.set("plugin", plugin.id);
-              return (
-                <PluginRow
-                  online={online}
-                  key={plugin.id}
-                  onUpdate={
-                    market.mutation.isPending
-                      ? undefined
-                      : updateAction(market, entries, plugin.id)
-                  }
-                  plugin={plugin}
-                  search={params.toString()}
-                  disabled={!online || busy}
-                  onRetryCredentials={retryCredentials}
-                  onConfigure={() => setConfigurePluginId(plugin.id)}
-                  onAuthorize={(id) =>
-                    configureMutation.mutate({
-                      plugin,
-                      action: { authorize_connector: id },
-                    })
-                  }
-                  onToggle={(enabled) => {
-                    if (
-                      enabled &&
-                      runtimeBlockedByPolicy(selectedComputer, plugin)
-                    ) {
-                      setBannerError(t(computersMessages.acpExecutionBlocked));
-                      return;
-                    }
-                    configureMutation.mutate({ plugin, action: { enabled } });
-                  }}
-                />
-              );
-            })}
-          </ul>
-        )}
-        {!catalog &&
-        !markets &&
-        plugins &&
-        selectedComputer.allow_unverified_plugins !== undefined ? (
+        {installedContent}
+        {plugins && selectedComputer.allow_unverified_plugins ? (
           <SettingsCard>
             <SettingRow
-              // Lines this switch up with the plugin rows, which end in a chevron.
-              className="pr-6.5"
-              label={t(pluginsMessages.allowUnverifiedTitle)}
               description={t(pluginsMessages.allowUnverifiedDescription)}
+              label={t(pluginsMessages.allowUnverifiedTitle)}
             >
               <input
                 aria-label={t(pluginsMessages.allowUnverifiedTitle)}
-                checked={selectedComputer.allow_unverified_plugins}
-                className="agent-connector-switch mt-0.5 shrink-0"
+                checked
+                className="agent-connector-switch"
                 disabled={!online || busy}
-                onChange={(event) =>
-                  configureMutation.mutate({
-                    plugin: { id: LOCAL_POLICY_PLUGIN_ID },
-                    action: { allow_unverified: event.target.checked },
-                  })
-                }
+                onChange={() => setAllowUnverified(false)}
                 role="switch"
                 type="checkbox"
               />
@@ -745,18 +826,9 @@ export function PluginsPage() {
           </SettingsCard>
         ) : null}
       </SettingsPageBody>
-      {hasMarket && market.dialog ? (
-        <MarketDialog
-          market={market}
-          disabled={!online || !plugins || busy}
-          onAdded={() => {
-            setBrowsing(false);
-            setFilter("markets");
-            setSearch("");
-          }}
-        />
-      ) : null}
+      {marketDialog}
       {setupDialog}
+      {unverifiedModal}
     </SettingsPage>
   );
 }

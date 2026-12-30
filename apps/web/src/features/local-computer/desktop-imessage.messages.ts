@@ -9,7 +9,7 @@ export const desktopIMessageMessages = defineMessages("desktopIMessage", {
   connected: "Connected",
   setupNeeded: "Setup needed",
   signedOut: "Sign in to Linger to use iMessage.",
-  noAnotherMe: "Set up Another Me to use iMessage.",
+  noAnotherMe: "Set up Linger to use iMessage.",
   unreachable: "Cannot reach Linger. Retrying…",
   introTitle: "A second Apple ID is required",
   introBody:
@@ -27,20 +27,19 @@ export const desktopIMessageMessages = defineMessages("desktopIMessage", {
   openSettings: "Open Settings",
   controlMessages: "Allow Linger to control Messages",
   allow: "Allow",
-  signInAgentAccount: "Sign in to Messages with Another Me's Apple ID",
+  signInAgentAccount: "Sign in to Messages with Linger's Apple ID",
   pairingTitle: "Scan with your iPhone and tap Send",
   pairingAccount: "Make sure your iPhone isn't signed in with {account}.",
   pairingSameAppleId:
     "You are sending messages to yourself! Sign in with a separate Apple ID for Linger in <link>Messages</link> › Settings › iMessage.",
   pairingText: "Hey Linger! Sign code: {code}",
-  qrAlt: "QR code to message Another Me",
+  qrAlt: "QR code to message Linger",
   refreshCode: "Refresh",
   addManually: "Add a number instead",
   ownAccount:
-    "This is Another Me's own Apple ID. Remove it and add the number you message from.",
+    "This is Linger's own Apple ID. Remove it and add the number you message from.",
   handlesLabel: "Your numbers",
-  handlesHint:
-    "Another Me only reads messages from these numbers or Apple IDs.",
+  handlesHint: "Linger only reads messages from these numbers or Apple IDs.",
   addNumber: "Add number",
   addSender: "Add sender",
   removeHandle: "Remove {handle}",

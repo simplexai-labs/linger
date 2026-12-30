@@ -352,6 +352,87 @@ describe("FilePanelTab", () => {
     expect(screen.queryByRole("button", { name: "Add to voice" })).toBeNull();
     expect(voiceMaterials.addSelection).not.toHaveBeenCalled();
   });
+
+  it("closes an active HTML document's native WebContentsView when switching between unified sidebar document tabs", async () => {
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      onState: vi.fn(() => () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview });
+
+    try {
+      const runtime = createDocumentTestRuntime();
+      const docA = await seedRoomUpload(runtime, "sidebar-html-doc-a", {
+        file: new File(["<h1>Doc A</h1>"], "camera-a.html", {
+          type: "text/html",
+        }),
+        representationFormat: "binary",
+      });
+      const docB = await seedRoomUpload(runtime, "sidebar-html-doc-b", {
+        file: new File(["<h1>Doc B</h1>"], "camera-b.html", {
+          type: "text/html",
+        }),
+        representationFormat: "binary",
+      });
+      let seq = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++seq}/index.html`,
+        }),
+      );
+
+      const queryClient = new QueryClient();
+      const renderPair = (active: "a" | "b") => (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <TeamHubRuntimeProvider runtime={runtime}>
+              <ConnectedFilePanelTab
+                documentId={docA.id}
+                hidden={active !== "a"}
+                tenantId={docA.tenant_id}
+              />
+              <ConnectedFilePanelTab
+                documentId={docB.id}
+                hidden={active !== "b"}
+                tenantId={docB.tenant_id}
+              />
+            </TeamHubRuntimeProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+
+      const { rerender } = render(renderPair("a"));
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(1),
+      );
+      const idA = artifactPreview.open.mock.calls[0]![0].id;
+
+      // Switch to Document B in the unified sidebar without unmounting Document A:
+      // Document A's native WebContentsView MUST close immediately to revoke grants & stop capture.
+      rerender(renderPair("b"));
+      await waitFor(() =>
+        expect(artifactPreview.close).toHaveBeenCalledWith(idA),
+      );
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(2),
+      );
+      const idB = artifactPreview.open.mock.calls[1]![0].id;
+      expect(idB).not.toBe(idA);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function selectPanelText(element: HTMLElement) {

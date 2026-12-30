@@ -55,6 +55,9 @@ const piExtensionFiles = [
   "pi-think-gears.mjs",
   "pi-incomplete-response.mjs",
   "pi-tool-output-guard.mjs",
+  "pi-windows-path-guards.mjs",
+  "pi-windows-walk.mjs",
+  "pi-windows-grep.mjs",
 ];
 export const PI_EXTENSION_ASSETS = Object.freeze(
   piExtensionFiles.map((name) => `extensions/${name}`),

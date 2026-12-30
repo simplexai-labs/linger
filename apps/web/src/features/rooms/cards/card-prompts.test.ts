@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
-import { decisionCardHeading } from "./card-prompts";
+import {
+  browserTakeoverTargetSummary,
+  decisionCardHeading,
+} from "./card-prompts";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 afterEach(() => resetLanguageForTest());
@@ -91,5 +94,31 @@ describe("decisionCardHeading", () => {
         translate,
       ),
     ).toBe("Create a Room.");
+  });
+
+  it("localizes browser_takeover headings and formats takeover targets", async () => {
+    const loginCard = card({
+      kind: "browser_takeover",
+      title: "Sign in required (github.com)",
+      browser_takeover: {
+        takeover_id: "to_1",
+        agent_actor_id: "actor_agent",
+        kind: "login_required",
+        source: "agent_browser",
+        app_name: "Google Chrome",
+        origin: "https://github.com/login",
+        can_takeover: true,
+        has_cover: true,
+      },
+    });
+    expect(decisionCardHeading(loginCard, translate)).toBe("Sign in required");
+    await setLanguage("zh-CN");
+    expect(decisionCardHeading(loginCard, translate)).toBe(
+      zhCN.cardPrompts.browserTakeoverLogin,
+    );
+    expect(
+      browserTakeoverTargetSummary("https://github.com/login", "Google Chrome"),
+    ).toBe("github.com");
+    expect(browserTakeoverTargetSummary(undefined, "Notes")).toBe("Notes");
   });
 });

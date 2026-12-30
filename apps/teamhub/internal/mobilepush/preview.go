@@ -236,9 +236,6 @@ func BuildMessagePreview(facts store.GetMobilePushMessageRow, target store.ListP
 	}
 
 	if kind == KindDecision {
-		if facts.DecisionKind == "browser_takeover" {
-			return BuildVerificationPreview(room, author, direct, facts.DecisionSummary, "", target.PushLanguage)
-		}
 		subtitle := "Needs your decision"
 		if zh {
 			subtitle = "\u9700\u8981\u4f60\u786e\u8ba4"
@@ -441,9 +438,16 @@ func extractMessageSnippet(facts store.GetMobilePushMessageRow, zh bool) string 
 					if fallback == "" {
 						name := collapseWhitespace(seg.Filename)
 						if name == "" {
+							name = collapseWhitespace(facts.FirstAttachmentFilename)
+						}
+						if name == "" {
 							name = collapseWhitespace(seg.Content)
 						}
-						fallback = formatAttachmentFallback(name, seg.MediaType, zh)
+						mediaType := strings.TrimSpace(seg.MediaType)
+						if mediaType == "" {
+							mediaType = strings.TrimSpace(facts.FirstAttachmentMediaType)
+						}
+						fallback = formatAttachmentFallback(name, mediaType, zh)
 					}
 				case "artifact_tree":
 					if fallback == "" {
@@ -453,7 +457,7 @@ func extractMessageSnippet(facts store.GetMobilePushMessageRow, zh bool) string 
 						}
 						fallback = formatAttachmentFallback(name, "", zh)
 					}
-				case "fragment":
+				case "html_fragment":
 					if fallback == "" {
 						if label := collapseWhitespace(seg.Content); label != "" {
 							fallback = label
@@ -466,14 +470,14 @@ func extractMessageSnippet(facts store.GetMobilePushMessageRow, zh bool) string 
 	if joined := collapseWhitespace(strings.Join(textParts, " ")); joined != "" {
 		return joined
 	}
-	if cleaned := sanitizePreviewText(facts.MessageBody); cleaned != "" {
-		return cleaned
-	}
 	if fallback != "" {
 		return fallback
 	}
 	if facts.FirstAttachmentFilename != "" || facts.FirstAttachmentMediaType != "" {
 		return formatAttachmentFallback(facts.FirstAttachmentFilename, facts.FirstAttachmentMediaType, zh)
+	}
+	if cleaned := sanitizePreviewText(facts.MessageBody); cleaned != "" {
+		return cleaned
 	}
 	if cardTitle := sanitizePreviewText(facts.CardTitle); cardTitle != "" {
 		return cardTitle

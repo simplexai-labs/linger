@@ -31,6 +31,7 @@ type pauseGate struct {
 	maxPause       time.Duration
 	now            func() time.Time
 	revision       atomic.Uint64
+	onWaitEnter    func()
 }
 
 func newPauseGate(maxPause time.Duration) *pauseGate {
@@ -165,6 +166,10 @@ func (g *pauseGate) SetTakeoverFrozen(frozen bool) {
 		g.mu.Unlock()
 		return
 	}
+	if frozen && !g.paused {
+		g.mu.Unlock()
+		return
+	}
 	now := g.now()
 	if frozen {
 		if g.paused && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
@@ -248,20 +253,34 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 		return 0, false, nil
 	}
 	var waited time.Duration
-	resumedAny := false
+	sawPaused := false
 	for {
 		g.mu.Lock()
-		if g.closed || !g.paused {
+		if g.closed {
 			g.mu.Unlock()
-			return waited, resumedAny, nil
+			if sawPaused {
+				if err := ctx.Err(); err != nil {
+					return waited, false, err
+				}
+			}
+			return waited, false, nil
 		}
+		if !g.paused {
+			g.mu.Unlock()
+			return waited, sawPaused, nil
+		}
+		sawPaused = true
 		ch := g.resumedCh
 		stateCh := g.stateCh
 		frozen := g.takeoverFrozen
 		now := g.now()
 		remaining := g.remainingLocked(now)
+		onWaitEnter := g.onWaitEnter
 		g.mu.Unlock()
 
+		if onWaitEnter != nil {
+			onWaitEnter()
+		}
 		start := g.now()
 		if frozen {
 			select {
@@ -269,16 +288,6 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 				if d := g.now().Sub(start); d > 0 {
 					waited += d
 				}
-				g.mu.Lock()
-				closed := g.closed
-				g.mu.Unlock()
-				if closed {
-					if err := ctx.Err(); err != nil {
-						return waited, false, err
-					}
-					return waited, false, nil
-				}
-				resumedAny = true
 			case <-stateCh:
 				if d := g.now().Sub(start); d > 0 {
 					waited += d
@@ -302,16 +311,6 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 			if d := g.now().Sub(start); d > 0 {
 				waited += d
 			}
-			g.mu.Lock()
-			closed := g.closed
-			g.mu.Unlock()
-			if closed {
-				if err := ctx.Err(); err != nil {
-					return waited, false, err
-				}
-				return waited, false, nil
-			}
-			resumedAny = true
 		case <-stateCh:
 			timer.Stop()
 			if d := g.now().Sub(start); d > 0 {

@@ -25,7 +25,10 @@ import { useT } from "@/i18n/use-translation";
 
 import { displayAgentOpeningQuestion } from "./agent-opening";
 import { useEffectiveDecisionCard } from "./card-lifecycle";
-import { decisionCardHeading } from "./card-prompts";
+import {
+  browserTakeoverTargetSummary,
+  decisionCardHeading,
+} from "./card-prompts";
 import { CardCollapseProvider } from "./card-collapse-context";
 import {
   CardReceipt,
@@ -414,18 +417,11 @@ function receiptSubject(card: DecisionMessageCard, t: Translate): string {
     return "Chrome";
   }
   if (card.kind === "browser_takeover") {
-    const rawOrigin = card.browser_takeover?.origin?.trim();
-    if (rawOrigin) {
-      try {
-        const host = new URL(rawOrigin).host;
-        if (host) return host;
-      } catch {
-        return rawOrigin;
-      }
-      return rawOrigin;
-    }
     return (
-      card.browser_takeover?.app_name?.trim() || decisionCardHeading(card, t)
+      browserTakeoverTargetSummary(
+        card.browser_takeover?.origin,
+        card.browser_takeover?.app_name,
+      ) || decisionCardHeading(card, t)
     );
   }
   if (card.kind === "profile_setup_apps") {

@@ -8,6 +8,27 @@ import { connectedAppDisplayName } from "./connected-app-names";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 /**
+ * Formats the display target for a browser or desktop takeover checkpoint,
+ * preferring the URL host from `origin` and falling back to `appName`.
+ */
+export function browserTakeoverTargetSummary(
+  origin?: string,
+  appName?: string,
+): string {
+  const raw = origin?.trim();
+  if (raw) {
+    try {
+      const host = new URL(raw).host;
+      if (host) return host;
+    } catch {
+      return raw;
+    }
+    return raw;
+  }
+  return appName?.trim() ?? "";
+}
+
+/**
  * The heading of a card TeamHub posted for an Agent, worded from its kind and
  * fields so it follows the interface language. A kind this client does not
  * word, or a card without the fields it needs, keeps the title TeamHub sent.
@@ -55,6 +76,22 @@ export function decisionCardHeading(
       if (card.web_site_auth?.site_domain)
         return t(m.webSiteAuth, { site: card.web_site_auth.site_domain });
       break;
+    case "browser_takeover": {
+      const view = card.browser_takeover;
+      if (!view) break;
+      switch (view.kind) {
+        case "login_required":
+          return t(m.browserTakeoverLogin);
+        case "captcha":
+          return t(m.browserTakeoverCaptcha);
+        case "verification":
+          return t(m.browserTakeoverVerification);
+        default:
+          return (view.kind as string) === "user_requested"
+            ? t(m.browserTakeoverUserRequested)
+            : t(m.browserTakeoverDefault);
+      }
+    }
     case "room_creation":
       if (card.room_creation?.name)
         return t(m.roomCreation, { name: card.room_creation.name });

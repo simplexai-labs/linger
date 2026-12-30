@@ -34,6 +34,23 @@ import {
   registerSmallWindowToolOutputGuard as registerSmallWindowToolOutputGuardImpl,
   smallWindowToolOutputMaxBytes,
 } from "./pi-tool-output-guard.mjs";
+import {
+  refuseWindowsReservedDevicePath,
+  refuseWindowsWideBuiltinSearch,
+  resolveWindowsBuiltinPath,
+} from "./pi-windows-path-guards.mjs";
+import {
+  compileGlobMatcher,
+  discoverPlaygroundJunctions,
+  registerWindowsFindTool as registerWindowsFindToolImpl,
+} from "./pi-windows-walk.mjs";
+import {
+  buildLocalRgArgs,
+  findLocalRgExecutable,
+  parseRgJsonLine,
+  registerWindowsGrepTool as registerWindowsGrepToolImpl,
+  resolveGrepSearchPath,
+} from "./pi-windows-grep.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -51,6 +68,12 @@ delete process.env.LINGER_PI_SHELL_TEXT_HOOK;
 // child processes never inherit it and WSL System32\bash.exe cannot hijack Pi.
 const windowsGitBashPath = process.env.LINGER_PI_GIT_BASH_PATH;
 delete process.env.LINGER_PI_GIT_BASH_PATH;
+// One-shot flag from the Daemon indicating the resolved Windows Git Bash
+// etc/gitconfig still configures credential helper-selector; consumed at load
+// so child processes never inherit this internal control variable.
+const managedPiGitBashSkipSystemConfig =
+  process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG === "1";
+delete process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG;
 // One-shot prefix warm-up options consumed at extension load; cleared
 // immediately so child processes never observe it.
 const warmupEnvRaw = process.env.LINGER_PI_PREFIX_WARMUP;
@@ -156,12 +179,18 @@ const {
   compact,
   convertToLlm,
   createBashToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
   estimateTokens,
+  formatSize,
+  getAgentDir,
   getPowerShellConfig,
   serializeConversation,
+  truncateHead,
+  truncateLine,
 } = await import(
   new URL(
     "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/index.js",
@@ -258,17 +287,25 @@ const WINDOWS_BASH_ENV_KEYS_LOWER = new Set(
   Object.keys(WINDOWS_BASH_ENV).map((key) => key.toLowerCase()),
 );
 
-export function applyWindowsBashEnv(env) {
+export function applyWindowsBashEnv(env, { skipSystemGitConfig = false } = {}) {
   const defaulted = applyWindowsAgentDefaultEnv(env);
   const cleaned = {};
+  let hasGitSystemConfigOverride = false;
   for (const [key, value] of Object.entries(defaulted)) {
-    if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(key.toLowerCase())) {
+    const lower = key.toLowerCase();
+    if (lower === "git_config_nosystem" || lower === "git_config_system") {
+      hasGitSystemConfigOverride = true;
+    }
+    if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(lower)) {
       cleaned[key] = value;
     }
   }
   return {
     ...cleaned,
     ...WINDOWS_BASH_ENV,
+    ...(skipSystemGitConfig && !hasGitSystemConfigOverride
+      ? { GIT_CONFIG_NOSYSTEM: "1" }
+      : {}),
   };
 }
 
@@ -293,6 +330,7 @@ export function registerWindowsBashTool(
     cwd = process.cwd(),
     createToolDefinition = createBashToolDefinition,
     shellPath = windowsGitBashPath,
+    skipSystemGitConfig = managedPiGitBashSkipSystemConfig,
     operations,
   } = {},
 ) {
@@ -313,7 +351,7 @@ export function registerWindowsBashTool(
     ...(operations ? { operations } : {}),
     spawnHook: (context) => ({
       ...context,
-      env: applyWindowsBashEnv(context.env),
+      env: applyWindowsBashEnv(context.env, { skipSystemGitConfig }),
     }),
   });
   pi.registerTool({
@@ -438,6 +476,18 @@ const TEAMHUB_PROGRAM_PATTERN = /\bteamhub(?:\.(?:exe|cmd))?\b/iu;
 const TEAMHUB_SUBCOMMAND_PATTERN = /^[a-z][a-z0-9-]*$/u;
 const WINDOWS_FIND_PROGRAM_PATTERN = /\bfind(?:\.exe)?\b/iu;
 const WINDOWS_FIND_GUARD_TRIGGER_PATTERN = /[\\/~:$]|\b(?:cd|pushd)\b/iu;
+const WINDOWS_BASH_WIDE_TRIGGER_PATTERN = /[\\/~:*$]|\b(?:cd|pushd)\b/iu;
+const WINDOWS_BASH_GREP_PROGRAM_PATTERN =
+  /\b(?:grep|egrep|fgrep)(?:\.exe)?\b/iu;
+const WINDOWS_BASH_GREP_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-[A-Za-z0-9]*[rRd]|--(?:dereference-)?recursive(?=$|[\s;|&)])|--directories(?:=["']?recurse["']?)?(?=$|[\s;|&)]))/u;
+const WINDOWS_BASH_RG_DU_TREE_PATTERN =
+  /\b(?:rg|du)(?:\.exe)?\b|\btree(?:\.(?:exe|com))?\b/iu;
+const WINDOWS_BASH_LS_PROGRAM_PATTERN = /\bls(?:\.exe)?\b/iu;
+const WINDOWS_BASH_LS_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-[A-Za-z0-9]*R|--recursive(?=$|[\s;|&)]))/u;
+const WINDOWS_BASH_NUL_REDIR_PATTERN =
+  />\|?\s*["']?(?:[^"'\s]*[/\\]|[A-Za-z]:)?nul[/\\]*(?=["'\s;|&)]|$)/iu;
 
 /**
  * Reports whether Pi's Windows powershell tool resolves to Windows PowerShell
@@ -462,9 +512,92 @@ export function isWindowsPowerShell51({
   }
 }
 
+function needsWindowsBashShellGuard(command) {
+  if (
+    WINDOWS_FIND_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_FIND_GUARD_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_GREP_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_BASH_GREP_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_RG_DU_TREE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_LS_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_BASH_LS_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  return WINDOWS_BASH_NUL_REDIR_PATTERN.test(command);
+}
+
+const WINDOWS_PS_CHILD_ITEM_PATTERN = /\b(?:get-childitem|gci|dir|ls)\b/iu;
+const WINDOWS_PS_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?|-de(?:p(?:t(?:h)?)?)?)(?=[:\s;|&)}]|$)|(?:^|[\s;|&(])\/(?:[a-z0-9](?::[^\s/]*)?\/)*s(?=[/\s;|&)}"']|$)/iu;
+const WINDOWS_PS_CMD_PROGRAM_PATTERN = /\bcmd(?:\.exe)?\b/iu;
+const WINDOWS_PS_DIR_WORD_PATTERN = /\bdir\b/iu;
+const WINDOWS_PS_CMD_DIR_S_SWITCH_PATTERN =
+  /(?:^|[\s;|&("'])\/(?:[a-z0-9](?::[^\s/"']*)?\/)*s(?=[/\s;|&)"'}]|$)/iu;
+const WINDOWS_PS_SELECT_STRING_PATTERN = /\b(?:select-string|sls)\b/iu;
+const WINDOWS_PS_PATH_TRIGGER_PATTERN =
+  /[\\/~:*$]|\b(?:cd|sl|chdir|pushd|set-location|push-location)\b/iu;
+const WINDOWS_PS_DEV_NULL_REDIR_PATTERN =
+  />\s*["']?\/dev\/null(?=["'\s;|&)}]|$)/iu;
+const WINDOWS_PS_BARE_CURL_PATTERN = /\bcurl\b(?!\.exe\b)/iu;
+const WINDOWS_PS_CURL_POSIX_FLAG_PATTERN =
+  /(?:^|[\s;|&(])(?:(?!-(?:[iI][aAvV]|[oO][bBvV])(?=$|[\s;|&)}]))-[sSLfIXHdoukAbcFmvOi]+(?=[\s;|&)}]|$)|--[a-z])/u;
+
+function needsWindowsPowerShellAllVersionsGuard(command) {
+  if (
+    WINDOWS_PS_CHILD_ITEM_PATTERN.test(command) &&
+    WINDOWS_PS_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_PS_PATH_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  const cmdMatch = WINDOWS_PS_CMD_PROGRAM_PATTERN.exec(command);
+  if (cmdMatch) {
+    const afterCmd = command.slice(cmdMatch.index + cmdMatch[0].length);
+    if (
+      WINDOWS_PS_DIR_WORD_PATTERN.test(afterCmd) &&
+      WINDOWS_PS_CMD_DIR_S_SWITCH_PATTERN.test(afterCmd)
+    ) {
+      return true;
+    }
+  }
+  if (
+    WINDOWS_PS_SELECT_STRING_PATTERN.test(command) &&
+    WINDOWS_PS_PATH_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  return WINDOWS_PS_DEV_NULL_REDIR_PATTERN.test(command);
+}
+
+function needsWindowsPowerShell51Guard(command) {
+  if (command.includes("&&") || command.includes("||")) {
+    return true;
+  }
+  return (
+    WINDOWS_PS_BARE_CURL_PATTERN.test(command) &&
+    WINDOWS_PS_CURL_POSIX_FLAG_PATTERN.test(command)
+  );
+}
+
 /**
  * Refuses a bash or powershell call that the Daemon's shell-text-hook rejects
- * (corrupted TeamHub text, or on Windows a hang-prone Git Bash find search).
+ * (corrupted TeamHub text, or on Windows guarded Git Bash / PowerShell traps).
  * Fast-paths skip the hook (and PowerShell 5.1 detection) unless the command
  * matches a guarded pattern. A hook that cannot run lets the call proceed.
  */
@@ -481,28 +614,31 @@ export async function refuseRewrittenShellText(
   if (event.toolName === "bash") {
     const checkTeamHub =
       TEAMHUB_PROGRAM_PATTERN.test(command) && /[$`]/u.test(command);
-    const checkWindowsRootFind =
-      platform === "win32" &&
-      WINDOWS_FIND_PROGRAM_PATTERN.test(command) &&
-      WINDOWS_FIND_GUARD_TRIGGER_PATTERN.test(command);
-    if (!checkTeamHub && !checkWindowsRootFind) {
+    const checkWindowsBash =
+      platform === "win32" && needsWindowsBashShellGuard(command);
+    if (!checkTeamHub && !checkWindowsBash) {
       return undefined;
     }
     payload = { tool_name: "bash", tool_input: { command } };
   } else if (event.toolName === "powershell") {
+    const isTeamHub = TEAMHUB_PROGRAM_PATTERN.test(command);
     const hasDollar = command.includes("$");
     const hasHeredoc = command.includes("<<");
-    if (
-      !TEAMHUB_PROGRAM_PATTERN.test(command) ||
-      (!command.includes('"') && !hasHeredoc && !hasDollar)
-    ) {
+    const hasQuote = command.includes('"');
+    const needsAlways =
+      (isTeamHub && (hasHeredoc || hasDollar)) ||
+      (platform === "win32" && needsWindowsPowerShellAllVersionsGuard(command));
+    const maybePs51Only =
+      (isTeamHub && hasQuote) ||
+      (platform === "win32" && needsWindowsPowerShell51Guard(command));
+    if (!needsAlways && !maybePs51Only) {
       return undefined;
     }
     const ps51 =
       typeof isPowerShell51 === "function"
         ? Boolean(isPowerShell51())
-        : isWindowsPowerShell51();
-    if (!ps51 && !hasHeredoc && !hasDollar) {
+        : isWindowsPowerShell51({ platform });
+    if (!needsAlways && !ps51) {
       return undefined;
     }
     payload = {
@@ -4154,6 +4290,36 @@ export function registerSmallWindowToolOutputGuard(pi, opts = {}) {
   });
 }
 
+export {
+  buildLocalRgArgs,
+  compileGlobMatcher,
+  discoverPlaygroundJunctions,
+  findLocalRgExecutable,
+  parseRgJsonLine,
+  refuseWindowsReservedDevicePath,
+  refuseWindowsWideBuiltinSearch,
+  resolveGrepSearchPath,
+  resolveWindowsBuiltinPath,
+};
+
+export function registerWindowsFindTool(pi, opts = {}) {
+  return registerWindowsFindToolImpl(pi, {
+    createToolDefinition: createFindToolDefinition,
+    ...opts,
+  });
+}
+
+export function registerWindowsGrepTool(pi, opts = {}) {
+  return registerWindowsGrepToolImpl(pi, {
+    createToolDefinition: createGrepToolDefinition,
+    truncateHead,
+    truncateLine,
+    formatSize,
+    getAgentDir,
+    ...opts,
+  });
+}
+
 const NON_SEEKABLE_STDIN_PATHS = new Set([
   "/dev/stdin",
   "/dev/fd/0",
@@ -4226,6 +4392,8 @@ export default async function managedExtension(
 ) {
   registerWindowsPowerShellTool(pi, { platform });
   registerWindowsBashTool(pi, { platform });
+  registerWindowsFindTool(pi, { platform });
+  registerWindowsGrepTool(pi, { platform });
   const warmupRequest = parseWarmupRequest(warmupEnvRaw);
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi);
@@ -4267,10 +4435,16 @@ export default async function managedExtension(
     if (warmupRequest) {
       return { block: true, reason: "prefix warmup does not execute tools" };
     }
+    const effectiveCwd = ctx?.cwd ?? process.cwd();
     const blocked =
       refuseNonSeekableStdinRead(event, {
         platform,
-        cwd: ctx?.cwd ?? process.cwd(),
+        cwd: effectiveCwd,
+      }) ??
+      refuseWindowsReservedDevicePath(event, { platform }) ??
+      refuseWindowsWideBuiltinSearch(event, {
+        platform,
+        cwd: effectiveCwd,
       }) ??
       (await refuseRewrittenShellText(event, shellTextHook, {
         isPowerShell51,

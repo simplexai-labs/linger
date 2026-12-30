@@ -24,7 +24,7 @@ func TestVerificationPresenceAndPreferences(t *testing.T) {
 	w := &Worker{now: func() time.Time { return now }, present: func(string, string) bool { return desktop }}
 	alerts := w.VerificationAlerts(phone.PushServiceUrl+"/", func(string, string) bool { return mobile })
 	alerts.firstSeen = now
-	if !alerts.NextCheck().Equal(now.Add(ReplyDelay)) {
+	if !alerts.NextCheck().Equal(now.Add(verificationGrace)) {
 		t.Fatal("desktop presence must not delay the alert until the fallback")
 	}
 	check := func(want bool) {
@@ -37,7 +37,7 @@ func TestVerificationPresenceAndPreferences(t *testing.T) {
 	desktop = false
 	check(true)
 	desktop = true
-	now = now.Add(ReplyDelay)
+	now = now.Add(verificationGrace)
 	if !alerts.NextCheck().IsZero() {
 		t.Fatal("expired grace kept listener awake")
 	}
@@ -109,13 +109,13 @@ func TestVerificationDelivery(t *testing.T) {
 			if alerts.ready(phone, "room") {
 				t.Fatal("retried immediately")
 			}
-			now = now.Add(ReplyDelay)
+			now = now.Add(verificationGrace)
 			if alerts.ready(phone, "room") != tc.retry {
 				t.Fatal("incorrect retry after delay")
 			}
 			if tc.retry {
 				alerts.retry(phone.ID)
-				now = now.Add(ReplyDelay)
+				now = now.Add(verificationGrace)
 				if alerts.ready(phone, "room") {
 					t.Fatal("repeated failures did not back off")
 				}

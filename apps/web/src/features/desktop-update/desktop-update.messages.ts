@@ -52,6 +52,14 @@ export const desktopUpdateMessages = defineMessages("desktopUpdate", {
     "Couldn't check for updates right now. Please try again later.",
   installFailedNetworkBanner:
     "The update download was interrupted. Check your internet connection and try again.",
+  installFailedLockedWithAppsBanner:
+    "Couldn't finish installing because {apps} is using Linger files. Close {apps} and try again.",
+  installFailedLockedBanner:
+    "Couldn't finish installing because another app is using Linger files. Close running apps and try again.",
+  installFailedDiskFullBanner:
+    "Not enough free disk space to complete the update. Free up space and try again.",
+  installFailedPermissionBanner:
+    "Access to the installation folder was blocked. Check your antivirus or folder permissions and try again.",
   installFailedGenericBanner:
     "Could not complete the update. Please try again later.",
 

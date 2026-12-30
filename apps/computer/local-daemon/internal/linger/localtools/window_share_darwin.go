@@ -4,6 +4,7 @@ package localtools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type windowShareFrameResult struct {
@@ -51,21 +53,61 @@ type watchedWindow struct {
 // their floating previews stack cleanly. When the helper is not installed, all
 // operations gracefully no-op.
 type windowShareWatcher struct {
-	mu             sync.Mutex
-	helperPath     string
-	pipEnabled     bool
-	pipHidden      bool
-	onStopped      func(windowShareStoppedEvent)
-	onPauseToggled func(bool)
-	cmd            *exec.Cmd
-	stdin          io.WriteCloser
-	done           chan struct{}
-	watched        map[uint32]watchedWindow
-	watchedByTask  map[string]map[uint32]watchedWindow
-	lastTaskWindow map[string]uint32
-	pendingFrames  map[string]chan windowShareFrameResult
-	closed         bool
-	startFailed    bool
+	mu                      sync.Mutex
+	helperPath              string
+	pipEnabled              bool
+	onStopped               func(windowShareStoppedEvent)
+	onPauseToggled          func(bool)
+	cmd                     *exec.Cmd
+	recycledCmd             *exec.Cmd
+	stdin                   io.WriteCloser
+	done                    chan struct{}
+	watched                 map[uint32]watchedWindow
+	watchedByTask           map[string]map[uint32]watchedWindow
+	lastTaskWindow          map[string]uint32
+	pendingFrames           map[string]chan windowShareFrameResult
+	captureSem              chan struct{}
+	captureSupportedChecked bool
+	captureSupported        bool
+	paused                  bool
+	closed                  bool
+	startFailed             bool
+}
+
+var (
+	darwinCaptureDesktopReady   = desktopReady
+	windowShareCaptureWaitLimit = 10 * time.Second
+)
+
+const (
+	maxWindowShareCapabilityProbeBytes = 64 << 20
+	windowShareCaptureFrameMarker      = "linger-window-share-capture-frame-v1"
+)
+
+func binarySupportsCaptureFrame(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxWindowShareCapabilityProbeBytes {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(data, []byte(windowShareCaptureFrameMarker))
+}
+
+func (w *windowShareWatcher) supportsCaptureFrameLocked() bool {
+	if w.helperPath == "" {
+		return false
+	}
+	if !w.captureSupportedChecked {
+		w.captureSupported = binarySupportsCaptureFrame(w.helperPath)
+		w.captureSupportedChecked = true
+	}
+	return w.captureSupported
 }
 
 func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedEvent)) *windowShareWatcher {
@@ -79,6 +121,7 @@ func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedE
 		watchedByTask:  map[string]map[uint32]watchedWindow{},
 		lastTaskWindow: map[string]uint32{},
 		pendingFrames:  map[string]chan windowShareFrameResult{},
+		captureSem:     make(chan struct{}, 2),
 	}
 }
 
@@ -88,7 +131,11 @@ func (w *windowShareWatcher) setPaused(paused bool) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.stdin == nil {
+	if w.closed {
+		return
+	}
+	w.paused = paused
+	if w.stdin == nil {
 		return
 	}
 	w.sendLocked(map[string]any{"paused": paused})
@@ -100,22 +147,73 @@ func (w *windowShareWatcher) canCaptureFrame() bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return !w.closed && !w.startFailed && w.helperPath != ""
+	return !w.closed && !w.startFailed && w.supportsCaptureFrameLocked()
 }
 
-func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, _ int, bundleID string, maxWidth, quality int) ([]byte, int, int, error) {
-	if w == nil || (windowID == 0 && strings.TrimSpace(bundleID) == "") {
+func (w *windowShareWatcher) recycleWedgedHelper(reqID string, stuckCmd *exec.Cmd) {
+	w.mu.Lock()
+	delete(w.pendingFrames, reqID)
+	var proc *os.Process
+	if stuckCmd != nil && w.cmd == stuckCmd {
+		w.recycledCmd = stuckCmd
+		if w.stdin != nil {
+			_ = w.stdin.Close()
+			w.stdin = nil
+		}
+		proc = stuckCmd.Process
+	}
+	w.mu.Unlock()
+	if proc != nil {
+		slog.Warn("computer.window_share.capture_wait_timeout_recycle", "pid", proc.Pid)
+		_ = proc.Kill()
+	}
+}
+
+func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, pid int, maxWidth, quality int) ([]byte, int, int, error) {
+	if w == nil || windowID == 0 {
 		return nil, 0, 0, errors.New("window capture target is unavailable")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	if err := darwinCaptureDesktopReady(); err != nil {
+		return nil, 0, 0, err
+	}
+	w.mu.Lock()
+	if w.closed || w.startFailed || !w.supportsCaptureFrameLocked() {
+		w.mu.Unlock()
+		return nil, 0, 0, errors.New("window capture helper is unavailable")
+	}
+	if w.captureSem == nil {
+		w.captureSem = make(chan struct{}, 2)
+	}
+	sem := w.captureSem
+	w.mu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, 0, 0, ctx.Err()
+	}
+
+	// Recheck screen lock readiness after acquiring the concurrency slot in
+	// case macOS locked while waiting behind active captures.
+	if err := darwinCaptureDesktopReady(); err != nil {
+		<-sem
+		return nil, 0, 0, err
+	}
+
 	reqID := rand.Text()
 	resCh := make(chan windowShareFrameResult, 1)
 	w.mu.Lock()
-	if w.closed || w.startFailed || w.helperPath == "" {
+	if w.closed || w.startFailed || !w.supportsCaptureFrameLocked() {
 		w.mu.Unlock()
+		<-sem
 		return nil, 0, 0, errors.New("window capture helper is unavailable")
 	}
 	if w.cmd == nil && !w.startLocked() {
 		w.mu.Unlock()
+		<-sem
 		return nil, 0, 0, errors.New("window capture helper failed to start")
 	}
 	if w.pendingFrames == nil {
@@ -123,39 +221,63 @@ func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, 
 	}
 	w.pendingFrames[reqID] = resCh
 	done := w.done
+	cmd := w.cmd
 	payload := map[string]any{
 		"id":        reqID,
+		"window_id": windowID,
 		"max_width": maxWidth,
 		"quality":   quality,
 	}
-	if windowID > 0 {
-		payload["window_id"] = windowID
-	}
-	if trimmed := strings.TrimSpace(bundleID); trimmed != "" {
-		payload["bundle_id"] = trimmed
+	if pid > 0 {
+		payload["pid"] = pid
 	}
 	ok := w.sendLocked(map[string]any{"capture_frame": payload})
 	if !ok {
 		delete(w.pendingFrames, reqID)
 		w.mu.Unlock()
+		<-sem
 		return nil, 0, 0, errors.New("window capture helper write failed")
 	}
 	w.mu.Unlock()
 
-	defer func() {
-		w.mu.Lock()
-		delete(w.pendingFrames, reqID)
-		w.mu.Unlock()
+	// Hold the concurrency slot until the helper replies, exits, or hits a
+	// bounded wait deadline so canceled HTTP polls cannot stack unbounded
+	// ScreenCaptureKit tasks and a wedged helper cannot leak pendingFrames or
+	// semaphore slots forever.
+	waitLimit := windowShareCaptureWaitLimit
+	if waitLimit <= 0 {
+		waitLimit = 10 * time.Second
+	}
+	outCh := make(chan windowShareFrameResult, 1)
+	go func() {
+		defer func() { <-sem }()
+		timer := time.NewTimer(waitLimit)
+		defer timer.Stop()
+		select {
+		case res := <-resCh:
+			outCh <- res
+		case <-done:
+			w.mu.Lock()
+			delete(w.pendingFrames, reqID)
+			w.mu.Unlock()
+			outCh <- windowShareFrameResult{err: errors.New("window capture helper exited")}
+		case <-timer.C:
+			w.recycleWedgedHelper(reqID, cmd)
+			outCh <- windowShareFrameResult{err: errors.New("window capture helper timed out")}
+		}
 	}()
 
 	select {
-	case res := <-resCh:
+	case res := <-outCh:
 		if res.err != nil {
 			return nil, 0, 0, res.err
 		}
+		// Recheck screen lock before releasing pixels in case macOS locked
+		// while SCScreenshotManager was capturing.
+		if err := darwinCaptureDesktopReady(); err != nil {
+			return nil, 0, 0, err
+		}
 		return res.jpeg, res.width, res.height, nil
-	case <-done:
-		return nil, 0, 0, errors.New("window capture helper exited")
 	case <-ctx.Done():
 		return nil, 0, 0, ctx.Err()
 	}
@@ -178,19 +300,6 @@ func (w *windowShareWatcher) setPiPEnabled(enabled bool) {
 	w.mu.Lock()
 	w.pipEnabled = enabled
 	w.mu.Unlock()
-}
-
-func (w *windowShareWatcher) setPiPVisible(visible bool) {
-	if w == nil {
-		return
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.pipHidden = !visible
-	if w.closed || !w.pipEnabled || w.stdin == nil {
-		return
-	}
-	w.sendLocked(map[string]any{"pip_visible": visible})
 }
 
 func (w *windowShareWatcher) setOnPauseToggled(fn func(bool)) {
@@ -541,7 +650,8 @@ func (w *windowShareWatcher) close() {
 	cmd := w.cmd
 	done := w.done
 	unpauseCB := w.onPauseToggled
-	w.stdin, w.cmd, w.done = nil, nil, nil
+	w.stdin, w.cmd, w.done, w.recycledCmd = nil, nil, nil, nil
+	w.paused = false
 	clear(w.watched)
 	clear(w.watchedByTask)
 	clear(w.lastTaskWindow)
@@ -588,11 +698,33 @@ func (w *windowShareWatcher) startLocked() bool {
 	w.cmd = cmd
 	w.stdin = stdin
 	w.done = done
-	if w.pipEnabled && w.pipHidden {
-		w.sendLocked(map[string]any{"pip_visible": false})
-	}
 	go w.readLoop(stdout, cmd, done)
+	w.replayWatchedLocked()
 	return true
+}
+
+func (w *windowShareWatcher) replayWatchedLocked() {
+	if len(w.watchedByTask) > 0 {
+		taskIDs := make([]string, 0, len(w.watchedByTask))
+		for tid := range w.watchedByTask {
+			taskIDs = append(taskIDs, tid)
+		}
+		slices.Sort(taskIDs)
+		for _, tid := range taskIDs {
+			windows := w.watchedByTask[tid]
+			ids := make([]uint32, 0, len(windows))
+			for id := range windows {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			for _, id := range ids {
+				w.sendLocked(watchCommandPayload(windows[id]))
+			}
+		}
+	}
+	if w.paused {
+		w.sendLocked(map[string]any{"paused": true})
+	}
 }
 
 func (w *windowShareWatcher) sendLocked(msg map[string]any) bool {
@@ -742,21 +874,36 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 	var orphaned []watchedWindow
 	var cb func(windowShareStoppedEvent)
 	var unpauseCB func(bool)
+	intentionalRecycle := w.recycledCmd == cmd
+	if intentionalRecycle {
+		w.recycledCmd = nil
+	}
 	if w.cmd == cmd {
 		w.cmd, w.stdin, w.done = nil, nil, nil
-		unpauseCB = w.onPauseToggled
-		if !w.closed {
-			cb = w.onStopped
-			for _, windows := range w.watchedByTask {
-				for _, entry := range windows {
-					orphaned = append(orphaned, entry)
-				}
+		w.failPendingFramesLocked(errors.New("window capture helper exited"))
+		restarted := false
+		if intentionalRecycle && !w.closed {
+			if len(w.watched) == 0 {
+				restarted = true
+			} else if w.startLocked() {
+				restarted = true
 			}
 		}
-		clear(w.watched)
-		clear(w.watchedByTask)
-		clear(w.lastTaskWindow)
-		w.failPendingFramesLocked(errors.New("window capture helper exited"))
+		if !restarted {
+			unpauseCB = w.onPauseToggled
+			if !w.closed {
+				cb = w.onStopped
+				for _, windows := range w.watchedByTask {
+					for _, entry := range windows {
+						orphaned = append(orphaned, entry)
+					}
+				}
+			}
+			clear(w.watched)
+			clear(w.watchedByTask)
+			clear(w.lastTaskWindow)
+			w.paused = false
+		}
 	}
 	w.mu.Unlock()
 	if cb != nil {
