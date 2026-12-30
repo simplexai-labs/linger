@@ -413,3 +413,25 @@ func durationToRemainingSec(d time.Duration) int {
 	}
 	return int(math.Ceil(d.Seconds()))
 }
+
+func (m *Manager) windowShareHelperAvailable() bool {
+	if m == nil {
+		return false
+	}
+	if m.goos != "" && m.goos != "darwin" {
+		return false
+	}
+	m.windowShareMu.Lock()
+	defer m.windowShareMu.Unlock()
+	if m.windowShare != nil {
+		return m.windowShare.canCaptureFrame()
+	}
+	if m.windowShareHelperChecked {
+		return m.windowShareHelperAvail
+	}
+	watcher := newWindowShareWatcher(m.options.WindowShareHelperPath, nil)
+	avail := watcher != nil && watcher.canCaptureFrame()
+	m.windowShareHelperChecked = true
+	m.windowShareHelperAvail = avail
+	return avail
+}

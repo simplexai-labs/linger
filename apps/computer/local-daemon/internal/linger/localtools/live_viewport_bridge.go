@@ -103,7 +103,10 @@ func (b *takeoverBridge) canObserveOperationFrame(snap operationViewportSnapshot
 	case liveViewportSourceAgentBrowser:
 		return nativeBrowserAlive(snap.nativeBrowser)
 	case liveViewportSourceDesktopWindow:
-		return false
+		if snap.windowID == 0 {
+			return false
+		}
+		return b.manager.windowShareHelperAvailable()
 	case liveViewportSourceUserChrome:
 		return userChromeObservable(snap)
 	default:
@@ -595,9 +598,11 @@ func (b *takeoverBridge) serveLiveViewportControl(w http.ResponseWriter, r *http
 	}
 	if wantPaused && op.viewportTakeoverBusy.Load() {
 		op.pauseGate.SetPaused(false)
+		op.syncWindowSharePaused(false)
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
+	op.syncWindowSharePaused(paused)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(liveViewportControlResponse{
