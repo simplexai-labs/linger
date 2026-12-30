@@ -34,6 +34,23 @@ import {
   registerSmallWindowToolOutputGuard as registerSmallWindowToolOutputGuardImpl,
   smallWindowToolOutputMaxBytes,
 } from "./pi-tool-output-guard.mjs";
+import {
+  refuseWindowsReservedDevicePath,
+  refuseWindowsWideBuiltinSearch,
+  resolveWindowsBuiltinPath,
+} from "./pi-windows-path-guards.mjs";
+import {
+  compileGlobMatcher,
+  discoverPlaygroundJunctions,
+  registerWindowsFindTool as registerWindowsFindToolImpl,
+} from "./pi-windows-walk.mjs";
+import {
+  buildLocalRgArgs,
+  findLocalRgExecutable,
+  parseRgJsonLine,
+  registerWindowsGrepTool as registerWindowsGrepToolImpl,
+  resolveGrepSearchPath,
+} from "./pi-windows-grep.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -156,12 +173,18 @@ const {
   compact,
   convertToLlm,
   createBashToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
   estimateTokens,
+  formatSize,
+  getAgentDir,
   getPowerShellConfig,
   serializeConversation,
+  truncateHead,
+  truncateLine,
 } = await import(
   new URL(
     "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/index.js",
@@ -4154,6 +4177,36 @@ export function registerSmallWindowToolOutputGuard(pi, opts = {}) {
   });
 }
 
+export {
+  buildLocalRgArgs,
+  compileGlobMatcher,
+  discoverPlaygroundJunctions,
+  findLocalRgExecutable,
+  parseRgJsonLine,
+  refuseWindowsReservedDevicePath,
+  refuseWindowsWideBuiltinSearch,
+  resolveGrepSearchPath,
+  resolveWindowsBuiltinPath,
+};
+
+export function registerWindowsFindTool(pi, opts = {}) {
+  return registerWindowsFindToolImpl(pi, {
+    createToolDefinition: createFindToolDefinition,
+    ...opts,
+  });
+}
+
+export function registerWindowsGrepTool(pi, opts = {}) {
+  return registerWindowsGrepToolImpl(pi, {
+    createToolDefinition: createGrepToolDefinition,
+    truncateHead,
+    truncateLine,
+    formatSize,
+    getAgentDir,
+    ...opts,
+  });
+}
+
 const NON_SEEKABLE_STDIN_PATHS = new Set([
   "/dev/stdin",
   "/dev/fd/0",
@@ -4226,6 +4279,8 @@ export default async function managedExtension(
 ) {
   registerWindowsPowerShellTool(pi, { platform });
   registerWindowsBashTool(pi, { platform });
+  registerWindowsFindTool(pi, { platform });
+  registerWindowsGrepTool(pi, { platform });
   const warmupRequest = parseWarmupRequest(warmupEnvRaw);
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi);
@@ -4267,10 +4322,16 @@ export default async function managedExtension(
     if (warmupRequest) {
       return { block: true, reason: "prefix warmup does not execute tools" };
     }
+    const effectiveCwd = ctx?.cwd ?? process.cwd();
     const blocked =
       refuseNonSeekableStdinRead(event, {
         platform,
-        cwd: ctx?.cwd ?? process.cwd(),
+        cwd: effectiveCwd,
+      }) ??
+      refuseWindowsReservedDevicePath(event, { platform }) ??
+      refuseWindowsWideBuiltinSearch(event, {
+        platform,
+        cwd: effectiveCwd,
       }) ??
       (await refuseRewrittenShellText(event, shellTextHook, {
         isPowerShell51,

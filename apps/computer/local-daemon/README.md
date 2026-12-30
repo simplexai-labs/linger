@@ -1613,6 +1613,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Daemon reports a non-retryable failure. The separate shell and UI failure
   guards alone do not trigger this stop.
 
+  - On Windows, `tools/pi-windows-path-guards.mjs`, `tools/pi-windows-walk.mjs`,
+    and `tools/pi-windows-grep.mjs` refuse Win32 reserved device paths (`CON`,
+    `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, and
+    `\\.\` / `//./`) on `read`/`write`/`edit`/`grep`/`find`/`ls`, refuse wide
+    root/Users/home targets (including `/mnt/<drive>`, `/cygdrive/<drive>`,
+    `file://` URLs, and unexpanded home environment references) on built-in
+    `find`/`grep`, and override `find` and `grep` with offline-safe
+    implementations that never download `fd`/`rg` from GitHub, report skipped
+    oversized files in pure-Node grep, and safely traverse unignored first-level
+    `./playground/<taskId>` NTFS junctions without global symlink following or
+    cycles.
+
   An automatic compaction (`threshold` or `overflow`) carries no instructions
   from Pi, so `pi-mcp.mjs` gives it the keep requirements an idle compaction
   gets from the Agent Service (`AUTO_COMPACTION_KEEP_INSTRUCTIONS`, the same
