@@ -1,14 +1,11 @@
-import {
-  ArrowRight01Icon,
-  PlugSocketIcon,
-  SparklesIcon,
-} from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { PlugSocketIcon, SparklesIcon } from "@hugeicons/core-free-icons";
+import { type MouseEvent, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { Hint } from "@/features/local-computer/computer-hint";
 import { computersMessages } from "@/features/local-computer/computers.messages";
 import {
   canPairChannel,
@@ -17,13 +14,21 @@ import {
   resolvePluginCapabilities,
   usableWithoutInstall,
 } from "@/features/local-computer/local-plugin";
-import { SettingRow, SettingsSection } from "@/features/settings/settings-ui";
-import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
+import type {
+  TeamHubLocalComputerPlugin,
+  TeamHubPluginCapability,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { summarizePluginDescription } from "./plugin-description";
 import { PluginIcon } from "./plugin-icon";
 import {
   canDisconnect,
@@ -31,16 +36,84 @@ import {
   connectorDetailAction,
   connectorLabels,
   connectorState,
+  type ConnectorState,
 } from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
+
+export const CAPABILITY_ORDER: readonly TeamHubPluginCapability[] = [
+  "runtime",
+  "connector",
+  "skill",
+  "channel",
+];
+
+export interface CapabilityGroup<T> {
+  readonly key: TeamHubPluginCapability | "other";
+  readonly items: readonly T[];
+}
+
+export function groupByCapability<T>(
+  items: readonly T[],
+  getCapabilities: (item: T) => readonly TeamHubPluginCapability[] | undefined,
+): CapabilityGroup<T>[] {
+  const buckets: Record<TeamHubPluginCapability, T[]> = {
+    runtime: [],
+    connector: [],
+    skill: [],
+    channel: [],
+  };
+  const other: T[] = [];
+  for (const item of items) {
+    const capSet = new Set(getCapabilities(item) ?? []);
+    const primary = CAPABILITY_ORDER.find((cat) => capSet.has(cat));
+    if (primary) buckets[primary].push(item);
+    else other.push(item);
+  }
+  const groups: CapabilityGroup<T>[] = [];
+  for (const cat of CAPABILITY_ORDER) {
+    const list = buckets[cat];
+    if (list.length) groups.push({ key: cat, items: list });
+  }
+  if (other.length) groups.push({ key: "other", items: other });
+  return groups;
+}
+
+export function blurPointerClick(event: MouseEvent<HTMLElement>) {
+  if (event.detail > 0) event.currentTarget.blur();
+}
+
+const CONNECTOR_ISSUE_STATES = new Set<ConnectorState>([
+  "failed",
+  "expired",
+  "partial",
+  "retained",
+  "unavailable",
+  "missing",
+  "setup",
+  "signIn",
+  "pending",
+  "unverified",
+]);
+
+const CONNECTOR_DANGER_STATES = new Set<ConnectorState>([
+  "failed",
+  "expired",
+  "unavailable",
+  "missing",
+  "retained",
+  "setup",
+  "signIn",
+]);
 
 interface PluginProps {
   online: boolean;
   disabled: boolean;
+  blocked?: boolean;
   plugin: TeamHubLocalComputerPlugin;
   onConfigure: () => void;
   onRetryCredentials: (plugin: TeamHubLocalComputerPlugin) => void;
   onAuthorize: (id: string) => void;
+  onToggle: (enabled: boolean) => void;
 }
 
 function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
@@ -83,6 +156,7 @@ export function PluginRow({
   plugin,
   search,
   disabled,
+  blocked = false,
   onConfigure,
   onRetryCredentials,
   onAuthorize,
@@ -91,7 +165,6 @@ export function PluginRow({
 }: PluginProps & {
   onUpdate?: () => void;
   search: string;
-  onToggle: (enabled: boolean) => void;
 }) {
   const t = useT();
   const issue = pluginIssue(plugin);
@@ -110,111 +183,210 @@ export function PluginRow({
       : undefined;
   const installing = plugin.install?.state === "installing";
   const setup = needsRuntimeSetup(plugin);
-  const subtitle = installing
-    ? t(computersMessages.autoInstallHint)
-    : issue
-      ? t(issue)
-      : state && state !== "available"
-        ? t(connectorLabels[state])
-        : !plugin.enabled && !setup
-          ? t(pluginsMessages.statusDisabled)
-          : pluginCategory(plugin, t);
-  return (
-    <li className="group relative flex items-center gap-3 py-3.5">
+  const multiConnectorNeedsAuth =
+    connectors.length > 1 &&
+    plugin.enabled &&
+    states.some(
+      (s) =>
+        s === "required" ||
+        s === "expired" ||
+        s === "partial" ||
+        s === "failed" ||
+        s === "retained",
+    );
+  const connectedConnectors = states.filter(
+    (s) => s === "connected" || s === "available" || s === "discovered",
+  ).length;
+  const connectorIssue =
+    plugin.enabled && state && CONNECTOR_ISSUE_STATES.has(state) ? state : null;
+
+  let statusText: string | null = null;
+  let statusDanger = false;
+  let statusWarning = false;
+  if (installing) {
+    statusText = t(computersMessages.autoInstallHint);
+  } else if (issue) {
+    statusText = t(issue);
+    statusDanger = true;
+  } else if (blocked) {
+    statusText = t(pluginsMessages.unverifiedOff);
+    statusWarning = true;
+  } else if (connectorIssue) {
+    statusText = t(connectorLabels[connectorIssue]);
+    statusDanger = CONNECTOR_DANGER_STATES.has(connectorIssue);
+  }
+
+  const desc = plugin.description?.trim() || undefined;
+  const shortDesc = summarizePluginDescription(desc);
+  const categoryFallback = pluginCategory(plugin, t) || undefined;
+  const subtitle = statusText ?? shortDesc ?? categoryFallback;
+  const ariaDesc = statusText ?? desc ?? categoryFallback;
+
+  const capabilities = resolvePluginCapabilities(plugin);
+  const canSwitch = capabilities.length > 0;
+  const enableSwitch = (
+    <input
+      aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
+      checked={plugin.enabled}
+      className="agent-connector-switch"
+      disabled={disabled || !canSwitch}
+      onChange={(event) => onToggle(event.target.checked)}
+      role="switch"
+      type="checkbox"
+    />
+  );
+
+  let rightControl = enableSwitch;
+  if (plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED") {
+    rightControl = (
+      <Button
+        disabled={disabled}
+        onClick={() => onRetryCredentials(plugin)}
+        size="compact"
+        tone="secondary"
+      >
+        {t(commonMessages.retry)}
+      </Button>
+    );
+  } else if (multiConnectorNeedsAuth) {
+    const progressLabel = t(pluginsMessages.connectProgress, {
+      connected: connectedConnectors,
+      total: connectors.length,
+    });
+    rightControl = disabled ? (
+      <Button disabled size="compact" tone="secondary">
+        {progressLabel}
+      </Button>
+    ) : (
       <Link
-        aria-label={plugin.name}
-        aria-description={subtitle}
-        className="flex min-w-0 flex-1 items-center gap-3 after:absolute after:inset-0 after:rounded-lg hover:after:bg-muted/40 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        className={buttonClassName({ size: "compact", tone: "secondary" })}
+        onClick={blurPointerClick}
         to={{ search }}
       >
-        <PluginIcon
-          capabilities={resolvePluginCapabilities(plugin)}
-          iconSvg={plugin.icon_svg}
-        />
-        <span className="min-w-0">
-          <span className="block text-sm font-medium [overflow-wrap:anywhere]">
-            {plugin.name}
-          </span>
-          <span
-            className={cn(
-              "block text-xs",
-              issue && !installing
-                ? "text-app-danger"
-                : "text-muted-foreground",
-            )}
-          >
-            {subtitle}
-          </span>
-        </span>
+        {progressLabel}
       </Link>
-      {onUpdate ? (
-        <Button size="compact" disabled={disabled} onClick={onUpdate}>
-          {t(pluginsMessages.update)}
-        </Button>
-      ) : null}
-      {connector && action ? (
+    );
+  } else if (connector && action) {
+    rightControl = (
+      <Button
+        disabled={disabled}
+        onClick={() => onAuthorize(connector.id)}
+        size="compact"
+        tone="secondary"
+      >
+        {t(action)}
+      </Button>
+    );
+  } else if (setup && !usableWithoutInstall(plugin)) {
+    rightControl = (
+      <Button
+        disabled={disabled}
+        onClick={onConfigure}
+        size="compact"
+        tone="secondary"
+      >
+        {t(
+          plugin.enabled
+            ? computersMessages.acpConfigure
+            : computersMessages.setUp,
+        )}
+      </Button>
+    );
+  } else if (setup && usableWithoutInstall(plugin)) {
+    rightControl = (
+      <>
         <Button
-          className="relative"
-          size="compact"
           disabled={disabled}
-          onClick={() => onAuthorize(connector.id)}
-        >
-          {t(action)}
-        </Button>
-      ) : null}
-      {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
-        <Button
-          className="relative"
+          onClick={onConfigure}
           size="compact"
-          disabled={disabled}
-          onClick={() => onRetryCredentials(plugin)}
+          tone="secondary"
         >
-          {t(commonMessages.retry)}
+          {t(
+            plugin.enabled
+              ? computersMessages.acpConfigure
+              : computersMessages.setUp,
+          )}
         </Button>
-      ) : (
-        <>
-          {setup ? (
-            <Button size="compact" disabled={disabled} onClick={onConfigure}>
-              {t(
-                plugin.enabled
-                  ? computersMessages.acpConfigure
-                  : computersMessages.setUp,
-              )}
-            </Button>
-          ) : null}
-          {!setup || usableWithoutInstall(plugin) ? (
-            <input
-              aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
-              checked={plugin.enabled}
-              className="agent-connector-switch"
-              disabled={disabled || !resolvePluginCapabilities(plugin).length}
-              onChange={(event) => onToggle(event.target.checked)}
-              role="switch"
-              type="checkbox"
-            />
-          ) : null}
-        </>
-      )}
-      <Icon
-        icon={ArrowRight01Icon}
-        className="pointer-events-none shrink-0 text-muted-foreground/70 group-hover:text-foreground"
-        size={14}
-      />
+        {enableSwitch}
+      </>
+    );
+  }
+
+  return (
+    <li
+      className="group/row flex items-center gap-x-3 rounded-xl pr-4 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none"
+      data-plugin-row={plugin.id}
+    >
+      <Hint
+        align="start"
+        className="flex-1"
+        floating
+        fullWidth
+        placement="bottom"
+        text={statusText ? undefined : desc}
+      >
+        <Link
+          aria-description={ariaDesc}
+          aria-label={plugin.name}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={blurPointerClick}
+          to={{ search }}
+        >
+          <PluginIcon capabilities={capabilities} iconSvg={plugin.icon_svg} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-foreground">
+              {plugin.name}
+            </span>
+            {subtitle ? (
+              <span
+                className={cn(
+                  "mt-0.5 block truncate text-xs",
+                  statusText && statusDanger
+                    ? "text-app-danger"
+                    : statusText && statusWarning
+                      ? "text-app-warning"
+                      : "text-muted-foreground",
+                )}
+                data-plugin-desc=""
+              >
+                {subtitle}
+              </span>
+            ) : null}
+          </span>
+        </Link>
+      </Hint>
+      <div className="flex shrink-0 items-center gap-2 py-3">
+        {onUpdate ? (
+          <Button
+            disabled={disabled}
+            onClick={onUpdate}
+            size="compact"
+            tone="secondary"
+          >
+            {t(pluginsMessages.update)}
+          </Button>
+        ) : null}
+        {rightControl}
+      </div>
     </li>
   );
 }
 
 export function PluginDetails({
+  computerId,
   repository,
   online,
   disabled,
+  blocked = false,
   plugin,
   onConfigure,
   onRetryCredentials,
   onAuthorize,
+  onToggle,
   onUninstall,
   onDisconnect,
 }: PluginProps & {
+  computerId: string;
   repository?: string;
   onUninstall: () => void;
   onDisconnect: (id: string) => void;
@@ -223,6 +395,7 @@ export function PluginDetails({
   const [searchParams] = useSearchParams();
   const [confirming, setConfirming] = useState(false);
   const issue = pluginIssue(plugin);
+  const capabilities = resolvePluginCapabilities(plugin);
   const canConfigure =
     Boolean(plugin.install) ||
     plugin.allowed_env.length > 0 ||
@@ -251,18 +424,33 @@ export function PluginDetails({
         ),
     ],
   ];
+
+  function handleEnableRequest(enabled: boolean) {
+    if (enabled && blocked) {
+      onToggle(true);
+      return;
+    }
+    if (enabled && needsRuntimeSetup(plugin) && !usableWithoutInstall(plugin)) {
+      onConfigure();
+      return;
+    }
+    onToggle(enabled);
+  }
+
   return (
     <>
       <header className="flex flex-wrap items-center gap-3 [overflow-wrap:anywhere]">
         <PluginIcon
-          capabilities={resolvePluginCapabilities(plugin)}
+          capabilities={capabilities}
           iconSvg={plugin.icon_svg}
           large
         />
         <div className="min-w-0 flex-1 basis-52">
-          <h1 className="break-words text-xl font-medium">{plugin.name}</h1>
+          <h1 className="break-words text-xl font-medium text-foreground">
+            {plugin.name}
+          </h1>
           {plugin.description?.trim() ? (
-            <p className="mt-1 break-words text-[13px] text-muted-foreground">
+            <p className="mt-1 break-words text-xs text-muted-foreground">
               {plugin.description}
             </p>
           ) : null}
@@ -275,16 +463,34 @@ export function PluginDetails({
             </p>
           ) : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          {capabilities.length > 0 ? (
+            <input
+              aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
+              checked={plugin.enabled}
+              className="agent-connector-switch"
+              disabled={disabled}
+              onChange={(event) => handleEnableRequest(event.target.checked)}
+              role="switch"
+              type="checkbox"
+            />
+          ) : null}
           {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
             <Button
               disabled={disabled}
               onClick={() => onRetryCredentials(plugin)}
+              size="compact"
+              tone="subtle"
             >
               {t(commonMessages.retry)}
             </Button>
           ) : canConfigure ? (
-            <Button disabled={disabled} onClick={onConfigure}>
+            <Button
+              disabled={disabled}
+              onClick={onConfigure}
+              size="compact"
+              tone="subtle"
+            >
               {t(
                 needsRuntimeSetup(plugin) && !plugin.enabled
                   ? computersMessages.setUp
@@ -294,57 +500,71 @@ export function PluginDetails({
           ) : null}
           <Button
             aria-label={t(pluginsMessages.uninstallAria, { name: plugin.name })}
-            disabled={disabled}
-            tone="danger"
             data-voice-risk="never"
+            disabled={disabled}
             onClick={() => setConfirming(true)}
+            size="compact"
+            tone="danger"
           >
             {t(pluginsMessages.uninstall)}
           </Button>
         </div>
       </header>
-      {plugin.channels?.map((channel) => (
-        <SettingRow key={channel.id} label={channel.name}>
-          {online && canPairChannel(plugin, channel) ? (
-            <Link
-              className="text-sm underline-offset-4 hover:underline"
-              to={
-                "../channels?" +
-                new URLSearchParams({
-                  open: "plugin." + plugin.id + "." + channel.id,
-                  computer: searchParams.get("computer") ?? "",
-                })
-              }
-            >
-              {t(pluginsMessages.openChannels)}
-            </Link>
-          ) : plugin.enabled ? (
-            <span className="text-sm text-muted-foreground">
-              {t(
-                !online
-                  ? connectorLabels.offline
-                  : channel.status === "authentication_required"
-                    ? pluginsMessages.statusApiKeyRequired
-                    : channel.status === "not_installed"
-                      ? pluginsMessages.statusNotInstalled
-                      : pluginsMessages.statusNeedsAttention,
+      {plugin.channels?.length ? (
+        <SettingsCard className="overflow-hidden">
+          {plugin.channels.map((channel) => (
+            <SettingRow key={channel.id} label={channel.name}>
+              {online && canPairChannel(plugin, channel) ? (
+                <Link
+                  className="text-sm underline-offset-4 hover:underline"
+                  onClick={blurPointerClick}
+                  to={`../channels?${new URLSearchParams({
+                    open: `plugin.${plugin.id}.${channel.id}`,
+                    computer: searchParams.get("computer") ?? computerId,
+                  })}`}
+                >
+                  {t(pluginsMessages.openChannels)}
+                </Link>
+              ) : plugin.enabled ? (
+                <span className="text-xs text-muted-foreground">
+                  {t(
+                    !online
+                      ? connectorLabels.offline
+                      : channel.status === "authentication_required"
+                        ? pluginsMessages.statusApiKeyRequired
+                        : channel.status === "not_installed"
+                          ? pluginsMessages.statusNotInstalled
+                          : pluginsMessages.statusNeedsAttention,
+                  )}
+                </span>
+              ) : (
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs text-muted-foreground">
+                    {t(pluginsMessages.enablePluginToPair)}
+                  </span>
+                  <Button
+                    disabled={disabled}
+                    onClick={() => handleEnableRequest(true)}
+                    size="compact"
+                    tone="subtle"
+                  >
+                    {t(pluginsMessages.enableButton)}
+                  </Button>
+                </div>
               )}
-            </span>
-          ) : null}
-        </SettingRow>
-      ))}
+            </SettingRow>
+          ))}
+        </SettingsCard>
+      ) : null}
       {plugin.connectors?.length ? (
         <SettingsSection title={t(pluginsMessages.connectorSection)}>
-          <div className="divide-y divide-border border-t border-border">
+          <SettingsCard className="overflow-hidden">
             {plugin.connectors.map((connector) => {
               const state = connectorState(online, plugin, connector);
               const action = connectorDetailAction(state, connector);
               return (
                 <SettingRow
-                  key={connector.id}
-                  className="px-0 [overflow-wrap:anywhere]"
-                  leading={<Icon icon={PlugSocketIcon} size={20} />}
-                  label={connector.name}
+                  className="[overflow-wrap:anywhere]"
                   description={
                     state === "unavailable" && connector.message
                       ? connector.message
@@ -353,24 +573,29 @@ export function PluginDetails({
                         ? connector.description
                         : undefined
                   }
+                  key={connector.id}
+                  label={connector.name}
+                  leading={<Icon icon={PlugSocketIcon} size={14} />}
                 >
                   <span className="text-xs text-muted-foreground">
                     {t(connectorLabels[state])}
                   </span>
                   {plugin.enabled && canDisconnect(connector) ? (
                     <Button
-                      size="compact"
                       disabled={disabled}
                       onClick={() => onDisconnect(connector.id)}
+                      size="compact"
+                      tone="subtle"
                     >
                       {t(pluginsMessages.disconnectLocal)}
                     </Button>
                   ) : null}
                   {action ? (
                     <Button
-                      size="compact"
                       disabled={disabled}
                       onClick={() => onAuthorize(connector.id)}
+                      size="compact"
+                      tone="subtle"
                     >
                       {t(action)}
                     </Button>
@@ -378,66 +603,72 @@ export function PluginDetails({
                 </SettingRow>
               );
             })}
-          </div>
+          </SettingsCard>
         </SettingsSection>
       ) : null}
       {plugin.skills?.length ? (
         <SettingsSection title={t(pluginsMessages.skillsSection)}>
-          <div className="divide-y divide-border border-t border-border">
+          <SettingsCard className="overflow-hidden">
             {plugin.skills.map((skill) => (
               <SettingRow
-                key={skill.name}
-                className="px-0 [overflow-wrap:anywhere]"
-                leading={<Icon icon={SparklesIcon} size={20} />}
-                label={"/" + skill.name}
+                className="[overflow-wrap:anywhere]"
                 description={
                   skill.description.trim() !== plugin.description?.trim()
                     ? skill.description
                     : undefined
                 }
+                key={skill.name}
+                label={`/${skill.name}`}
+                leading={<Icon icon={SparklesIcon} size={14} />}
               />
             ))}
-          </div>
+          </SettingsCard>
         </SettingsSection>
       ) : null}
       <SettingsSection title={t(pluginsMessages.about)}>
-        <dl className="divide-y divide-border border-t border-border text-sm">
-          {about.map(([label, value]) =>
-            value ? (
-              <div
-                key={label}
-                className="grid grid-cols-[minmax(6rem,25%)_1fr] gap-3 py-3.5"
-              >
-                <dt className="text-muted-foreground">{label}</dt>
-                <dd className="min-w-0 break-words">{value}</dd>
-              </div>
-            ) : null,
-          )}
-        </dl>
+        <SettingsCard className="overflow-hidden" divided={false}>
+          <dl className="divide-inset text-sm">
+            {about.map(([label, value]) =>
+              value ? (
+                <div
+                  className="flex items-baseline gap-3 px-4 py-3"
+                  key={label}
+                >
+                  <dt className="w-28 shrink-0 text-muted-foreground">
+                    {label}
+                  </dt>
+                  <dd className="min-w-0 flex-1 break-words text-foreground">
+                    {value}
+                  </dd>
+                </div>
+              ) : null,
+            )}
+          </dl>
+        </SettingsCard>
       </SettingsSection>
       {confirming ? (
         <ModalDialog
-          size="sm"
-          title={t(pluginsMessages.uninstallAria, { name: plugin.name })}
-          onClose={() => setConfirming(false)}
           footer={
             <>
-              <Button onClick={() => setConfirming(false)}>
+              <Button data-voice-close onClick={() => setConfirming(false)}>
                 {t(commonMessages.cancel)}
               </Button>
               <Button
-                tone="danger"
                 data-voice-risk="never"
                 disabled={disabled}
                 onClick={() => {
                   setConfirming(false);
                   onUninstall();
                 }}
+                tone="danger"
               >
                 {t(pluginsMessages.uninstall)}
               </Button>
             </>
           }
+          onClose={() => setConfirming(false)}
+          size="sm"
+          title={t(pluginsMessages.uninstallAria, { name: plugin.name })}
         >
           <p className="px-5 py-3 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {plugin.error_code === "PLUGIN_PACKAGE_UNVERIFIED"

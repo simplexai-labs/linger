@@ -3,17 +3,22 @@ import {
   BubbleChatIcon,
   Key01Icon,
   LaptopIcon,
-  Plug01Icon,
   Mic01Icon,
+  PuzzleIcon,
   SmartPhone01Icon,
   UserIcon,
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
-import { Suspense, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  markPluginsEntrySeen,
+  usePluginsEntrySeen,
+} from "@/features/plugins/plugins-new-badge";
+import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -32,6 +37,14 @@ export function SettingsLayout() {
   });
 
   const phoneCount = phones.data?.items.length;
+  const pluginsEntrySeen = usePluginsEntrySeen();
+  const onPluginsRoute = pathname.endsWith("/settings/plugins");
+
+  useEffect(() => {
+    if (onPluginsRoute) {
+      markPluginsEntrySeen();
+    }
+  }, [onPluginsRoute]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -86,8 +99,20 @@ export function SettingsLayout() {
               to="models"
             />
             <SettingsLink
-              icon={<Icon icon={Plug01Icon} size={14} />}
+              badge={
+                !pluginsEntrySeen && !onPluginsRoute ? (
+                  <span
+                    aria-hidden="true"
+                    className="ml-auto shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-2xs leading-none font-medium text-primary"
+                    data-plugins-new-badge="sidebar"
+                  >
+                    {t(pluginsMessages.newBadge)}
+                  </span>
+                ) : null
+              }
+              icon={<Icon icon={PuzzleIcon} size={14} />}
               label={t(settingsMessages.plugins)}
+              onNavigate={markPluginsEntrySeen}
               to="plugins"
             />
             <SettingsLink
@@ -142,14 +167,18 @@ function SettingsSectionLoading({ computers }: { computers: boolean }) {
 }
 
 function SettingsLink({
+  badge,
   count,
   icon,
   label,
+  onNavigate,
   to,
 }: {
+  badge?: ReactNode;
   count?: number;
   icon: ReactNode;
   label: string;
+  onNavigate?: () => void;
   to: string;
 }) {
   return (
@@ -167,12 +196,14 @@ function SettingsLink({
       // (and its save) intact.
       onClick={(event) => {
         if (event.detail > 0) event.currentTarget.blur();
+        onNavigate?.();
       }}
       replace
       to={to}
     >
       {icon}
       <span className="truncate">{label}</span>
+      {badge}
       {count !== undefined && count > 0 ? (
         <span
           aria-hidden="true"

@@ -1,34 +1,50 @@
 import {
   Add01Icon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
   CheckmarkBadge02Icon,
   Delete02Icon,
-  GithubIcon,
   FolderOpenIcon,
+  GithubIcon,
+  GridViewIcon,
+  Loading03Icon,
+  RefreshIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import {
   defaultMarketplace,
   githubRepository,
   newerVersion,
-  type Marketplace,
   type CatalogPlugin,
+  type Marketplace,
   type MarketplaceRequest,
   type MarketplaceResult,
   type MarketplaceState,
-  type PackageReview,
   type PackageReceipt,
+  type PackageReview,
 } from "@linger/service-kit/plugin-marketplace";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
+import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Hint } from "@/features/local-computer/computer-hint";
-import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
+import { SettingsCard } from "@/features/settings/settings-ui";
+import type {
+  TeamHubLocalComputerPlugin,
+  TeamHubPluginCapability,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
+import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
+import { isImeComposition } from "@/lib/ime";
+
+import { blurPointerClick, groupByCapability } from "./installed-plugin";
+import { summarizePluginDescription } from "./plugin-description";
 import { PluginIcon } from "./plugin-icon";
 import { pluginsMessages as m } from "./plugins.messages";
 
@@ -36,13 +52,14 @@ export type MarketApi = (
   computerId: string,
   request: MarketplaceRequest,
 ) => Promise<MarketplaceResult>;
+
 const initial: MarketplaceState = {
   sources: [{ repo: defaultMarketplace }],
   installed: [],
   platform: "",
 };
 
-interface Listing {
+export interface Listing {
   plugin: CatalogPlugin;
   repo: string;
   release: string;
@@ -50,9 +67,19 @@ interface Listing {
   previous?: PackageReceipt;
 }
 
+export function marketDisplayName(
+  source: Marketplace | undefined,
+  repo: string,
+  t: Translate,
+): string {
+  if (repo === defaultMarketplace) return t(m.official);
+  return source?.catalog?.name || repo;
+}
+
 export function useMarketplace(
   id: string | undefined,
   api: MarketApi | undefined,
+  browsing: boolean,
   onInstalled: (id: string) => Promise<void>,
 ) {
   const t = useT();
@@ -63,7 +90,6 @@ export function useMarketplace(
     | { kind: "remove"; repo: string }
     | ({ kind: "review" } & Listing)
   >();
-  const [source, setSource] = useState("");
   const run = async (input: MarketplaceRequest) => {
     if (!id || !api) throw new Error(t(m.failed));
     const result = await api(id, input);
@@ -113,7 +139,6 @@ export function useMarketplace(
         );
       }
       setDialog(undefined);
-      if (cmd.action === "remove" && source === cmd.repo) setSource("");
       if (cmd.action === "install") {
         await Promise.all([
           client.invalidateQueries({ queryKey: key }),
@@ -123,27 +148,31 @@ export function useMarketplace(
     },
     onError: () => void client.invalidateQueries({ queryKey: key }),
   });
+
   function show(next?: typeof dialog) {
     if (mutation.isPending) return;
     mutation.reset();
     setDialog(next);
   }
+
   // Opening the settings page alone must not contact any GitHub repository.
   const opened = useRef<string | undefined>(undefined);
-  function open() {
+  const triggerRefresh = useEffectEvent(() => {
     if (!id || opened.current === id || mutation.isPending) return;
     opened.current = id;
     mutation.mutate({ action: "refresh" });
-  }
+  });
+
+  useEffect(() => {
+    if (browsing) triggerRefresh();
+  }, [browsing, id]);
+
   const refreshFailed =
     query.error && mutation.data && "published" in mutation.data;
   return {
     state,
-    source,
-    setSource,
     dialog,
     show,
-    open,
     mutation,
     error:
       mutation.error ??
@@ -151,53 +180,44 @@ export function useMarketplace(
   };
 }
 
-type Market = ReturnType<typeof useMarketplace>;
+export type Market = ReturnType<typeof useMarketplace>;
 
-export function MarketActions({
+export function AddMenu({
   market,
   disabled,
   onImport,
-  browsing,
-  toggle,
 }: {
   market: Market;
   disabled: boolean;
   onImport: () => void;
-  browsing: boolean;
-  toggle: () => void;
 }) {
   const t = useT();
   return (
-    <>
-      <Button onClick={toggle} size="compact">
-        {t(browsing ? m.installed : m.browse)}
-      </Button>
-      <ActionMenu
-        label={t(m.add)}
-        buttonClassName={buttonClassName({ size: "compact", tone: "primary" })}
-        trigger={
-          <>
-            {t(m.add)}
-            <Icon icon={ArrowDown01Icon} size={14} />
-          </>
-        }
-        items={[
-          {
-            label: t(m.addMarket),
-            icon: <Icon icon={Add01Icon} size={16} />,
-            disabled: market.mutation.isPending,
-            onSelect: () => market.show({ kind: "add" }),
-          },
-          {
-            label: t(m.localZip),
-            voiceRisk: "never",
-            icon: <Icon icon={FolderOpenIcon} size={16} />,
-            disabled,
-            onSelect: onImport,
-          },
-        ]}
-      />
-    </>
+    <ActionMenu
+      buttonClassName={buttonClassName({ size: "compact", tone: "subtle" })}
+      items={[
+        {
+          label: t(m.localZip),
+          voiceRisk: "never",
+          icon: <Icon icon={FolderOpenIcon} size={14} />,
+          disabled,
+          onSelect: onImport,
+        },
+        {
+          label: t(m.addMarket),
+          icon: <Icon icon={Add01Icon} size={14} />,
+          disabled: market.mutation.isPending,
+          onSelect: () => market.show({ kind: "add" }),
+        },
+      ]}
+      label={t(m.add)}
+      trigger={
+        <>
+          {t(m.add)}
+          <Icon icon={ArrowDown01Icon} size={14} />
+        </>
+      }
+    />
   );
 }
 
@@ -238,7 +258,7 @@ function PackageDetails({ plugin, previous }: Listing) {
       <div className="flex gap-6 text-xs">
         <span className="text-muted-foreground">{t(m.version)}</span>
         <span>
-          {previous ? previous.version + " → " : ""}
+          {previous ? `${previous.version} → ` : ""}
           {plugin.version}
         </span>
       </div>
@@ -268,10 +288,12 @@ function PackageDetails({ plugin, previous }: Listing) {
 export function MarketDialog({
   market,
   onAdded,
+  onRemoved,
   disabled,
 }: {
   market: Market;
-  onAdded: () => void;
+  onAdded?: (repo: string) => void;
+  onRemoved?: (repo: string) => void;
   disabled: boolean;
 }) {
   const t = useT();
@@ -288,12 +310,22 @@ export function MarketDialog({
       : dialog.kind === "remove"
         ? t(m.removeMarket)
         : dialog.plugin.name;
+
   function confirm() {
     if (!dialog || !repo || pending) return;
-    if (dialog.kind === "add")
-      mutation.mutate({ action: "add", repo }, { onSuccess: onAdded });
-    if (dialog.kind === "remove") mutation.mutate({ action: "remove", repo });
-    if (dialog.kind === "review")
+    if (dialog.kind === "add") {
+      mutation.mutate(
+        { action: "add", repo },
+        { onSuccess: () => onAdded?.(repo) },
+      );
+    }
+    if (dialog.kind === "remove") {
+      mutation.mutate(
+        { action: "remove", repo },
+        { onSuccess: () => onRemoved?.(repo) },
+      );
+    }
+    if (dialog.kind === "review") {
       mutation.mutate({
         action: "install",
         repo,
@@ -303,24 +335,23 @@ export function MarketDialog({
         sha256: dialog.plugin.sha256,
         previous: dialog.previous?.sha256,
       });
+    }
   }
+
   return (
     <ModalDialog
-      size="md"
-      title={title}
-      onClose={() => show()}
       description={dialog.kind === "add" ? t(m.publicRepo) : dialog.repo}
       footer={
         <>
-          <Button disabled={pending} onClick={() => show()}>
+          <Button data-voice-close disabled={pending} onClick={() => show()}>
             {t(commonMessages.cancel)}
           </Button>
           <Button
             data-voice-risk="never"
-            tone={dialog.kind === "remove" ? "danger" : "primary"}
-            loading={pending}
             disabled={!repo || (disabled && !!review)}
+            loading={pending}
             onClick={confirm}
+            tone={dialog.kind === "remove" ? "danger" : "primary"}
           >
             {dialog.kind === "add"
               ? t(m.addMarket)
@@ -330,26 +361,34 @@ export function MarketDialog({
           </Button>
         </>
       }
+      onClose={() => show()}
+      size="md"
+      title={title}
     >
       <div className="px-5 py-2">
         {dialog.kind === "add" ? (
           <form
-            onSubmit={(e) => {
-              e.preventDefault();
+            onSubmit={(event) => {
+              event.preventDefault();
               confirm();
             }}
           >
             <label className="block space-y-2 text-sm">
               <span>{t(m.repository)}</span>
               <input
-                className="h-10 w-full rounded-lg border border-border px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
+                className="ui-field-control w-full"
+                disabled={pending}
+                onChange={(event) => {
+                  setInput(event.target.value);
                   mutation.reset();
                 }}
-                disabled={pending}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isImeComposition(event)) {
+                    event.preventDefault();
+                  }
+                }}
                 placeholder={t(m.repoHint)}
+                value={input}
               />
             </label>
             {input.trim() && !repo ? (
@@ -364,19 +403,16 @@ export function MarketDialog({
           <p className="text-sm">{t(m.keepInstalled)}</p>
         )}
         {error ? (
-          <p className="mt-3 text-xs text-app-danger" role="alert">
-            {error.message}
-          </p>
+          <div className="mt-3">
+            <FormFeedback tone="danger">{error.message}</FormFeedback>
+          </div>
         ) : null}
       </div>
     </ModalDialog>
   );
 }
 
-export function availablePlugins(
-  market: Market,
-  source = market.source,
-): Listing[] {
+export function availablePlugins(market: Market, source = ""): Listing[] {
   const installed = new Map(market.state.installed.map((p) => [p.id, p]));
   return market.state.sources.flatMap(({ repo, catalog, icons }) =>
     !catalog || (source && repo !== source)
@@ -418,201 +454,372 @@ export function updateAction(market: Market, entries: Listing[], id: string) {
   return entry ? () => market.show({ kind: "review", ...entry }) : undefined;
 }
 
-export function CatalogRows({
+function CatalogRow({
+  item,
+  status,
+  localPlugin,
+  detailSearch,
+  installing,
+  disabled,
+  onReview,
+}: {
+  item: Listing;
+  status: ReturnType<typeof installStatus>;
+  localPlugin?: TeamHubLocalComputerPlugin;
+  detailSearch: string;
+  installing: boolean;
+  disabled: boolean;
+  onReview: () => void;
+}) {
+  const t = useT();
+  const { icon, plugin } = item;
+  const isInstalled =
+    Boolean(localPlugin) &&
+    (status === "installed" || (status === "conflict" && !item.previous));
+  const isUpdate = status === "update";
+  const canInstall = status === "install";
+  const canReview = canInstall || isUpdate;
+  const desc = plugin.description?.trim() || undefined;
+  const shortDesc = summarizePluginDescription(desc);
+
+  const body = (
+    <>
+      <PluginIcon capabilities={plugin.capabilities} iconSvg={icon} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">
+          {plugin.name}
+        </span>
+        {shortDesc ? (
+          <span
+            className="mt-0.5 block truncate text-xs text-muted-foreground"
+            data-plugin-desc=""
+          >
+            {shortDesc}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
+
+  const trigger = isInstalled ? (
+    <Link
+      aria-description={desc}
+      aria-label={plugin.name}
+      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={blurPointerClick}
+      to={{ search: detailSearch }}
+    >
+      {body}
+    </Link>
+  ) : canReview ? (
+    <button
+      aria-label={plugin.name}
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl py-3 pl-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={onReview}
+      type="button"
+    >
+      {body}
+    </button>
+  ) : (
+    <div className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4">
+      {body}
+    </div>
+  );
+
+  return (
+    <li
+      className="group/row flex items-center gap-x-3 rounded-xl pr-4 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none"
+      data-catalog-row={plugin.id}
+    >
+      <Hint
+        align="start"
+        className="flex-1"
+        floating
+        fullWidth
+        placement="bottom"
+        text={desc}
+      >
+        {trigger}
+      </Hint>
+      <div className="flex shrink-0 items-center py-3">
+        {installing ? (
+          <span
+            aria-label={t(commonMessages.loading)}
+            className="flex size-7 items-center justify-center text-muted-foreground"
+          >
+            <Icon className="animate-spin" icon={Loading03Icon} size={14} />
+          </span>
+        ) : canInstall ? (
+          <Button
+            aria-label={t(m.installAction, { name: plugin.name })}
+            data-catalog-install={plugin.id}
+            disabled={disabled}
+            onClick={onReview}
+            size="compact"
+            tone="secondary"
+          >
+            {t(m.install)}
+          </Button>
+        ) : isUpdate ? (
+          <Button
+            disabled={disabled}
+            onClick={onReview}
+            size="compact"
+            tone="secondary"
+          >
+            {t(m.update)}
+          </Button>
+        ) : isInstalled || status === "installed" ? (
+          <span
+            aria-label={t(m.installed)}
+            className="flex size-7 items-center justify-center text-muted-foreground/70"
+            data-catalog-installed={plugin.id}
+            title={t(m.installed)}
+          >
+            <Icon icon={Tick02Icon} size={14} />
+          </span>
+        ) : (
+          <span className="max-w-36 truncate text-right text-xs text-muted-foreground">
+            {t(m[status])}
+          </span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function CatalogGrid({
   market,
+  repo,
   items,
   plugins,
   disabled,
-  filtered,
+  query,
+  category,
+  multiCategory,
+  makeDetailSearch,
 }: {
   market: Market;
-  items: Listing[];
-  plugins: TeamHubLocalComputerPlugin[];
+  repo: string;
+  items: readonly Listing[];
+  plugins: readonly TeamHubLocalComputerPlugin[];
   disabled: boolean;
-  filtered: boolean;
+  query: string;
+  category: "all" | TeamHubPluginCapability;
+  multiCategory: boolean;
+  makeDetailSearch: (pluginId: string) => string;
 }) {
   const t = useT();
-  const { state, show } = market;
-  const sources = state.sources.filter(
-    (s) => !market.source || market.source === s.repo,
+  const { state, show, mutation } = market;
+  const sources = state.sources.filter((s) => !repo || s.repo === repo);
+  const installingId =
+    mutation.isPending && mutation.variables?.action === "install"
+      ? mutation.variables.id
+      : undefined;
+
+  const renderList = (
+    list: readonly Listing[],
+    ariaLabel: string | undefined,
+    groupKey: string,
+  ) => (
+    <ul
+      aria-label={ariaLabel}
+      className="grid grid-cols-1 gap-6 gap-y-2 sm:grid-cols-2"
+      data-catalog-group={groupKey}
+    >
+      {list.map((item) => {
+        const localPlugin = plugins.find((p) => p.id === item.plugin.id);
+        const status = installStatus(item, state, Boolean(localPlugin));
+        return (
+          <CatalogRow
+            detailSearch={localPlugin ? makeDetailSearch(localPlugin.id) : ""}
+            disabled={disabled}
+            installing={installingId === item.plugin.id}
+            item={item}
+            key={`${item.repo}/${item.plugin.id}`}
+            localPlugin={localPlugin}
+            onReview={() => show({ kind: "review", ...item })}
+            status={status}
+          />
+        );
+      })}
+    </ul>
   );
+
+  const grouped =
+    category === "all" && multiCategory
+      ? groupByCapability(items, (it) => it.plugin.capabilities)
+      : null;
+
   return (
     <>
-      {sources
-        .filter((s) => s.failed)
-        .map((s) => (
-          <p
-            role="status"
-            className="text-xs text-muted-foreground"
-            key={s.repo}
-          >
-            {s.repo} · {t(s.catalog ? m.offlineCache : m.noCatalog)}
-          </p>
-        ))}
+      {sources.flatMap((s) =>
+        s.failed
+          ? [
+              <FormFeedback key={s.repo} tone="warning">
+                {s.repo} · {t(s.catalog ? m.offlineCache : m.noCatalog)}
+              </FormFeedback>,
+            ]
+          : [],
+      )}
       {items.length ? (
-        <ul className="divide-y divide-border">
-          {items.map((item) => {
-            const { repo, icon, plugin: p } = item;
-
-            const status = installStatus(
-              item,
-              state,
-              plugins.some((o) => o.id === p.id),
-            );
-            const reason =
-              status === "install" || status === "update"
-                ? undefined
-                : m[status];
-            return (
-              <li
-                className="flex items-center gap-3 py-3.5"
-                key={repo + "/" + p.id}
-              >
-                <PluginIcon capabilities={p.capabilities} iconSvg={icon} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-2">
-                    <span className="truncate text-sm font-medium">
-                      {p.name}
-                    </span>
-                    <span className="truncate text-xs text-muted-foreground">
-                      {market.source
-                        ? p.capabilities.map((cap) => t(m[cap])).join(" · ")
-                        : repo}
-                    </span>
-                  </div>
-                  <p className="max-w-[60ch] truncate text-xs leading-5 text-muted-foreground">
-                    {p.description}
-                  </p>
-                </div>
-                {reason ? (
-                  <span className="max-w-36 text-right text-xs text-muted-foreground">
-                    {t(reason)}
-                  </span>
-                ) : (
-                  <Button
-                    size="compact"
-                    disabled={disabled}
-                    onClick={() => show({ kind: "review", ...item })}
-                  >
-                    {t(m[status])}
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="space-y-7" data-catalog-grid="">
+          {grouped
+            ? grouped.map((grp) => (
+                <section
+                  aria-label={grp.key === "other" ? undefined : t(m[grp.key])}
+                  key={grp.key}
+                >
+                  {grp.key === "other" ? null : (
+                    <h2 className="mb-2.5 px-4 text-sm font-medium text-muted-foreground">
+                      {t(m[grp.key])}
+                    </h2>
+                  )}
+                  {renderList(
+                    grp.items,
+                    grp.key === "other" ? undefined : t(m[grp.key]),
+                    grp.key,
+                  )}
+                </section>
+              ))
+            : renderList(
+                items,
+                category !== "all" ? t(m[category]) : undefined,
+                category,
+              )}
+        </div>
       ) : (
-        <p
+        <SettingsCard
+          className="px-4 py-8 text-center text-sm text-muted-foreground"
+          divided={false}
           role="status"
-          className="py-10 text-center text-sm text-muted-foreground"
         >
-          {t(
-            market.mutation.isPending
-              ? commonMessages.loading
-              : filtered
-                ? m.noResults
-                : sources.some((s) => s.catalog)
-                  ? m.emptyCatalog
-                  : m.noCatalog,
-          )}
-        </p>
+          {mutation.isPending
+            ? t(commonMessages.loading)
+            : query
+              ? t(m.noResults)
+              : category !== "all"
+                ? t(m.emptyCatalogCategory, { category: t(m[category]) })
+                : t(
+                    sources.some((s) => s.catalog)
+                      ? m.emptyCatalog
+                      : m.noCatalog,
+                  )}
+        </SettingsCard>
       )}
     </>
   );
 }
 
-export function MarketplaceRows({
+export function MarketplaceEntryRow({
+  source,
   market,
-  query,
-  onBrowse,
+  search,
 }: {
+  source: Marketplace;
   market: Market;
-  query: string;
-  onBrowse: (repo: string) => void;
+  search: string;
 }) {
   const t = useT();
-  const sources = market.state.sources.filter((s) =>
-    [s.repo, s.catalog?.name].some((v) => v?.toLowerCase().includes(query)),
-  );
-  return sources.length ? (
-    <ul className="divide-y divide-border">
-      {sources.map((s: Marketplace) => {
-        const { repo, catalog } = s;
-        const cmd = market.mutation.variables;
-        return (
-          <li key={repo} className="flex items-center gap-3 py-4">
-            <button
-              className="group flex min-w-0 flex-1 items-center gap-3 text-left"
-              onClick={() => onBrowse(repo)}
-            >
-              <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
-                <Icon icon={GithubIcon} size={22} />
-              </span>
-              <span className="min-w-0 space-y-0.5">
-                <span className="flex items-center gap-1">
-                  <span className="truncate text-sm font-medium group-hover:underline">
-                    {catalog?.name ?? repo}
-                  </span>
-                  {/* A catalog picks its own name, so only the repository can prove this. */}
-                  {repo === defaultMarketplace ? (
-                    <Hint text={t(m.official)}>
-                      <span
-                        aria-label={t(m.official)}
-                        className="inline-flex"
-                        role="img"
-                      >
-                        <Icon
-                          className="fill-app-info text-background"
-                          icon={CheckmarkBadge02Icon}
-                          size={16}
-                        />
-                      </span>
-                    </Hint>
-                  ) : null}
+  const { repo, catalog, failed } = source;
+  const isOfficial = repo === defaultMarketplace;
+  const title = marketDisplayName(source, repo, t);
+  const countText = catalog
+    ? t(m.count, { count: catalog.plugins.length })
+    : undefined;
+  const vars = market.mutation.variables;
+  const isRefreshing =
+    market.mutation.isPending &&
+    vars?.action === "refresh" &&
+    (!vars.repo || vars.repo === repo);
+
+  return (
+    <li
+      className="group/row flex min-h-14 items-center gap-3 pr-4 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none"
+      data-marketplace-row={repo}
+    >
+      <Link
+        aria-description={failed && !catalog ? t(m.noCatalog) : countText}
+        aria-label={title}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2.5 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={blurPointerClick}
+        to={{ search }}
+      >
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted/55 text-foreground">
+          <Icon icon={isOfficial ? GridViewIcon : GithubIcon} size={16} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1">
+            <span className="truncate text-sm font-medium text-foreground">
+              {title}
+            </span>
+            {/* A catalog picks its own name, so only the repository can prove this. */}
+            {isOfficial ? (
+              <Hint text={t(m.official)}>
+                <span
+                  aria-label={t(m.official)}
+                  className="inline-flex shrink-0"
+                  role="img"
+                >
+                  <Icon
+                    className="fill-app-info text-background"
+                    icon={CheckmarkBadge02Icon}
+                    size={14}
+                  />
                 </span>
-                {catalog ? (
-                  <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                    {t(m.count, { count: catalog.plugins.length })} · {repo}
-                  </span>
-                ) : null}
-                {s.failed ? (
-                  <span className="block text-xs text-app-danger">
-                    {t(catalog ? m.offlineCache : m.noCatalog)}
-                  </span>
-                ) : null}
-              </span>
-            </button>
-            <Button
-              size="compact"
-              loading={
-                market.mutation.isPending &&
-                cmd?.action === "refresh" &&
-                cmd.repo === repo
-              }
-              disabled={market.mutation.isPending}
-              onClick={() =>
-                market.mutation.mutate({ action: "refresh", repo })
-              }
-            >
-              {t(m.refresh)}
-            </Button>
-            {repo !== defaultMarketplace ? (
-              <Button
-                size="compactIcon"
-                tone="ghost"
-                disabled={market.mutation.isPending}
-                data-voice-risk="never"
-                aria-label={t(m.removeMarket)}
-                onClick={() => market.show({ kind: "remove", repo })}
-              >
-                <Icon icon={Delete02Icon} size={16} />
-              </Button>
+              </Hint>
             ) : null}
-          </li>
-        );
-      })}
-    </ul>
-  ) : (
-    <p className="text-sm text-muted-foreground">{t(m.noResults)}</p>
+          </span>
+          {failed && !catalog ? (
+            <span className="mt-0.5 block truncate text-xs text-app-danger">
+              {t(m.noCatalog)}
+            </span>
+          ) : countText ? (
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+              {countText}
+            </span>
+          ) : null}
+        </span>
+      </Link>
+      <div className="flex shrink-0 items-center gap-0.5 py-2.5">
+        <Button
+          aria-label={t(m.refresh)}
+          className="text-muted-foreground hover:text-foreground"
+          data-marketplace-refresh={repo}
+          disabled={market.mutation.isPending}
+          onClick={() => market.mutation.mutate({ action: "refresh", repo })}
+          size="compactIcon"
+          title={t(m.refresh)}
+          tone="ghost"
+        >
+          <Icon
+            className={isRefreshing ? "animate-spin" : undefined}
+            icon={RefreshIcon}
+            size={16}
+          />
+        </Button>
+        {isOfficial ? null : (
+          <Button
+            aria-label={t(m.removeMarket)}
+            className="text-muted-foreground hover:text-app-danger"
+            data-marketplace-remove={repo}
+            data-voice-risk="never"
+            disabled={market.mutation.isPending}
+            onClick={() => market.show({ kind: "remove", repo })}
+            size="compactIcon"
+            title={t(m.removeMarket)}
+            tone="ghost"
+          >
+            <Icon icon={Delete02Icon} size={16} />
+          </Button>
+        )}
+      </div>
+      <Icon
+        aria-hidden="true"
+        className="pointer-events-none shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+        icon={ArrowRight01Icon}
+        size={14}
+      />
+    </li>
   );
 }
