@@ -2,15 +2,15 @@ package mobilegateway
 
 import (
 	"context"
-	"errors"
-	"io"
-	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestDirectURLsFromAddrs(t *testing.T) {
@@ -90,76 +90,197 @@ func TestClassifyDirectAddresses(t *testing.T) {
 	}
 }
 
-func TestCheckRelayDialAddressEnforcesPublicOnly(t *testing.T) {
+func TestRelaySpareReadIdleTimeoutAndPingRefresh(t *testing.T) {
 	t.Parallel()
 
-	for _, addr := range []string{
-		"127.0.0.1:7787",
-		"[::1]:7787",
-		"10.0.0.8:7787",
-		"192.168.1.20:7787",
-		"100.64.0.1:7787",
-		"[::ffff:100.101.2.3]:7787",
-	} {
-		if err := checkRelayDialAddress(addr, true); !errors.Is(err, errRelayAddress) {
-			t.Errorf("checkRelayDialAddress(%q, true) = %v, want errRelayAddress", addr, err)
+	t.Run("pings refresh idle deadline until server stops pinging", func(t *testing.T) {
+		serverReady := make(chan *websocket.Conn, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			serverReady <- conn
+		}))
+		defer srv.Close()
+
+		clientConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := checkRelayDialAddress(addr, false); err != nil {
-			t.Errorf("checkRelayDialAddress(%q, false) = %v, want nil", addr, err)
+		wire := newWSWire(clientConn)
+		defer wire.Close(closeNormal, "")
+
+		serverConn := <-serverReady
+		defer serverConn.Close()
+
+		pongs := make(chan string, 8)
+		serverConn.SetPongHandler(func(data string) error {
+			pongs <- data
+			return nil
+		})
+		serverReadDone := make(chan struct{})
+		go func() {
+			defer close(serverReadDone)
+			for {
+				if _, _, err := serverConn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		defer func() {
+			_ = serverConn.Close()
+			<-serverReadDone
+		}()
+
+		const idleTimeout = 350 * time.Millisecond
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := wire.ReadIdle(context.Background(), idleTimeout)
+			readErr <- err
+		}()
+
+		// Send 3 pings spaced 150ms apart (total >= 450ms > 350ms idle timeout),
+		// confirming each echoed Pong before advancing so deadline refreshes are
+		// verified directly rather than assumed.
+		for _, payload := range []string{"keep-1", "keep-2", "keep-3"} {
+			time.Sleep(150 * time.Millisecond)
+			if err := serverConn.WriteControl(websocket.PingMessage, []byte(payload), time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("write ping %q: %v", payload, err)
+			}
+			select {
+			case got := <-pongs:
+				if got != payload {
+					t.Fatalf("pong payload = %q, want %q", got, payload)
+				}
+			case err := <-readErr:
+				t.Fatalf("ReadIdle returned early despite ping %q: %v", payload, err)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for pong %q", payload)
+			}
 		}
-	}
-	for _, addr := range []string{"169.254.169.254:80", "0.0.0.0:7787", "224.0.0.1:7787"} {
-		if err := checkRelayDialAddress(addr, false); !errors.Is(err, errRelayAddress) {
-			t.Errorf("checkRelayDialAddress(%q, false) = %v, want errRelayAddress", addr, err)
+		select {
+		case err := <-readErr:
+			t.Fatalf("ReadIdle returned early despite pings: %v", err)
+		default:
 		}
-		if err := checkRelayDialAddress(addr, true); !errors.Is(err, errRelayAddress) {
-			t.Errorf("checkRelayDialAddress(%q, true) = %v, want errRelayAddress", addr, err)
+
+		// Stop pinging: ReadIdle must time out instead of hanging forever.
+		select {
+		case err := <-readErr:
+			if err == nil {
+				t.Fatal("expected idle timeout error, got nil")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadIdle hung after pings stopped")
 		}
-	}
-	if err := checkRelayDialAddress("120.26.232.218:7787", true); err != nil {
-		t.Errorf("public address rejected: %v", err)
-	}
+	})
+
+	t.Run("returns first binary message cleanly", func(t *testing.T) {
+		serverReady := make(chan *websocket.Conn, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			serverReady <- conn
+		}))
+		defer srv.Close()
+
+		clientConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := newWSWire(clientConn)
+		defer wire.Close(closeNormal, "")
+
+		serverConn := <-serverReady
+		defer serverConn.Close()
+
+		pongs := make(chan string, 2)
+		serverConn.SetPongHandler(func(data string) error {
+			pongs <- data
+			return nil
+		})
+		serverReadDone := make(chan struct{})
+		go func() {
+			defer close(serverReadDone)
+			for {
+				if _, _, err := serverConn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		defer func() {
+			_ = serverConn.Close()
+			<-serverReadDone
+		}()
+
+		readResult := make(chan struct {
+			msg []byte
+			err error
+		}, 1)
+		go func() {
+			got, err := wire.ReadIdle(context.Background(), 2*time.Second)
+			readResult <- struct {
+				msg []byte
+				err error
+			}{msg: got, err: err}
+		}()
+
+		if err := serverConn.WriteControl(websocket.PingMessage, []byte("p"), time.Now().Add(time.Second)); err != nil {
+			t.Fatalf("write ping: %v", err)
+		}
+		select {
+		case got := <-pongs:
+			if got != "p" {
+				t.Fatalf("pong payload = %q, want %q", got, "p")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for pong before binary message")
+		}
+		if err := serverConn.WriteMessage(websocket.BinaryMessage, []byte("noise-msg-1")); err != nil {
+			t.Fatalf("write binary message: %v", err)
+		}
+
+		res := <-readResult
+		if res.err != nil {
+			t.Fatalf("ReadIdle: %v", res.err)
+		}
+		if string(res.msg) != "noise-msg-1" {
+			t.Fatalf("got %q, want %q", string(res.msg), "noise-msg-1")
+		}
+	})
 }
 
-func TestGatewaySetRelaysConcurrentWithShutdown(t *testing.T) {
+func TestConfigureTCPSendBuffer(t *testing.T) {
 	t.Parallel()
 
-	key, err := NewStaticKey(make([]byte, 32))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := New(Config{Key: key, ComputerName: "Test"}, http.NotFoundHandler(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	ctx, cancel := context.WithCancel(context.Background())
-
-	var runDone sync.WaitGroup
-	runDone.Add(1)
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
 	go func() {
-		defer runDone.Done()
-		gw.Run(ctx)
-	}()
-
-	stopWriters := make(chan struct{})
-	var writers sync.WaitGroup
-	writers.Add(1)
-	go func() {
-		defer writers.Done()
-		for i := 0; ; i++ {
-			select {
-			case <-stopWriters:
-				return
-			default:
-				if i%2 == 0 {
-					gw.SetRelays([]Relay{{ID: "r1", URL: "ws://127.0.0.1:1", Label: "Closed"}})
-				} else {
-					gw.SetRelays(nil)
-				}
-			}
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
 		}
 	}()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	peer := <-accepted
+	defer peer.Close()
 
-	time.Sleep(15 * time.Millisecond)
-	cancel()
-	runDone.Wait()
-	close(stopWriters)
-	writers.Wait()
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("expected *net.TCPConn, got %T", conn)
+	}
+	if err := configureTCPSendBuffer(tcp); err != nil {
+		t.Fatalf("configureTCPSendBuffer: %v", err)
+	}
 }

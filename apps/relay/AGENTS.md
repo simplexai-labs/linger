@@ -3,7 +3,8 @@
 The Relay joins a phone's WebSocket to a data WebSocket the computer's Mobile
 Gateway dials out on demand, then forwards binary messages both ways. The
 protocol is specified in `docs/mobile.md` ("Relay protocol"); the computer-side
-client is `apps/teamhub/internal/mobilegateway/transport.go`. Anyone may
+client is `apps/teamhub/internal/mobilegateway/relay_client.go` (with dial
+pacing and wake/network monitoring in `relay_pacer.go`). Anyone may
 self-host it; see `README.md`.
 
 ## Common Commands

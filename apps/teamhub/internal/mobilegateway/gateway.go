@@ -72,6 +72,7 @@ type relayLink struct {
 	publicOnly bool
 	cancel     context.CancelFunc
 	ready      atomic.Bool
+	nudge      chan struct{}
 }
 
 // Config is everything the Gateway needs; the app builds it from config.
@@ -107,11 +108,24 @@ type Gateway struct {
 	// read from the interfaces each time, since the machine's IP can change.
 	lanPort int
 	// relays is the node list in order; links holds one link per node URL
-	// once Run has started.
-	relays  []Relay
-	links   map[string]*relayLink
-	runCtx  context.Context
-	relayWG sync.WaitGroup
+	// once Run has started. monitorCancel stops monitorRelays when links drops
+	// to zero.
+	relays        []Relay
+	links         map[string]*relayLink
+	runCtx        context.Context
+	monitorCancel context.CancelFunc
+	relayWG       sync.WaitGroup
+
+	// Optional hooks and timeouts overridden in tests.
+	clock                    func() time.Time
+	netSnapshot              func() (string, error)
+	relayMonitorInterval     time.Duration
+	relayWakeThreshold       time.Duration
+	relayControlPingInterval time.Duration
+	relayControlReadTimeout  time.Duration
+	relayControlProbeTimeout time.Duration
+	relayBackoffBase         time.Duration
+	relayBackoffCap          time.Duration
 }
 
 // New builds a Gateway that dispatches into handler. It starts nothing.
@@ -121,7 +135,14 @@ func New(cfg Config, handler http.Handler, phones Phones, logger *slog.Logger) *
 		relays: append([]Relay(nil), cfg.Relays...), voiceBridgeURL: cfg.VoiceBridgeURL,
 		voiceBridgeToken: cfg.VoiceBridgeToken, handler: handler, phones: phones,
 		logger: logger, sessions: map[*session]struct{}{}, links: map[string]*relayLink{},
-		pairing: newRateLimiter(pairingPerMinute, time.Minute),
+		pairing:                  newRateLimiter(pairingPerMinute, time.Minute),
+		relayMonitorInterval:     defaultRelayMonitorInterval,
+		relayWakeThreshold:       defaultRelayWakeThreshold,
+		relayControlPingInterval: defaultRelayControlPingInterval,
+		relayControlReadTimeout:  defaultRelayControlReadTimeout,
+		relayControlProbeTimeout: defaultRelayControlProbeTimeout,
+		relayBackoffBase:         defaultRelayBackoffBase,
+		relayBackoffCap:          defaultRelayBackoffCap,
 	}
 }
 
@@ -178,13 +199,30 @@ func (g *Gateway) reconcileRelaysLocked() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(g.runCtx)
-		link := &relayLink{url: relay.URL, publicOnly: relay.PublicOnly, cancel: cancel}
+		link := &relayLink{
+			url:        relay.URL,
+			publicOnly: relay.PublicOnly,
+			cancel:     cancel,
+			nudge:      make(chan struct{}, 1),
+		}
 		g.links[url] = link
 		g.relayWG.Add(1)
 		go func() {
 			defer g.relayWG.Done()
 			g.runRelayLink(ctx, link)
 		}()
+	}
+	if len(g.links) > 0 && g.monitorCancel == nil {
+		monitorCtx, cancel := context.WithCancel(g.runCtx)
+		g.monitorCancel = cancel
+		g.relayWG.Add(1)
+		go func() {
+			defer g.relayWG.Done()
+			g.monitorRelays(monitorCtx)
+		}()
+	} else if len(g.links) == 0 && g.monitorCancel != nil {
+		g.monitorCancel()
+		g.monitorCancel = nil
 	}
 }
 
@@ -201,6 +239,10 @@ func (g *Gateway) Run(ctx context.Context) {
 	defer func() {
 		g.mu.Lock()
 		g.runCtx = nil
+		if g.monitorCancel != nil {
+			g.monitorCancel()
+			g.monitorCancel = nil
+		}
 		for url, link := range g.links {
 			link.cancel()
 			delete(g.links, url)
@@ -218,6 +260,28 @@ func (g *Gateway) Run(ctx context.Context) {
 	}
 	wg.Wait()
 	<-ctx.Done()
+}
+
+// NudgeRelays wakes every Relay link out of reconnect backoff or triggers an
+// immediate liveness probe on active control links (for example after system
+// wake or a local network interface change).
+func (g *Gateway) NudgeRelays(reason string) {
+	g.mu.Lock()
+	links := make([]*relayLink, 0, len(g.links))
+	for _, link := range g.links {
+		links = append(links, link)
+	}
+	g.mu.Unlock()
+	if len(links) == 0 {
+		return
+	}
+	g.logger.Info("mobile.relay_nudged", "reason", reason, "links", len(links))
+	for _, link := range links {
+		select {
+		case link.nudge <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Approve lets a pending phone's live sessions work with its new device
