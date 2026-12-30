@@ -1,6 +1,7 @@
 import { createJsonLogger } from "@linger/service-kit/node";
 import type postgres from "postgres";
 import { describe, expect, it, vi } from "vitest";
+import { BackgroundPausedError } from "../../src/runtime-model-call.js";
 import { ModelCallError } from "../../src/runtime-model-call.js";
 import {
   memoryLogger,
@@ -60,6 +61,14 @@ function syncHarness() {
 }
 
 describe("Session fact window queue", () => {
+  it("leaves a paused extraction eligible without a failed window", async () => {
+    const { index, extract, sync } = syncHarness();
+    extract.mockRejectedValueOnce(new BackgroundPausedError());
+    expect(await sync("agent_a")).toMatchObject({ failed: 0, extracted: 0 });
+    expect(index.failures().total).toBe(0);
+    expect(await sync("agent_a")).toMatchObject({ failed: 0, extracted: 1 });
+  });
+
   it("extracts and stores a window that repeats within one source once", async () => {
     const { extract, sync } = syncHarness();
     // Each ~2,800 character paragraph is its own window with the same text.

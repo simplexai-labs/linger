@@ -829,6 +829,14 @@ function createSettingsRoute(): RouteObject {
         path: "models",
       },
       {
+        path: "background-usage",
+        lazy: async () => ({
+          Component: (
+            await import("@/features/background-usage/background-usage-page")
+          ).BackgroundUsagePage,
+        }),
+      },
+      {
         path: "plugins",
         lazy: async () => ({
           Component: (await import("@/features/plugins/plugins-page"))

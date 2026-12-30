@@ -175,7 +175,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   terminal. `agentruntimestate` owns the checkpoint receipt and locks the
   Context for sponsor decisions. Desktop and paired phones share the same
   Room recovery resource. Never requeue the paused Run or resend its inputs.
-
+- `background-models` and `usage` are scoped to the signed-in Human within
+  the tenant, including over Mobile Gateway. Policy writes require the current
+  revision and new overrides must be available on all targeted Computers.
+  A paused job snoozes without consuming a retry. Store the attempt
+  receipt and legacy totals together, using the registered Agent's owner.
+  Unknown token counts stay null. Group UTC receipt times by the requested zone.
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,

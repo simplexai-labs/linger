@@ -309,7 +309,12 @@ export async function extractWindowBatch(
     ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
   ];
   return runChain(
-    { kind: "memory", owner, key: factBatchKey(distinct) },
+    {
+      kind: "memory",
+      taskKind: "session_fact_extraction",
+      owner,
+      key: factBatchKey(distinct),
+    },
     (chain) => extractInChain(distinct, chain, "first"),
   );
 }

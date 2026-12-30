@@ -498,6 +498,64 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/background-models": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** List the current owner's task policies and Agent bindings. */
+    get: operations["listBackgroundModels"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/background-models/{taskKind}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        taskKind: components["schemas"]["BackgroundTaskKind"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Change one background task at its current revision. */
+    patch: operations["updateBackgroundModel"];
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/usage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** Read owner usage for a half-open time range. Summaries cover all pages. */
+    get: operations["getTokenUsage"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/another-me": {
     parameters: {
       query?: never;
@@ -5582,6 +5640,90 @@ export interface components {
     TenantAgentAvailabilityPage: {
       items: components["schemas"]["TenantAgentAvailabilitySnapshot"][];
       page: components["schemas"]["PageMeta"];
+    };
+    /** @enum {string} */
+    BackgroundTaskKind:
+      | "wiki"
+      | "memory_daily_weekly"
+      | "session_fact_extraction"
+      | "tracking_items"
+      | "proactive_dreaming"
+      | "personal_profile"
+      | "personal_insight"
+      | "agent_memory"
+      | "context_compaction"
+      | "voice_live_summary";
+    BackgroundModel: {
+      task_kind: components["schemas"]["BackgroundTaskKind"];
+      /** @enum {string} */
+      source:
+        | "another_me"
+        | "agent_binding"
+        | "override"
+        | "native_session_locked";
+      /** @description Empty for runtime defaults and when the model varies by Agent or native session. */
+      effective_model: string;
+      override_supported: boolean;
+      paused: boolean;
+      /** Format: int64 */
+      revision: number;
+    };
+    BackgroundAgentBinding: {
+      agent_actor_id: string;
+      name: string;
+      model: string;
+    };
+    BackgroundModelList: {
+      items: components["schemas"]["BackgroundModel"][];
+      bindings: components["schemas"]["BackgroundAgentBinding"][];
+    };
+    UpdateBackgroundModel: {
+      /** Format: int64 */
+      expected_revision: number;
+      paused?: boolean;
+      /** @description Omit to retain the current choice. An empty string restores inheritance. */
+      override_model?: string;
+    };
+    UsageSummary: {
+      /** Format: int64 */
+      attempts: number;
+      /** Format: int64 */
+      measured_tokens: number | null;
+      /** Format: int64 */
+      estimated_tokens: number | null;
+      /** Format: int64 */
+      unknown_count: number;
+    };
+    /** @enum {string} */
+    UsageClass: "foreground" | "background" | "unclassified";
+    UsageDimensions: {
+      /** @description Calendar date in the requested timezone. */
+      day: string;
+      execution_class: components["schemas"]["UsageClass"];
+      task_kind: string;
+      agent_actor_id: string;
+      provider: string;
+      model: string;
+    };
+    UsageBucket: components["schemas"]["UsageDimensions"] &
+      components["schemas"]["UsageSummary"];
+    UsageEvent: components["schemas"]["UsageDimensions"] & {
+      id: string;
+      /** Format: date-time */
+      occurred_at: string;
+      task_subkind: string;
+      outcome: string;
+      /** @enum {string} */
+      measurement: "measured" | "estimated" | "unknown";
+      /** Format: int64 */
+      tokens: number | null;
+      missing_reason?: string;
+    };
+    UsageReport: {
+      summary: components["schemas"]["UsageSummary"];
+      buckets: components["schemas"]["UsageBucket"][];
+      events: components["schemas"]["UsageEvent"][];
+      next_cursor?: string;
     };
     /**
      * @description Why the latest background model call failed: the Runtime is incompatible or its model is not available to the account, the Runtime needs sign-in, the Runtime is unavailable, or a cause the Human cannot act on. Clients show an unknown value as unknown.
@@ -12506,6 +12648,97 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["TenantAgentAvailabilityPage"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  listBackgroundModels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description List the current owner's task policies and Agent bindings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BackgroundModelList"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  updateBackgroundModel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        taskKind: components["schemas"]["BackgroundTaskKind"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateBackgroundModel"];
+      };
+    };
+    responses: {
+      /** @description Change one background task at its current revision. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BackgroundModel"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  getTokenUsage: {
+    parameters: {
+      query?: {
+        from?: string;
+        to?: string;
+        timezone?: string;
+        execution_class?: string;
+        task_kind?: string;
+        agent_id?: string;
+        model?: string;
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Read owner usage for a half-open time range. Summaries cover all pages. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UsageReport"];
         };
       };
       400: components["responses"]["BadRequest"];

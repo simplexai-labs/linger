@@ -1583,6 +1583,8 @@ describe("RunnerGateway model invocation", () => {
       expect(usageEvents).toEqual([
         {
           kind: "memory",
+          invokeId: firstCmd.invoke_id,
+          agentId: firstCmd.agent_id,
           runtimeType: "claude",
           model: "claude-sonnet-4-6",
           outcome: "completed",
@@ -1597,6 +1599,8 @@ describe("RunnerGateway model invocation", () => {
         },
         {
           kind: "agent_memory",
+          invokeId: abortedCmd.invoke_id,
+          agentId: abortedCmd.agent_id,
           runtimeType: "claude",
           model: "claude-haiku-4-5",
           outcome: "completed",
@@ -1609,6 +1613,8 @@ describe("RunnerGateway model invocation", () => {
         },
         {
           kind: "wiki",
+          invokeId: yieldCmd.invoke_id,
+          agentId: yieldCmd.agent_id,
           runtimeType: "claude",
           outcome: "canceled",
           usage: {
@@ -1617,6 +1623,13 @@ describe("RunnerGateway model invocation", () => {
             input_includes_cached: true,
             output_tokens: 8,
           },
+        },
+        {
+          kind: "approval",
+          invokeId: sentInvocations(peer)[3]!.invoke_id,
+          agentId: sentInvocations(peer)[3]!.agent_id,
+          runtimeType: "claude",
+          outcome: "completed",
         },
       ]);
     } finally {

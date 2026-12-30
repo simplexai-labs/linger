@@ -23,6 +23,7 @@ import { searchBm25 } from "../bm25.js";
 import { promptsRoot } from "../paths.js";
 import {
   ModelCallError,
+  BackgroundPausedError,
   type ModelCall,
   type ModelChain,
 } from "../runtime-model-call.js";
@@ -277,6 +278,12 @@ export class AgentWikiBackend implements LlmWikiBackend {
           "Wiki generation needs the agent role in this process",
           "retryable",
         );
+      if (!request.summaryOnly)
+        await modelCall.checkBackground?.(
+          { anotherMe: request.generator },
+          "wiki",
+          request.signal,
+        );
       isolatedRoot = await mkdtemp(join(tmpdir(), "llm-wiki-agent-"));
       const directory = join(isolatedRoot, "wiki");
       if (await pathExists(request.existingOutputDirectory)) {
@@ -293,7 +300,10 @@ export class AgentWikiBackend implements LlmWikiBackend {
       await synchronizeWikiIndexes(directory);
       // Each model task takes half of the Another Me model's context window.
       const contextWindow = await modelCall.contextWindow?.(
-        { anotherMe: request.generator },
+        {
+          anotherMe: request.generator,
+          ...(!request.summaryOnly ? { taskKind: "wiki" as const } : {}),
+        },
         request.signal,
       );
       const generation = await Generation.prepare(
@@ -332,6 +342,7 @@ export class AgentWikiBackend implements LlmWikiBackend {
       });
       return result;
     } catch (error) {
+      if (error instanceof BackgroundPausedError) throw error;
       // Model calls made outside Generation.#each (such as contextWindow) still
       // need structured ActorAssetError mapping so offline Computers snooze.
       const mapped =
@@ -1767,6 +1778,7 @@ ${renderExcerpts(
       (this.request.signal?.aborted && failure instanceof Error)
     )
       throw failure;
+    if (failure instanceof BackgroundPausedError) throw failure;
     throw generationInvocationError(failure);
   }
 

@@ -55,6 +55,10 @@ func TestAgentRuntimeRunnerOperationUsageLandsOnTheRunOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var durableTotal int64
+	var attempts, tokens int
+	if err := env.pool.QueryRow(t.Context(), `SELECT count(*),sum(tokens) FROM model_usage_events WHERE task_kind='run' AND model='usage-test-model'`).Scan(&attempts, &tokens); err != nil || attempts != 2 || tokens != 61 {
+		t.Fatalf("attributed run attempts=%d tokens=%d err=%v", attempts, tokens, err)
+	}
 	if err := env.pool.QueryRow(t.Context(), `SELECT input_tokens FROM agent_usage_totals WHERE provider='openai' AND model='usage-test-model'`).Scan(&durableTotal); err != nil || durableTotal != 11 {
 		t.Fatalf("durable total=%d %v", durableTotal, err)
 	}
