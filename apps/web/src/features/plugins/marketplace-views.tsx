@@ -5,7 +5,6 @@ import {
   CheckmarkBadge02Icon,
   Delete02Icon,
   GithubIcon,
-  GridViewIcon,
   Loading03Icon,
   RefreshIcon,
   Tick02Icon,
@@ -340,9 +339,13 @@ function MarketplaceEntryRow({
         onClick={blurPointerClick}
         to={{ search }}
       >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted/55 text-foreground">
-          <Icon icon={isOfficial ? GridViewIcon : GithubIcon} size={16} />
-        </span>
+        {isOfficial ? (
+          <img alt="" className="size-9 shrink-0" src="/favicon.svg" />
+        ) : (
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted/55 text-foreground">
+            <Icon icon={GithubIcon} size={16} />
+          </span>
+        )}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">
             <span className="truncate text-sm font-medium text-foreground">
