@@ -18,6 +18,8 @@ func TestDecisionCommandNamesExactlyOneValidKind(t *testing.T) {
 		Changes: []AgentChange{{Field: "name", After: "Researcher"}}}}
 	update := &AgentChangeDecision{Request: AgentChangeRequest{TargetActorID: "actor_nova"},
 		View: AgentChangeView{Action: "update", AgentName: "Nova", Changes: []AgentChange{{Field: "name", After: "Nova Prime"}}}}
+	models := &AgentChangeDecision{Request: update.Request, View: AgentChangeView{Action: "update", AgentName: "2 Agents",
+		Changes: []AgentChange{{Field: "models", After: "pi / byok"}}}}
 	question := &QuestionDecision{Prompt: " Pick a day ", Questions: []DecisionQuestion{{ID: "q1", Prompt: "Which day?", Input: "radio", Options: []DecisionQuestionOption{{ID: "o1", Label: "Friday"}}}}}
 	permission := &RuntimePermissionDecision{ContextKey: "context", ActionDigest: "sha256:digest", Runtime: []byte(`{"kind":"permission"}`),
 		Card: RuntimePermissionCard{Title: "Run rm -rf build"}}
@@ -29,6 +31,7 @@ func TestDecisionCommandNamesExactlyOneValidKind(t *testing.T) {
 		"connector write":             {command: DecisionCommand{ConnectorWrite: write}, kind: DecisionKindConnectorWrite, text: "Approval needed: Send an email"},
 		"agent create":                {command: DecisionCommand{AgentChange: create}, kind: DecisionKindAgentChange, text: "Approval needed: Create Agent “Researcher”"},
 		"agent update":                {command: DecisionCommand{AgentChange: update}, kind: DecisionKindAgentChange, text: "Approval needed: Change Agent “Nova”"},
+		"agent models":                {command: DecisionCommand{AgentChange: models}, kind: DecisionKindAgentChange, text: "Approval needed: Switch Agent models (2 Agents)"},
 		"question":                    {command: DecisionCommand{Question: question}, kind: DecisionKindQuestion, text: "Pick a day"},
 		"runtime permission":          {command: DecisionCommand{RuntimePermission: permission}, kind: DecisionKindRuntimePermission, text: "Approval needed: Run rm -rf build"},
 		"question without questions":  {command: DecisionCommand{Question: &QuestionDecision{Prompt: "Pick"}}},
@@ -103,6 +106,7 @@ func TestDecisionNoticeTellsTheAgentHowEachKindEnded(t *testing.T) {
 	t.Parallel()
 	connectorView, _ := json.Marshal(ConnectorWriteView{Title: "Send an email"})
 	agentView, _ := json.Marshal(AgentChangeView{Action: "create", AgentName: "Researcher"})
+	modelView, _ := json.Marshal(AgentChangeView{Action: "update", AgentName: "2 Agents", Changes: []AgentChange{{Field: "models", After: "pi / byok"}}})
 	permissionView, _ := json.Marshal(RuntimePermissionCard{Title: "Run make"})
 	questionView, _ := json.Marshal(openingView{Prompt: "Plans", Questions: []DecisionQuestion{
 		{ID: "q1", Prompt: "What else?", Input: "checkbox", Options: []DecisionQuestionOption{{ID: "o1", Label: "KTV"}, {ID: "o2", Label: "Board games"}}},
@@ -120,6 +124,7 @@ func TestDecisionNoticeTellsTheAgentHowEachKindEnded(t *testing.T) {
 		{DecisionKindConnectorWrite, "denied", connectorView, `{"decision":"deny","comment":"Wrong recipient"}`, "", "Reason: Wrong recipient"},
 		{DecisionKindConnectorWrite, "expired", connectorView, "", "", "before the card expired"},
 		{DecisionKindAgentChange, "succeeded", agentView, "", `{"outcome":"","data":{"actor_id":"actor_new"}}`, "created the Agent (actor_id actor_new)"},
+		{DecisionKindAgentChange, "succeeded", modelView, "", `{"data":{"batch_id":"batch-1","applied":1,"total":2}}`, "Updated 1 of 2. Read the results with teamhub agent batch-model-switch get --batch-id batch-1."},
 		{DecisionKindAgentChange, "denied", agentView, `{"decision":"deny"}`, "", "Do not try to achieve the same effect another way."},
 		{DecisionKindAgentChange, "expired", agentView, "", "", "nobody approved it within 24 hours"},
 		{DecisionKindRuntimePermission, "approved", permissionView, `{"decision":"approve"}`, "", "Approval decision_1 was granted: Run make\nRetry that call once"},

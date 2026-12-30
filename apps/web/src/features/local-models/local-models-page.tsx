@@ -79,6 +79,7 @@ import {
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
 import { matchStaticMetricsForModel } from "./local-model-performance";
+import { ModelSwitch } from "./model-switch";
 import { ModelRow } from "./local-model-row";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
@@ -773,9 +774,12 @@ function ComputerModels({
       ) : null}
       <SettingsPageHeader
         actions={
-          computerPicker || showHeaderUtilities ? (
+          computerPicker || showHeaderUtilities || computer ? (
             <>
               {computerPicker}
+              {computer ? (
+                <ModelSwitch computer={computer} tenantId={tenantId} />
+              ) : null}
               {showHeaderUtilities && canRecheck ? (
                 <Button
                   loading={refresh.isPending}

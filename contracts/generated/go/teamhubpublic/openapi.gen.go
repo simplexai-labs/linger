@@ -38,6 +38,7 @@ func (e ActorKind) Valid() bool {
 // Defines values for AgentChangeConfirmationChangeField.
 const (
 	AgentChangeConfirmationFieldDescription AgentChangeConfirmationChangeField = "description"
+	AgentChangeConfirmationFieldModels      AgentChangeConfirmationChangeField = "models"
 	AgentChangeConfirmationFieldName        AgentChangeConfirmationChangeField = "name"
 	AgentChangeConfirmationFieldPrompt      AgentChangeConfirmationChangeField = "prompt"
 )
@@ -46,6 +47,8 @@ const (
 func (e AgentChangeConfirmationChangeField) Valid() bool {
 	switch e {
 	case AgentChangeConfirmationFieldDescription:
+		return true
+	case AgentChangeConfirmationFieldModels:
 		return true
 	case AgentChangeConfirmationFieldName:
 		return true
@@ -4670,6 +4673,90 @@ func (e ModelSourceRuntime) Valid() bool {
 	}
 }
 
+// Defines values for ModelSwitchItemReason.
+const (
+	SwitchActiveWork           ModelSwitchItemReason = "active_work"
+	SwitchAlreadySet           ModelSwitchItemReason = "already_set"
+	SwitchEligible             ModelSwitchItemReason = "eligible"
+	SwitchMissing              ModelSwitchItemReason = "inaccessible"
+	SwitchModelUnavailable     ModelSwitchItemReason = "model_unavailable"
+	SwitchPlacementUnavailable ModelSwitchItemReason = "placement_unavailable"
+	SwitchRevisionMismatch     ModelSwitchItemReason = "revision_mismatch"
+	SwitchSponsorRequired      ModelSwitchItemReason = "sponsor_required"
+	SwitchTransientFailure     ModelSwitchItemReason = "transient_failure"
+	SwitchUnsupportedEffort    ModelSwitchItemReason = "unsupported_effort"
+	SwitchUpdated              ModelSwitchItemReason = "updated"
+)
+
+// Valid indicates whether the value is a known member of the ModelSwitchItemReason enum.
+func (e ModelSwitchItemReason) Valid() bool {
+	switch e {
+	case SwitchActiveWork:
+		return true
+	case SwitchAlreadySet:
+		return true
+	case SwitchEligible:
+		return true
+	case SwitchMissing:
+		return true
+	case SwitchModelUnavailable:
+		return true
+	case SwitchPlacementUnavailable:
+		return true
+	case SwitchRevisionMismatch:
+		return true
+	case SwitchSponsorRequired:
+		return true
+	case SwitchTransientFailure:
+		return true
+	case SwitchUnsupportedEffort:
+		return true
+	case SwitchUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModelSwitchItemStatus.
+const (
+	SwitchApplied      ModelSwitchItemStatus = "applied"
+	SwitchBusy         ModelSwitchItemStatus = "busy"
+	SwitchConflict     ModelSwitchItemStatus = "conflict"
+	SwitchFailed       ModelSwitchItemStatus = "failed"
+	SwitchInaccessible ModelSwitchItemStatus = "not_found_or_inaccessible"
+	SwitchIncompatible ModelSwitchItemStatus = "incompatible"
+	SwitchReady        ModelSwitchItemStatus = "ready"
+	SwitchUnauthorized ModelSwitchItemStatus = "unauthorized"
+	SwitchUnchanged    ModelSwitchItemStatus = "unchanged"
+)
+
+// Valid indicates whether the value is a known member of the ModelSwitchItemStatus enum.
+func (e ModelSwitchItemStatus) Valid() bool {
+	switch e {
+	case SwitchApplied:
+		return true
+	case SwitchBusy:
+		return true
+	case SwitchConflict:
+		return true
+	case SwitchFailed:
+		return true
+	case SwitchInaccessible:
+		return true
+	case SwitchIncompatible:
+		return true
+	case SwitchReady:
+		return true
+	case SwitchUnauthorized:
+		return true
+	case SwitchUnchanged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NotionResourceKind.
 const (
 	NotionResourceKindNotionDatabase NotionResourceKind = "notion_database"
@@ -7155,7 +7242,7 @@ type AgentChangeConfirmationChange struct {
 // AgentChangeConfirmationChangeField defines model for AgentChangeConfirmationChange.Field.
 type AgentChangeConfirmationChangeField string
 
-// AgentChangeDecisionView The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it.
+// AgentChangeDecisionView The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it.
 type AgentChangeDecisionView struct {
 	Action AgentChangeDecisionViewAction `json:"action"`
 
@@ -8132,7 +8219,7 @@ type DecisionRequestDecision string
 
 // DecisionRequestedMessageCard A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup.
 type DecisionRequestedMessageCard struct {
-	// AgentChange The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it.
+	// AgentChange The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it.
 	AgentChange *AgentChangeDecisionView `json:"agent_change,omitempty"`
 	Answer      *DecisionAnswer          `json:"answer,omitempty"`
 
@@ -11583,6 +11670,81 @@ type ModelSourceView struct {
 	TerminatedRunCount *int               `json:"terminated_run_count,omitempty"`
 	UpdatedAgentCount  *int               `json:"updated_agent_count,omitempty"`
 	ViewerIsOwner      bool               `json:"viewer_is_owner"`
+}
+
+// ModelSwitchApply Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes.
+type ModelSwitchApply struct {
+	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	BatchId Id                      `json:"batch_id"`
+	Items   *[]ModelSwitchSelection `json:"items,omitempty"`
+
+	// RetryBatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RetryBatchId *Id                 `json:"retry_batch_id,omitempty"`
+	Target       *ModelSwitchRuntime `json:"target,omitempty"`
+}
+
+// ModelSwitchFollower defines model for ModelSwitchFollower.
+type ModelSwitchFollower struct {
+	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentId Id     `json:"agent_id"`
+	Name    string `json:"name"`
+}
+
+// ModelSwitchItem defines model for ModelSwitchItem.
+type ModelSwitchItem struct {
+	After *ModelSwitchRuntime `json:"after,omitempty"`
+
+	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentId                       Id                    `json:"agent_id"`
+	Before                        *ModelSwitchRuntime   `json:"before,omitempty"`
+	ExpectedConfigurationRevision *int64                `json:"expected_configuration_revision,omitempty"`
+	Name                          *string               `json:"name,omitempty"`
+	Reason                        ModelSwitchItemReason `json:"reason"`
+	Retryable                     bool                  `json:"retryable"`
+	Status                        ModelSwitchItemStatus `json:"status"`
+	Target                        *ModelSwitchRuntime   `json:"target,omitempty"`
+}
+
+// ModelSwitchItemReason defines model for ModelSwitchItem.Reason.
+type ModelSwitchItemReason string
+
+// ModelSwitchItemStatus defines model for ModelSwitchItem.Status.
+type ModelSwitchItemStatus string
+
+// ModelSwitchPreview Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default.
+type ModelSwitchPreview struct {
+	AgentIds *[]Id `json:"agent_ids,omitempty"`
+
+	// Items Recheck a prior selection with its expected revisions instead of agent_ids.
+	Items        *[]ModelSwitchSelection `json:"items,omitempty"`
+	RuntimeModel *string                 `json:"runtime_model,omitempty"`
+	RuntimeType  *LocalRuntimeType       `json:"runtime_type,omitempty"`
+	Target       ModelSwitchRuntime      `json:"target"`
+}
+
+// ModelSwitchResult defines model for ModelSwitchResult.
+type ModelSwitchResult struct {
+	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	BatchId *Id                `json:"batch_id,omitempty"`
+	Items   []ModelSwitchItem  `json:"items"`
+	Target  ModelSwitchRuntime `json:"target"`
+
+	// UnselectedFollowers Informational only. These followers of Another Me will not change.
+	UnselectedFollowers *[]ModelSwitchFollower `json:"unselected_followers,omitempty"`
+}
+
+// ModelSwitchRuntime defines model for ModelSwitchRuntime.
+type ModelSwitchRuntime struct {
+	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
+	RuntimeModel    string                `json:"runtime_model"`
+	RuntimeType     LocalRuntimeType      `json:"runtime_type"`
+}
+
+// ModelSwitchSelection defines model for ModelSwitchSelection.
+type ModelSwitchSelection struct {
+	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentId                       Id    `json:"agent_id"`
+	ExpectedConfigurationRevision int64 `json:"expected_configuration_revision"`
 }
 
 // MyDocumentTree defines model for MyDocumentTree.
@@ -15274,6 +15436,12 @@ type PatchAccountProfileJSONRequestBody = AccountProfileUpdateRequest
 
 // CreateTenantAgentJSONRequestBody defines body for CreateTenantAgent for application/json ContentType.
 type CreateTenantAgentJSONRequestBody = TenantAgentCreateRequest
+
+// TenantModelSwitchApplyJSONRequestBody defines body for TenantModelSwitchApply for application/json ContentType.
+type TenantModelSwitchApplyJSONRequestBody = ModelSwitchApply
+
+// TenantModelSwitchPreviewJSONRequestBody defines body for TenantModelSwitchPreview for application/json ContentType.
+type TenantModelSwitchPreviewJSONRequestBody = ModelSwitchPreview
 
 // UpdateTenantAgentJSONRequestBody defines body for UpdateTenantAgent for application/json ContentType.
 type UpdateTenantAgentJSONRequestBody = TenantAgentUpdateRequest

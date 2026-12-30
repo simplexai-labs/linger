@@ -273,6 +273,11 @@ activity` past the recent block limit rather than pinning permanently; only
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
+  Switch agent models lists Agents on the current Computer. It offers only
+  Runtimes last reported ready, including on offline Computers. Review the
+  preview before applying exact revisions, reuse the batch ID after a lost
+  response and request a fresh failed-only retry after a completed batch.
+  Unselected followers keep their settings. The Computer's source is untouched.
   Its tabs read and switch the Computer's model source (Local model,
   Self-hosted on supported Computers, BYOK). The Self-hosted form keeps its
   own draft and asks the Computer to discover a server on Test or refresh.

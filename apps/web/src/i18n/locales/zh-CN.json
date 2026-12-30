@@ -692,6 +692,7 @@
     "resultUnknownWithOutcome": "结果未知：{outcome}",
     "deniedWithReason": "{denied} · “{reason}”",
     "agentFieldDescription": "描述",
+    "agentFieldModels": "Agent 模型",
     "agentFieldName": "名称",
     "agentFieldInstructions": "指令",
     "agentDetails": "Agent 详情",
@@ -1334,6 +1335,43 @@
     "invalidHandle": "请输入带国家代码（+…）的手机号或邮箱。",
     "tooManyHandles": "最多添加 10 个。",
     "failed": "出了点问题，请重试。"
+  },
+  "modelSwitch": {
+    "title": "切换 Agent 模型",
+    "notice": "不会中断正在运行的任务。忙碌的 Agent 将被跳过。更改会在下次运行时生效，包括已排队的任务。",
+    "target": "新模型",
+    "choose": "选择模型",
+    "noModels": "这台电脑没有可用模型。",
+    "effort": "推理强度",
+    "defaultEffort": "模型默认值",
+    "current": "当前模型",
+    "all": "全部模型",
+    "selectAll": "全选",
+    "clear": "清除选择",
+    "empty": "这台电脑上没有 Agent。",
+    "loading": "正在加载 Agent…",
+    "preview": "预览更改",
+    "apply": "应用更改",
+    "back": "编辑选择",
+    "done": "完成",
+    "results": "切换结果",
+    "retry": "重试失败项",
+    "followers": "保留当前模型的跟随者",
+    "failed": "无法完成请求，请重试。",
+    "eligible": "可以切换",
+    "already_set": "已经使用该模型和推理强度",
+    "sponsor_required": "只有发起者可以更改此 Agent",
+    "placement_unavailable": "电脑或工作区不可用",
+    "model_unavailable": "这台电脑不支持该模型",
+    "unsupported_effort": "不支持该推理强度",
+    "active_work": "忙碌中，空闲后重试",
+    "revision_mismatch": "设置已更改，请重新预览。",
+    "inaccessible": "找不到此 Agent 或无权访问",
+    "updated": "已更新",
+    "transient_failure": "暂时失败，请重试",
+    "selected": {
+      "other": "已选择 {count} 个 Agent"
+    }
   },
   "localModels": {
     "title": "模型",
@@ -3676,7 +3714,8 @@
     "webSiteAuth": "允许使用本机登录态读取 {site} 吗？",
     "roomCreation": "创建 Room“{name}”",
     "agentCreate": "创建 Agent“{name}”",
-    "agentChange": "修改 Agent“{name}”"
+    "agentChange": "修改 Agent“{name}”",
+    "agentModelSwitch": "切换 Agent 模型？"
   },
   "runtimeModel": {
     "hostDefault": "{app} 默认"

@@ -27,6 +27,23 @@ func (s *Service) RunAgentChangeDecision(ctx context.Context, decision typedcard
 	if err := json.Unmarshal(decision.Request, &stored); err != nil {
 		return typedcard.DecisionResult{}, err
 	}
+	if stored.Change.ModelSwitch != nil {
+		scope := ModelSwitchScope{tenant: decision.TenantID, sponsor: decision.DeciderActorID, caller: decision.RequestedByActorID}
+		result, err := s.ApplyModelSwitch(ctx, scope, *stored.Change.ModelSwitch)
+		if errors.Is(err, idempotency.ErrConflict) {
+			return typedcard.DecisionResult{Status: "failed", Outcome: "The batch ID was already used with different input."}, nil
+		}
+		if err != nil {
+			return typedcard.DecisionResult{}, err
+		}
+		applied := 0
+		for _, item := range result.Items {
+			if item.Status == "applied" {
+				applied++
+			}
+		}
+		return typedcard.DecisionResult{Status: "succeeded", Data: map[string]any{"batch_id": result.BatchId, "applied": applied, "total": len(result.Items)}}, nil
+	}
 	actorID, failure, err := s.applyAgentChangeDecision(ctx, decision, stored.TargetActorID, stored.ExpectedRevision, stored.Change)
 	if err != nil {
 		return typedcard.DecisionResult{}, err

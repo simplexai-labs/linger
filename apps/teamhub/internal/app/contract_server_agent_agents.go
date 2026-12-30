@@ -177,8 +177,12 @@ func (a *App) requestAgentChangeConfirmation(c *gin.Context, auth agentauth.Auth
 		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Run this command from a chat your Sponsor can see to request confirmation")
 		return
 	}
-	hash := sha256.Sum256([]byte(roomID + "\x00" + invocationID))
-	result, err := a.typedCards.CreateDecision(ctx, roomID, auth.AgentID, "agent-change-"+invocationID, hash[:], typedcard.DecisionCommand{
+	key := sha256.Sum256([]byte(roomID + "\x00" + invocationID))
+	hash := key[:]
+	if request, ok := change.Request.Change.(agentregistry.AgentChangeRequest); ok && request.ModelSwitch != nil {
+		hash = idempotency.HashRequest(request.ModelSwitch)
+	}
+	result, err := a.typedCards.CreateDecision(ctx, roomID, auth.AgentID, "agent-change-"+invocationID, hash, typedcard.DecisionCommand{
 		Principal: auth.Principal, DeciderActorID: auth.SponsorActorID, AgentChange: &change,
 	})
 	if a.writeDecisionRequestError(c, err) {

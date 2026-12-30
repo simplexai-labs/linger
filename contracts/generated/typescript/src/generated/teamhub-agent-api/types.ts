@@ -743,6 +743,63 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/agents/batch-model-switch/preview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Preview a selection without changing any Agent.
+     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed.
+     */
+    post: operations["agentModelSwitchPreview"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/agents/batch-model-switch/apply": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Switch only explicitly listed Agents or retry a previous batch.
+     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed. A batch ID replays its original results. Reuse with different input conflicts. Always requires a Sponsor confirmation card. Read results by batch ID after approval.
+     */
+    post: operations["agentModelSwitchApply"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/agents/batch-model-switch/get": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Read a completed batch by its original identity. */
+    post: operations["agentModelSwitchGet"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/agents/get": {
     parameters: {
       query?: never;
@@ -2841,6 +2898,87 @@ export interface components {
       /** @description The confirmation card's decision, when pending. */
       interaction_id?: components["schemas"]["Id"];
     };
+    ModelSwitchSelection: {
+      agent_id: components["schemas"]["Id"];
+      /** Format: int64 */
+      expected_configuration_revision: number;
+    };
+    /** @enum {string} */
+    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity" | "acp";
+    AgentReasoningEffort: string;
+    ModelSwitchRuntime: {
+      runtime_type: components["schemas"]["LocalRuntimeType"];
+      runtime_model: string;
+      reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+    };
+    /** @description Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default. */
+    ModelSwitchPreview: {
+      agent_ids?: components["schemas"]["Id"][];
+      /** @description Recheck a prior selection with its expected revisions instead of agent_ids. */
+      items?: components["schemas"]["ModelSwitchSelection"][];
+      runtime_type?: components["schemas"]["LocalRuntimeType"];
+      runtime_model?: string;
+      target: components["schemas"]["ModelSwitchRuntime"];
+    };
+    ModelSwitchItem: {
+      agent_id: components["schemas"]["Id"];
+      name?: string;
+      /** Format: int64 */
+      expected_configuration_revision?: number;
+      before?: components["schemas"]["ModelSwitchRuntime"];
+      target?: components["schemas"]["ModelSwitchRuntime"];
+      after?: components["schemas"]["ModelSwitchRuntime"];
+      /** @enum {string} */
+      status:
+        | "ready"
+        | "unchanged"
+        | "unauthorized"
+        | "incompatible"
+        | "busy"
+        | "conflict"
+        | "not_found_or_inaccessible"
+        | "applied"
+        | "failed";
+      /** @enum {string} */
+      reason:
+        | "eligible"
+        | "already_set"
+        | "sponsor_required"
+        | "placement_unavailable"
+        | "model_unavailable"
+        | "unsupported_effort"
+        | "active_work"
+        | "revision_mismatch"
+        | "inaccessible"
+        | "updated"
+        | "transient_failure";
+      retryable: boolean;
+    };
+    ModelSwitchFollower: {
+      agent_id: components["schemas"]["Id"];
+      name: string;
+    };
+    ModelSwitchResult: {
+      batch_id?: components["schemas"]["Id"];
+      target: components["schemas"]["ModelSwitchRuntime"];
+      items: components["schemas"]["ModelSwitchItem"][];
+      /** @description Informational only. These followers of Another Me will not change. */
+      unselected_followers?: components["schemas"]["ModelSwitchFollower"][];
+    };
+    /** @description Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes. */
+    ModelSwitchApply: {
+      batch_id: components["schemas"]["Id"];
+      retry_batch_id?: components["schemas"]["Id"];
+      target?: components["schemas"]["ModelSwitchRuntime"];
+      items?: components["schemas"]["ModelSwitchSelection"][];
+    };
+    AgentModelSwitchApply: {
+      invocation_id: components["schemas"]["AgentInvocationId"];
+      request: components["schemas"]["ModelSwitchApply"];
+    };
+    ModelSwitchLookup: {
+      batch_id: components["schemas"]["Id"];
+    };
     /** @description One General Agent of the calling Agent's Sponsor to read. */
     AgentGetAgentRequest: {
       actor_id: components["schemas"]["Id"];
@@ -4725,6 +4863,99 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AgentAgentChangeResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  agentModelSwitchPreview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelSwitchPreview"];
+      };
+    };
+    responses: {
+      /** @description Per-Agent results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSwitchResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  agentModelSwitchApply: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AgentModelSwitchApply"];
+      };
+    };
+    responses: {
+      /** @description Sponsor confirmation requested. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentAgentChangeResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  agentModelSwitchGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelSwitchLookup"];
+      };
+    };
+    responses: {
+      /** @description Per-Agent results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSwitchResult"];
         };
       };
       400: components["responses"]["BadRequest"];
