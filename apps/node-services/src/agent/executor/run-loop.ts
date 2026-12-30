@@ -1811,6 +1811,16 @@ export class RunLoop {
   ): Promise<AgentRun> {
     const { controller } = execution;
     const admissionWaitStartedAt = Date.now();
+    // TeamHub continuation Runs must never be interpreted as a new conversation.
+    if (execution.runId.startsWith("recovery-run-")) {
+      if (runtimeSessionStartsFresh(this.#runtimeSession)) {
+        throw new RuntimeExecutionError({
+          code: "session_not_found",
+          runtime_type: "codex",
+        });
+      }
+      requireRuntimeSessionThreadId(this.#runtimeSession);
+    }
     for (;;) {
       execution.intent.preemption.signal.throwIfAborted();
       try {
@@ -2190,6 +2200,7 @@ export class RunLoop {
     }
     if (
       isRecoverableSessionFailure(error) &&
+      !runId.startsWith("recovery-run-") &&
       !execution.preparationFailure &&
       !providerCleanupFailed &&
       !controller.signal.aborted &&

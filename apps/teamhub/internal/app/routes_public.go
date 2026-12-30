@@ -150,6 +150,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/rooms/:roomId/live-viewport/:sessionId/control", httpapi.ControlLiveViewportParams{}, session, idempotencyKeyRequired, a.controlLiveViewport),
 		route(http.MethodGet, "/v0/rooms/:roomId/run-statuses", nil, session, a.listRoomRunStatuses),
 		route(http.MethodGet, "/v0/rooms/:roomId/runs/:runId/activities", nil, session, a.getRunActivities),
+		route(http.MethodGet, "/v0/rooms/:roomId/runs/:runId/recovery", nil, session, a.roomRunRecovery),
+		route(http.MethodPost, "/v0/rooms/:roomId/runs/:runId/recovery", nil, session, a.roomRunRecovery),
 		route(http.MethodPost, "/v0/rooms/:roomId/runs/:runId/cancel", nil, session, a.cancelRoomRun),
 		route(http.MethodPost, "/v0/rooms/:roomId/runs/:runId/redeliver-unconfirmed-inputs", nil, session, a.redeliverRoomRunUnconfirmedInputs),
 		route(http.MethodGet, "/v0/rooms/:roomId/runs/:runId/runtime-presentation-events", httpapi.ListRoomRuntimePresentationEventsParams{}, session, a.listRoomRuntimePresentationEvents),

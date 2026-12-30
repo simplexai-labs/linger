@@ -389,7 +389,7 @@ func classifyStructuredErrorToken(token string) (string, RuntimeFailureDiagnosti
 		return "context_too_long", RuntimeFailureDiagnostics{Code: "contextWindowExceeded"}
 	case "invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "UNAUTHENTICATED", "PERMISSION_DENIED":
 		return "authentication_required", RuntimeFailureDiagnostics{}
-	case "rate_limit_exceeded", "rate_limit", "rate_limit_error", "too_many_requests", "RESOURCE_EXHAUSTED":
+	case "rateLimitExceeded", "rate_limit_exceeded", "rate_limit", "rate_limit_error", "too_many_requests", "RESOURCE_EXHAUSTED":
 		return "rate_limited", RuntimeFailureDiagnostics{}
 	case "model_not_found":
 		return "model_unavailable", RuntimeFailureDiagnostics{}
