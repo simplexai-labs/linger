@@ -45,10 +45,8 @@ func TestPiCapabilitiesSharedProfileAndSourceIsolation(t *testing.T) {
 	lib.specs[0].runtime = observation
 	dir := t.TempDir()
 	creds := ByokCredentials{
-		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ModelID: model,
-		Protocol: "openai-chat", ContextWindow: window, SupportedEfforts: efforts,
-		Concurrency:      3,
-		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
+		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: model, ContextWindow: window, SupportedEfforts: efforts, NativeJSONSchema: piNativeJSONSchemaSupportedStreaming},
+		Protocol: "openai-chat", Concurrency: 3,
 	}
 	if err := SaveByokCredentials(dir, creds); err != nil {
 		t.Fatal(err)
@@ -86,7 +84,7 @@ func TestPiCapabilitiesSharedProfileAndSourceIsolation(t *testing.T) {
 func TestPiBindingKeepsSourceDefaultsAndManualLimits(t *testing.T) {
 	const window = 16384
 	managed := DirectPiModelSpec{ContextTokens: window}.PiCapabilities()
-	endpoint := (&ByokCredentials{Protocol: "openai-chat", ContextWindow: window}).PiCapabilities()
+	endpoint := (&ByokCredentials{Protocol: "openai-chat", ByokModel: ByokModel{ContextWindow: window}}).PiCapabilities()
 	for _, tc := range []struct {
 		name      string
 		caps      PiCapabilities
@@ -107,7 +105,7 @@ func TestPiBindingImplicitAndMismatchedEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	if err := SaveByokCredentials(dir, ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
-		ModelID: "demo", ContextWindow: 32768,
+		ByokModel: ByokModel{ModelID: "demo", ContextWindow: 32768},
 	}); err != nil {
 		t.Fatal(err)
 	}

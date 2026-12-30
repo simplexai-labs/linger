@@ -153,8 +153,8 @@ func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
 // them must keep all of them on offer, each with its own limits.
 func TestSavedEndpointsStayInThePiCatalog(t *testing.T) {
 	state := t.TempDir()
-	byok := ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", ModelID: "vendor/cloud", APIKey: "a", Concurrency: 6}
-	hosted := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "served", APIKey: "b", Concurrency: 2, slot: selfHostedSlot}
+	byok := ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "vendor/cloud"}, APIKey: "a", Concurrency: 6}
+	hosted := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "served"}, APIKey: "b", Concurrency: 2, slot: selfHostedSlot}
 	extra := byok
 	extra.APIKey, extra.Concurrency, extra.slot = "c", 3, "aaaaaaaa"
 	for _, creds := range []ByokCredentials{byok, hosted, extra} {

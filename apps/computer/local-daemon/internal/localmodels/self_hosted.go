@@ -46,8 +46,13 @@ func gatewayCredentials(state string, source *OverlayState, model string) (*Byok
 	if err != nil {
 		return nil, primary, err
 	}
-	if slot != defaultByokSlot && (creds == nil || explicit && model != creds.selector()) {
-		return nil, primary, unavailableEndpoint(slot)
+	if slot != defaultByokSlot {
+		if creds == nil {
+			return nil, primary, unavailableEndpoint(slot)
+		}
+		if _, enabled := creds.forSelector(model); explicit && !enabled {
+			return nil, primary, unavailableEndpoint(slot)
+		}
 	}
 	return creds, primary, nil
 }
@@ -78,7 +83,7 @@ func selfHostedStatus(state string) (wire.SelfHostedStatus, *ByokCredentials) {
 		status.Kit, status.Active, status.Audio = true, source.usesIndependentKit(), source.RemoteAudio
 		if conn, err := readRemoteConnection(state, selector); err == nil {
 			_, id, _ := strings.Cut(selector, "/")
-			saved = &ByokCredentials{Protocol: "openai-chat", BaseURL: conn.Origin, Path: "/v1", Endpoint: "/chat/completions", ModelID: id, APIKey: conn.Token, KeySaved: true}
+			saved = &ByokCredentials{Protocol: "openai-chat", BaseURL: conn.Origin, Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: id}, APIKey: conn.Token, KeySaved: true}
 		}
 	} else {
 		saved, _ = loadEndpointCredentials(state, selfHostedSlot)
@@ -103,7 +108,8 @@ func (m *ModelSource) hostedEndpoint(input wire.ByokConfigInput, requireModel bo
 	// Discovery and chat must be scoped to the same server and API root.
 	origin, _ := url.Parse(endpoint.BaseURL)
 	if origin.Path != "" || origin.RawPath != "" || len(endpoint.BaseURL+"/v1/runtimes") > maxByokURLBytes ||
-		endpoint.Path != "/v1" || endpoint.Endpoint != "/chat/completions" || endpoint.Protocol != "openai-chat" {
+		endpoint.Path != "/v1" || endpoint.Endpoint != "/chat/completions" || endpoint.Protocol != "openai-chat" ||
+		len(endpoint.OtherModelIDs) > 0 {
 		return ByokEndpoint{}, invalidHostedEndpoint()
 	}
 	return endpoint, nil

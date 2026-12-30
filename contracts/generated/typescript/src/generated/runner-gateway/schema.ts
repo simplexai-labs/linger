@@ -1995,7 +1995,12 @@ export const runnerGatewayEnvelopeSchema = {
           minLength: 1,
           maxLength: 256,
         },
+        other_model_ids: {
+          $ref: "#/$defs/ByokOtherModelIds",
+        },
         context_window: {
+          description:
+            "The context window of model_id; omitted uses the one the endpoint lists.",
           type: "integer",
           minimum: 1,
           maximum: 2147483647,
@@ -2208,9 +2213,21 @@ export const runnerGatewayEnvelopeSchema = {
       type: "string",
       pattern: "^(default|[0-9a-f]{8})$",
     },
+    ByokOtherModelIds: {
+      description:
+        "The models enabled on an endpoint besides its default model_id. In a command they are sent only to a Computer that decodes multiple BYOK endpoints, and a self-hosted endpoint refuses them.",
+      type: "array",
+      maxItems: 63,
+      uniqueItems: true,
+      items: {
+        type: "string",
+        minLength: 1,
+        maxLength: 256,
+      },
+    },
     ByokEndpointStatus: {
       description:
-        "One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its model needs one.",
+        "One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. The provider in runtime_model, the default model, also serves other_model_ids. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its default model needs one.",
       type: "object",
       additionalProperties: false,
       required: ["id", "active", "endpoint"],
@@ -2225,6 +2242,9 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 256,
+        },
+        other_model_ids: {
+          $ref: "#/$defs/ByokOtherModelIds",
         },
         reasoning_effort: {
           $ref: "#/$defs/ReasoningEffort",

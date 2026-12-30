@@ -20,8 +20,8 @@ import {
 import { RemoveConnectionDialog } from "./remove-connection-dialog";
 
 /**
- * The BYOK endpoints a Computer keeps. Each one's model is offered to Agents
- * on its own; only "use for all" changes what the Computer's Agents run on.
+ * The BYOK endpoints a Computer keeps. Each one's models are offered to Agents
+ * on their own; only "use for all" changes what the Computer's Agents run on.
  */
 export function ByokEndpointList({
   disabled,
@@ -37,8 +37,15 @@ export function ByokEndpointList({
 }) {
   const t = useT();
   const [removing, setRemoving] = useState<ByokEndpointStatus | null>(null);
-  const nameOf = ({ endpoint }: ByokEndpointStatus) =>
-    endpoint.model_id ?? t(m.byokEndpointUnreadable);
+  const nameOf = ({ endpoint, other_model_ids = [] }: ByokEndpointStatus) => {
+    if (!endpoint.model_id) return t(m.byokEndpointUnreadable);
+    return other_model_ids.length
+      ? t(m.byokModelAndMore, {
+          count: other_model_ids.length,
+          model: endpoint.model_id,
+        })
+      : endpoint.model_id;
+  };
 
   return (
     <SettingsSection

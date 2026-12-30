@@ -732,6 +732,11 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		if err != nil {
 			return wire.ModelSourceStatus{}, err
 		}
+		if slot != selfHostedSlot {
+			if err := checkByokModelLimits(m.stateDir, slot, endpoint); err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+		}
 		creds, err = ProbeByokUpstream(runCtx, m.httpClient, endpoint)
 		if err != nil {
 			return wire.ModelSourceStatus{}, err

@@ -7155,14 +7155,16 @@ export interface components {
     ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
     /** @description Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint. */
     ByokEndpointId: string;
+    ByokOtherModelIds: string[];
     /** @description One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read is listed with an unconfigured summary and no runtime_model. */
     ByokEndpointStatus: {
       id: components["schemas"]["ByokEndpointId"];
       /** @description Whether this endpoint is the Computer's model source. */
       active: boolean;
-      /** @description The model an Agent selects to run on this endpoint. */
+      /** @description The ID an Agent selects to run on this endpoint's default model: a provider that names the endpoint, a slash, and endpoint.model_id. The same provider serves other_model_ids. */
       runtime_model?: string;
-      /** @description Present only on the endpoint a save returns, and only when its model needs a reasoning effort. */
+      other_model_ids?: components["schemas"]["ByokOtherModelIds"];
+      /** @description Present only on the endpoint a save returns, and only when its default model needs a reasoning effort. */
       reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
       endpoint: components["schemas"]["ByokSummary"];
     };
@@ -7230,7 +7232,11 @@ export interface components {
       endpoint: components["schemas"]["ByokUrlPath"];
       protocol: components["schemas"]["ByokProtocol"];
       api_key?: string;
+      /** @description The endpoint's default model. */
       model_id: string;
+      /** @description The other models Agents can select on this endpoint. Absent means only model_id. A self-hosted endpoint has one model and refuses them. */
+      other_model_ids?: components["schemas"]["ByokOtherModelIds"];
+      /** @description The context window of model_id; absent means automatic. */
       context_window?: number;
       reuse_saved_key?: boolean;
     };
@@ -7303,10 +7309,10 @@ export interface components {
     PluginErrorResponse: {
       error: components["schemas"]["PluginError"];
     };
-    /** @description Owner request to add or replace one saved BYOK endpoint without changing the Computer's model source. When Agents that run on this endpoint have active Runs and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends those Runs. */
+    /** @description Owner request to add or replace one saved BYOK endpoint without changing the Computer's model source. The save affects every Agent that runs on this endpoint, or only those whose model it stops enabling when the address and key stay the same. When an affected Agent has active Runs and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends those Runs. An Agent whose model is no longer enabled moves to the default one. */
     ByokEndpointSaveRequest: {
       byok: components["schemas"]["ByokInput"];
-      /** @description True ends running work on the Agents that run on this endpoint; absent means false. */
+      /** @description True ends running work on the affected Agents; absent means false. */
       force_terminate?: boolean;
     };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */

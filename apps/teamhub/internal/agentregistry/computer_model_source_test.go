@@ -6,6 +6,8 @@ func TestModelSourceScopeCoversLegacyByokAgents(t *testing.T) {
 	pi := ModelSourceScope{RuntimeType: "pi"}
 	byDefault := ModelSourceScope{RuntimeType: "pi", ModelProvider: "localmodels-byok"}
 	endpoint := ModelSourceScope{RuntimeType: "pi", ModelProvider: "localmodels-byok-ep-0a1b2c3d"}
+	partial := endpoint
+	partial.UnaffectedModels = []string{"localmodels-byok-ep-0a1b2c3d/vendor/kept"}
 	tests := []struct {
 		name         string
 		scope        ModelSourceScope
@@ -24,6 +26,8 @@ func TestModelSourceScopeCoversLegacyByokAgents(t *testing.T) {
 		{"endpoint scope skips the default endpoint", endpoint, "pi", "localmodels-byok/vendor/model", false},
 		{"endpoint scope skips another endpoint", endpoint, "pi", "localmodels-byok-ep-ffffffff/vendor/model", false},
 		{"endpoint scope skips a legacy sentinel", endpoint, "claude", "localmodels-byok", false},
+		{"endpoint scope skips an unaffected model", partial, "pi", "localmodels-byok-ep-0a1b2c3d/vendor/kept", false},
+		{"endpoint scope matches a model it no longer enables", partial, "pi", "localmodels-byok-ep-0a1b2c3d/vendor/model", true},
 		{"default endpoint scope matches its own agents", byDefault, "pi", "localmodels-byok/vendor/model", true},
 		{"default endpoint scope includes a legacy sentinel", byDefault, "claude", "localmodels/localmodels-byok", true},
 		{"default endpoint scope skips a local model", byDefault, "pi", "localmodels-lib-qwen/Qwen", false},

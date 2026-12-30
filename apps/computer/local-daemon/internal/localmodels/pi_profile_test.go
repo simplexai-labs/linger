@@ -185,13 +185,12 @@ func TestWriteByokPiProfileCompat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := t.TempDir()
 			piDir, _, err := WriteByokPiProfile(stateDir, ByokCredentials{
-				Protocol:      tc.protocol,
-				BaseURL:       tc.baseURL,
-				Path:          tc.path,
-				Endpoint:      tc.endpoint,
-				APIKey:        "sk-test",
-				ModelID:       tc.modelID,
-				ContextWindow: 131072,
+				Protocol:  tc.protocol,
+				BaseURL:   tc.baseURL,
+				Path:      tc.path,
+				Endpoint:  tc.endpoint,
+				APIKey:    "sk-test",
+				ByokModel: ByokModel{ModelID: tc.modelID, ContextWindow: 131072},
 			}, tc.piBaseURL, tc.piAPI)
 			if err != nil {
 				t.Fatalf("WriteByokPiProfile: %v", err)
@@ -205,13 +204,12 @@ func TestWriteByokPiProfileCompat(t *testing.T) {
 func TestSyncLocalPiProfileCompatAndByokPreservation(t *testing.T) {
 	stateDir := t.TempDir()
 	byokCreds := ByokCredentials{
-		Protocol:      "openai-chat",
-		BaseURL:       "https://dashscope.aliyuncs.com",
-		Path:          "/compatible-mode/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-bailian",
-		ModelID:       "qwen4-35b-a3b",
-		ContextWindow: 131072,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://dashscope.aliyuncs.com",
+		Path:      "/compatible-mode/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-bailian",
+		ByokModel: ByokModel{ModelID: "qwen4-35b-a3b", ContextWindow: 131072},
 	}
 	if _, _, err := WriteByokPiProfile(stateDir, byokCreds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions"); err != nil {
 		t.Fatalf("WriteByokPiProfile: %v", err)
@@ -263,15 +261,14 @@ func TestSyncLocalPiProfileCompatAndByokPreservation(t *testing.T) {
 func TestEnsureGatewayRewritesStaleModelsJSONMissingCompat(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://dashscope.aliyuncs.com",
-		Path:          "/compatible-mode/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-bailian",
-		ModelID:       "qwen4-35b-a3b",
-		ContextWindow: 131072,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://dashscope.aliyuncs.com",
+		Path:      "/compatible-mode/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-bailian",
+		ByokModel: ByokModel{ModelID: "qwen4-35b-a3b", ContextWindow: 131072},
+		KeySaved:  true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -287,7 +284,7 @@ func TestEnsureGatewayRewritesStaleModelsJSONMissingCompat(t *testing.T) {
 		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
 	})
 	// Simulate an existing pre-fix models.json entry lacking compat.
-	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions", nil)
+	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions", piProviderEntry{})
 	staleEntry.Models[0].Compat = nil
 	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{
 		Providers: map[string]piProviderEntry{byokPiProviderID: staleEntry},
@@ -545,15 +542,14 @@ func TestManagedPiProfileUpgradesLegacyMaxTokensAndPreservesOverridesAndByok(t *
 
 	// WriteByokPiProfile must keep BYOK 24k default at 6144 while preserving BYOK modelOverrides.
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-remote",
-		ModelID:       "remote-24k",
-		ContextWindow: 24576,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-remote",
+		ByokModel: ByokModel{ModelID: "remote-24k", ContextWindow: 24576},
+		KeySaved:  true,
 	}
 	if _, _, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions"); err != nil {
 		t.Fatalf("WriteByokPiProfile: %v", err)
@@ -597,15 +593,14 @@ func TestSyncLocalPiProfilePreservesOversizedAndCorruptedModelsJSON(t *testing.T
 		ContextTokens: 24576,
 	}
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-test",
-		ModelID:       "byok-24k",
-		ContextWindow: 24576,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-test",
+		ByokModel: ByokModel{ModelID: "byok-24k", ContextWindow: 24576},
+		KeySaved:  true,
 	}
 
 	// 1. Valid >512 KiB models.json (513 KiB) must not be truncated or overwritten.
@@ -787,15 +782,14 @@ func TestWriteByokPiProfileIsolatesHeadersAcrossEndpointSwitch(t *testing.T) {
 	}
 
 	newCreds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://new.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-new",
-		ModelID:       "byok-model",
-		ContextWindow: 65536,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://new.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-new",
+		ByokModel: ByokModel{ModelID: "byok-model", ContextWindow: 65536},
+		KeySaved:  true,
 	}
 	if _, _, err := WriteByokPiProfile(stateDir, newCreds, "https://new.example.com/v1", "openai-completions"); err != nil {
 		t.Fatalf("WriteByokPiProfile switch endpoint: %v", err)
@@ -1185,9 +1179,8 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 
 func TestBuildByokProviderEntryDisablesOffWhenSupportedEffortsExcludeNone(t *testing.T) {
 	entry := buildByokProviderEntry(ByokCredentials{
-		ModelID:          "demo",
-		SupportedEfforts: []string{"low", "high"},
-	}, "http://localhost:8000/v1", "openai-completions", nil)
+		ByokModel: ByokModel{ModelID: "demo", SupportedEfforts: []string{"low", "high"}},
+	}, "http://localhost:8000/v1", "openai-completions", piProviderEntry{})
 	levels := entry.Models[0].ThinkingLevelMap
 	if off, present := levels["off"]; !present || off != nil {
 		t.Fatalf("expected explicit null for unsupported off, got %v", levels)
@@ -1198,7 +1191,7 @@ func TestWriteByokPiProfileSupportedEfforts(t *testing.T) {
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "http://localhost:8000", Path: "/v1",
-		Endpoint: "/chat/completions", ModelID: "demo", ContextWindow: 65536,
+		Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "demo", ContextWindow: 65536},
 	}
 	base, api := creds.BaseURL+creds.Path, "openai-completions"
 	piDir, _, err := WriteByokPiProfile(dir, creds, base, api)

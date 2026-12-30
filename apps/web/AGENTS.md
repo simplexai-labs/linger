@@ -296,7 +296,9 @@ activity` past the recent block limit rather than pinning permanently; only
   refusals. Once a Computer reports `byok_endpoints`, the BYOK tab lists the
   saved endpoints (`byok-endpoint-list.tsx`) and opens the same form to add or
   edit one: Save changes only that endpoint and the Agents on it, and `Use for
-  all Pi Agents` is the switch. Pi model pickers name a BYOK model's host when
+  all Pi Agents` is the switch. From Computer 0.84.0 on, the form enables
+  several models per endpoint, default first (`byok-model-list.tsx`); older
+  Computers keep the single model field. Pi model pickers name a BYOK model's host when
   there are several endpoints, read from the owner-only model source and never
   from the shared catalog. A switch or save
   refused with `AGENT_HAS_ACTIVE_RUNS` retries with `force_terminate` only

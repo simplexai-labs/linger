@@ -310,14 +310,15 @@ export class RunnerLocalCapabilities {
       );
     }
     if (
-      command.byokEndpointId !== undefined &&
+      (command.byokEndpointId !== undefined ||
+        command.byok?.other_model_ids !== undefined) &&
       !isComputerVersionAtLeast(
         connection.hello.daemon_version,
         FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION,
       )
     ) {
       throw new LocalComputerCapabilityError(
-        "Upgrade this Computer to keep several BYOK endpoints",
+        "Upgrade this Computer to keep several BYOK endpoints or models",
       );
     }
     if (

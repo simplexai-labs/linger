@@ -7,6 +7,7 @@ import {
 } from "@linger/service-kit/byok-endpoint";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 
+import { compareComputerVersion } from "@/features/local-computer/computer-version";
 import type { Translate } from "@/i18n/language";
 
 import { localModelsMessages as m } from "./local-models.messages";
@@ -152,8 +153,35 @@ export interface ByokDraftState {
   editing: boolean;
   /** The saved BYOK endpoint being edited, on a Computer that keeps several. */
   endpointId?: string;
+  /** What the model field holds: the model itself, or the next one to add. */
   modelId: string;
+  /** The enabled models, default first, on a Computer that keeps several. */
+  modelIds?: readonly string[];
   urlValue: string;
+}
+
+const FIRST_SEVERAL_BYOK_MODELS_VERSION = "0.84.0";
+
+/** Whether a Computer keeps several models for one BYOK endpoint. */
+export function keepsSeveralByokModels(daemonVersion: string | undefined) {
+  if (!daemonVersion) return false;
+  const order = compareComputerVersion(
+    daemonVersion,
+    FIRST_SEVERAL_BYOK_MODELS_VERSION,
+  );
+  // A development build has no comparable version.
+  return order === undefined || order >= 0;
+}
+
+/** The models a draft enables, default first. A typed one counts before it is added. */
+export function enabledByokModels({
+  modelId,
+  modelIds = [],
+}: Pick<ByokDraftState, "modelId" | "modelIds">): string[] {
+  const typed = modelId.trim();
+  return typed && !modelIds.includes(typed)
+    ? [...modelIds, typed]
+    : [...modelIds];
 }
 
 /** A fresh ID for a BYOK endpoint the person is adding. */
@@ -180,6 +208,7 @@ export function initialByokDraft(
   status: ModelSourceStatus,
   hosted = false,
   endpointId?: string,
+  severalModels = false,
 ): ByokDraftState {
   const saved = savedEndpoint(status, hosted, endpointId);
   const initialUrl = hosted ? (saved.base_url ?? "") : formatByokFullUrl(saved);
@@ -192,7 +221,18 @@ export function initialByokDraft(
     ...(endpointId ? { endpointId } : {}),
     apiKey: "",
     editing: !hasSavedConfig,
-    modelId: initialModelId,
+    ...(severalModels || endpointId
+      ? {
+          modelId: "",
+          modelIds: initialModelId
+            ? [
+                initialModelId,
+                ...(status.byok_endpoints?.find(({ id }) => id === endpointId)
+                  ?.other_model_ids ?? []),
+              ]
+            : [],
+        }
+      : { modelId: initialModelId }),
     urlValue: initialUrl,
   };
 }
@@ -203,10 +243,16 @@ export function isByokDraftDirty(
   hosted = false,
 ): boolean {
   if (!draft.editing) return false;
-  const baseline = initialByokDraft(status, hosted, draft.endpointId);
+  const baseline = initialByokDraft(
+    status,
+    hosted,
+    draft.endpointId,
+    draft.modelIds !== undefined,
+  );
   return (
     draft.urlValue !== baseline.urlValue ||
-    draft.modelId !== baseline.modelId ||
+    enabledByokModels(draft).join("\n") !==
+      enabledByokModels(baseline).join("\n") ||
     draft.apiKey !== baseline.apiKey ||
     draft.audio !== baseline.audio
   );

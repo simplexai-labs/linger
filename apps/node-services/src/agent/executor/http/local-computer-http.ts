@@ -1327,6 +1327,14 @@ const savedEndpointReference = (
 
 const BYOK_MODEL_ID_PATTERN = /^[-a-zA-Z0-9_./:@]{1,256}$/u;
 
+const MAX_BYOK_OTHER_MODELS = 63;
+
+const isByokOtherModelIds = (value: unknown): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= MAX_BYOK_OTHER_MODELS &&
+  new Set(value).size === value.length &&
+  value.every((id) => typeof id === "string" && BYOK_MODEL_ID_PATTERN.test(id));
+
 const isByokUrlPath = (value: unknown): value is string =>
   typeof value === "string" && validByokPath(value);
 
@@ -1366,12 +1374,15 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           ...BYOK_ADDRESS_KEYS,
           "api_key",
           "model_id",
+          "other_model_ids",
           "context_window",
           "reuse_saved_key",
         ].includes(key),
     ) ||
     typeof value.model_id !== "string" ||
     !BYOK_MODEL_ID_PATTERN.test(value.model_id.trim()) ||
+    (value.other_model_ids !== undefined &&
+      !isByokOtherModelIds(value.other_model_ids)) ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
     (value.context_window !== undefined &&
@@ -1391,6 +1402,9 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     ...address,
     ...(value.api_key !== undefined ? { api_key: value.api_key } : {}),
     model_id: value.model_id.trim(),
+    ...(value.other_model_ids !== undefined
+      ? { other_model_ids: value.other_model_ids }
+      : {}),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
       : {}),
@@ -1504,6 +1518,8 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
         (value.runtime !== undefined && value.runtime !== "pi"))) ||
     (value.self_hosted !== undefined &&
       (value.byok !== undefined ||
+        (isRecord(value.self_hosted) &&
+          value.self_hosted.other_model_ids !== undefined) ||
         value.local_model_id !== undefined ||
         value.mode === "subscription" ||
         (value.runtime !== undefined && value.runtime !== "pi"))) ||

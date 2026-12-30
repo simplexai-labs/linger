@@ -4,7 +4,10 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { LocalComputerCapabilityError } from "../../../src/agent/runner-gateway/local-computer-management.js";
+import {
+  LocalComputerCapabilityError,
+  type LocalModelSourceCommand,
+} from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { type RunnerGatewayConnection } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
@@ -268,6 +271,37 @@ describe("Runner Gateway model source", () => {
       await expect(pending).resolves.toEqual({});
     },
   );
+
+  // An older Computer closes the connection on a field it cannot decode.
+  it("sends several models of one BYOK endpoint only to Computer 0.84.0 or later", async () => {
+    const apply: LocalModelSourceCommand = {
+      ...target,
+      action: "apply",
+      mode: "byok",
+      runtime: "pi",
+      byok: {
+        base_url: "https://openrouter.ai",
+        path: "/api/v1",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+        model_id: "openai/gpt",
+        other_model_ids: ["deepseek/chat"],
+      },
+    };
+    const older = await connect("0.83.0");
+    await expect(older.gateway.modelSource(apply)).rejects.toBeInstanceOf(
+      LocalComputerCapabilityError,
+    );
+    expect(older.sent.some(isModelSourceCommand)).toBe(false);
+
+    const current = await connect("0.84.0");
+    const pending = current.gateway.modelSource(apply);
+    await vi.waitFor(() =>
+      expect(current.sent.find(isModelSourceCommand)?.byok).toEqual(apply.byok),
+    );
+    current.connection.disconnect();
+    await expect(pending).rejects.toBeDefined();
+  });
 
   it("advertises byok_concurrency in runner.welcome and gates byok.concurrency at 0.77.0", async () => {
     const legacy = await connect("0.76.0");

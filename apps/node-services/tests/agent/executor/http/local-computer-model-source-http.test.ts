@@ -307,7 +307,7 @@ describe("Agent Management model-source routes", () => {
       protocol: "anthropic",
       reuse_saved_key: true,
     } as const;
-    const byok = { ...address, model_id: "m" };
+    const byok = { ...address, model_id: "m", other_model_ids: ["n", "o/p"] };
     const send = (method: string, path: string, body?: unknown) =>
       app.request(`${basePath}${path}`, {
         method,
@@ -351,7 +351,17 @@ describe("Agent Management model-source routes", () => {
     }
 
     fn.mockClear();
+    const withOthers = (other_model_ids: unknown) => () =>
+      send("PUT", `/byok-endpoints/${byokEndpointId}`, {
+        ...byok,
+        other_model_ids,
+      });
     for (const request of [
+      withOthers("n"),
+      withOthers(["n", ""]),
+      withOthers(["n", "n"]),
+      withOthers(Array.from({ length: 64 }, (_, index) => `model-${index}`)),
+      () => send("POST", "", { mode: "byok", self_hosted: byok }),
       () => send("PUT", "/byok-endpoints/NOT-AN-ID", byok),
       () => send("DELETE", "/byok-endpoints/..%2Fbyok"),
       () => send("POST", "", { mode: "byok", byok, ...reference }),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -212,9 +213,10 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 }
 
 // saveLocalComputerByokEndpoint checks and saves one BYOK endpoint on the
-// owner's Computer. The Computer keeps its model source; only the Agents that
-// already use this endpoint move, to the model it now serves. Their running
-// work blocks the save unless the owner chose to end it.
+// owner's Computer. The Computer keeps its model source; only the Agents whose
+// model this endpoint no longer enables move, to its default model. A new
+// address or key also affects the Agents that keep their model. Running work of
+// an affected Agent blocks the save unless the owner chose to end it.
 func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
 	var request httpapi.ByokEndpointSaveRequest
 	endpointID := c.Param("endpointId")
@@ -230,22 +232,21 @@ func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
 	if !ok {
 		return
 	}
+	current, err := management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
+	if err != nil {
+		a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
+		return
+	}
+	before, err := publicModelSourceStatus(current)
+	if err != nil {
+		a.internalError(c, "project Local Computer model source", err)
+		return
+	}
+	replaced := savedByokEndpoint(before, endpointID)
+	unaffected := unaffectedByokModels(replaced, request.Byok)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
-	if !terminate {
-		current, err := management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
-		if err != nil {
-			a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
-			return
-		}
-		public, err := publicModelSourceStatus(current)
-		if err != nil {
-			a.internalError(c, "project Local Computer model source", err)
-			return
-		}
-		saved := savedByokEndpoint(public, endpointID)
-		if saved.RuntimeModel != nil && !a.requireIdleAgents(c, computer, byokEndpointScope(*saved.RuntimeModel)) {
-			return
-		}
+	if !terminate && replaced.RuntimeModel != nil && !a.requireIdleAgents(c, computer, byokEndpointScope(*replaced.RuntimeModel, unaffected)) {
+		return
 	}
 	input, err := reencodeJSON[nodeservicesinternal.ByokInput](request.Byok)
 	if err != nil {
@@ -267,9 +268,9 @@ func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
 		return
 	}
 	a.moveAgentsToModelSource(saveCtx, c, computer, public, agentregistry.ComputerRuntimeSwitch{
-		Scope:       byokEndpointScope(*saved.RuntimeModel),
+		Scope:       byokEndpointScope(*saved.RuntimeModel, unaffected),
 		RuntimeType: string(httpapi.ModelSourceRuntimePi), Model: *saved.RuntimeModel, ReasoningEffort: valueOrEmpty(saved.ReasoningEffort),
-		TerminateWork: terminate,
+		KeptModels: byokRuntimeModels(saved), TerminateWork: terminate,
 	})
 }
 
@@ -603,10 +604,48 @@ func modelSourceSwitchScope(mode httpapi.ModelSourceMode, directPi bool) agentre
 }
 
 // byokEndpointScope covers the Agents that use the saved endpoint serving
-// runtimeModel, whichever of its models they name.
-func byokEndpointScope(runtimeModel string) agentregistry.ModelSourceScope {
+// runtimeModel, whichever of its models they name, except unaffected ones.
+func byokEndpointScope(runtimeModel string, unaffected []string) agentregistry.ModelSourceScope {
 	provider, _, _ := strings.Cut(runtimeModel, "/")
-	return agentregistry.ModelSourceScope{RuntimeType: string(httpapi.ModelSourceRuntimePi), ModelProvider: provider}
+	return agentregistry.ModelSourceScope{
+		RuntimeType: string(httpapi.ModelSourceRuntimePi), ModelProvider: provider, UnaffectedModels: unaffected,
+	}
+}
+
+// byokRuntimeModels lists the models Agents can select on a saved endpoint, its
+// default one first.
+func byokRuntimeModels(endpoint httpapi.ByokEndpointStatus) []string {
+	if endpoint.RuntimeModel == nil {
+		return nil
+	}
+	models := []string{*endpoint.RuntimeModel}
+	if endpoint.OtherModelIds != nil {
+		provider, _, _ := strings.Cut(*endpoint.RuntimeModel, "/")
+		for _, id := range *endpoint.OtherModelIds {
+			models = append(models, provider+"/"+id)
+		}
+	}
+	return models
+}
+
+// unaffectedByokModels lists the models of a saved endpoint that input keeps
+// enabled at the same address with the same key.
+func unaffectedByokModels(saved httpapi.ByokEndpointStatus, input httpapi.ByokInput) []string {
+	address := saved.Endpoint
+	dropsKey := address.KeySaved && input.ReuseSavedKey != nil && !*input.ReuseSavedKey
+	if address.Protocol == nil || *address.Protocol != input.Protocol || valueOrEmpty(address.BaseUrl) != input.BaseUrl ||
+		valueOrEmpty(address.Path) != input.Path || valueOrEmpty(address.Endpoint) != input.Endpoint ||
+		valueOrEmpty(input.ApiKey) != "" || dropsKey {
+		return nil
+	}
+	enabled := []string{input.ModelId}
+	if input.OtherModelIds != nil {
+		enabled = append(enabled, *input.OtherModelIds...)
+	}
+	return slices.DeleteFunc(byokRuntimeModels(saved), func(model string) bool {
+		_, id, _ := strings.Cut(model, "/")
+		return !slices.Contains(enabled, id)
+	})
 }
 
 // savedByokEndpoint returns the saved endpoint with that ID, or the zero value.
@@ -673,7 +712,7 @@ func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
 		return (kit || request.Mode == httpapi.ModelSourceModeByok) &&
 			request.Byok == nil && request.LocalModelId == nil && (kit || request.KitAudio == nil) &&
 			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
-			validByokInput(*hosted) && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
+			validByokInput(*hosted) && hosted.OtherModelIds == nil && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
 	}
 	if request.KitAudio != nil {
 		return false
@@ -712,9 +751,17 @@ func validByokAddress(baseURL, path, endpoint string, protocol httpapi.ByokProto
 		len(endpoint) <= 256 && byokURLPathPattern.MatchString(endpoint)
 }
 
+// maxByokOtherModels is the contract's limit for ByokOtherModelIds.
+const maxByokOtherModels = 63
+
+func validByokModelID(modelID string) bool {
+	return strings.TrimSpace(modelID) != "" && len(modelID) <= 256
+}
+
 func validByokInput(input httpapi.ByokInput) bool {
-	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) &&
-		strings.TrimSpace(input.ModelId) != "" && len(input.ModelId) <= 256 &&
+	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) && validByokModelID(input.ModelId) &&
+		(input.OtherModelIds == nil || len(*input.OtherModelIds) <= maxByokOtherModels &&
+			!slices.ContainsFunc(*input.OtherModelIds, func(id string) bool { return !validByokModelID(id) })) &&
 		(input.ApiKey == nil || len(*input.ApiKey) <= 4096) &&
 		(input.ContextWindow == nil || *input.ContextWindow >= 1)
 }

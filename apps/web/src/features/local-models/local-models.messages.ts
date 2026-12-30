@@ -247,7 +247,7 @@ export const localModelsMessages = defineMessages("localModels", {
   inUse: "In use",
   byokEndpoints: "Endpoints",
   byokEndpointsHint:
-    "Pick an endpoint's model for any Pi Agent, or use one endpoint for all of them.",
+    "Pick any of these models for a Pi Agent, or give all Pi Agents one endpoint's default model.",
   byokAddEndpoint: "Add endpoint",
   byokUseForAll: "Use for all Pi Agents",
   byokEndpointUnreadable: "Unreadable endpoint",
@@ -268,6 +268,19 @@ export const localModelsMessages = defineMessages("localModels", {
     "You have unsaved changes. Leave this page and discard them?",
   byokDiscardChanges: "Discard",
   model: "Model",
+  byokModels: "Models",
+  byokModelsHint:
+    "Pi Agents can use any model you add. Agents on a model you remove move to the default one.",
+  byokEnabledModels: "Enabled models",
+  byokAddModel: "Add model",
+  byokDefaultModel: "Default",
+  byokSetDefault: "Set as default",
+  byokSetDefaultModel: "Set {model} as default",
+  byokRemoveModel: "Remove {model}",
+  byokModelAndMore: {
+    one: "{model} and {count} more",
+    other: "{model} and {count} more",
+  },
   listModels: "List models",
   byokContextTokens: "{tokens}-token context",
   byokContextKilo: "{thousands}K context",

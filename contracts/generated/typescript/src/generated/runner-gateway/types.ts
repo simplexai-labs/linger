@@ -345,6 +345,12 @@ export type ModelSourceAction =
 export type ByokUrlPath = string;
 export type ByokProtocol = "openai-chat" | "openai-responses" | "anthropic";
 /**
+ * The models enabled on an endpoint besides its default model_id. In a command they are sent only to a Computer that decodes multiple BYOK endpoints, and a self-hosted endpoint refuses them.
+ *
+ * @maxItems 63
+ */
+export type ByokOtherModelIds = string[];
+/**
  * Read or change the Computer's model download source. Sent only to Computer 0.75.0 and later.
  */
 export type CapabilityDownloadSource = LocalSkillCommandIdentity & {
@@ -1965,6 +1971,10 @@ export interface ByokConfigInput {
   protocol: ByokProtocol;
   api_key?: string;
   model_id?: string;
+  other_model_ids?: ByokOtherModelIds;
+  /**
+   * The context window of model_id; omitted uses the one the endpoint lists.
+   */
   context_window?: number;
   /**
    * Explicit maximum concurrent model requests; omitted uses automatic concurrency.
@@ -4777,12 +4787,13 @@ export interface ByokSummary1 {
   key_saved: boolean;
 }
 /**
- * One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its model needs one.
+ * One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. The provider in runtime_model, the default model, also serves other_model_ids. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its default model needs one.
  */
 export interface ByokEndpointStatus {
   id: ByokEndpointId;
   active: boolean;
   runtime_model?: string;
+  other_model_ids?: ByokOtherModelIds;
   reasoning_effort?: ReasoningEffort;
   endpoint: ByokSummary;
 }

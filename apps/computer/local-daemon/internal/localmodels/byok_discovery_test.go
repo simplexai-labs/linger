@@ -41,7 +41,7 @@ func TestByokDiscoveryRequestBoundaries(t *testing.T) {
 			defer srv.Close()
 			got, err := probeByokUpstream(t.Context(), srv.Client(), ByokEndpoint{
 				BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
-				ModelID: "demo", Concurrency: tc.manual,
+				ByokModel: ByokModel{ModelID: "demo"}, Concurrency: tc.manual,
 			}, tc.save)
 			if err != nil {
 				t.Fatal(err)

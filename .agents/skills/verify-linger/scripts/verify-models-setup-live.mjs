@@ -576,7 +576,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-BYOK-08",
     group: "mod-byok",
-    title: "Several BYOK endpoints: add, edit, remove & one Agent per endpoint",
+    title:
+      "Several BYOK endpoints and models: add, edit, remove & one Agent per model",
     platforms: {
       web: "partial",
       linux: "required",

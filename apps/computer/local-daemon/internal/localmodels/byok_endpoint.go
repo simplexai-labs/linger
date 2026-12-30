@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,25 +38,34 @@ var (
 // ByokEndpoint is a validated BYOK target ready for probing, model listing, or
 // writing a Pi provider configuration.
 type ByokEndpoint struct {
-	BaseURL               string
-	Path                  string
-	Endpoint              string
-	Protocol              string
-	APIKey                string
-	ModelID               string
-	ContextWindow         uint64
-	ExplicitContextWindow bool
-	ThinkingControl       string
-	SupportedEfforts      []string
-	LevelsOnly            bool
-	Concurrency           uint64
-	legacySlots           uint64
+	BaseURL  string
+	Path     string
+	Endpoint string
+	Protocol string
+	APIKey   string
+	// ByokModel is the default model.
+	ByokModel
+	OtherModelIDs []string
+	Concurrency   uint64
+	legacySlots   uint64
+	// savedModels are the models already saved for this address and key.
+	savedModels []ByokModel
 }
 
+// matches reports whether saved reaches the same address with the same key.
 // The same model ID can resolve to different backends for different keys.
 func (e ByokEndpoint) matches(saved *ByokCredentials) bool {
-	return saved != nil && saved.ModelID == e.ModelID && saved.Protocol == e.Protocol &&
+	return saved != nil && saved.Protocol == e.Protocol &&
 		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
+}
+
+// model starts from what is saved for modelID, else from the defaults.
+func (e ByokEndpoint) model(modelID string) (model ByokModel, saved bool) {
+	i := slices.IndexFunc(e.savedModels, func(model ByokModel) bool { return model.ModelID == modelID })
+	if i < 0 {
+		return ByokModel{ModelID: modelID, ContextWindow: defaultByokContextWindow}, false
+	}
+	return e.savedModels[i], true
 }
 
 // RequestURL returns the concrete upstream URL where inference requests go.
@@ -179,21 +189,21 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 	if _, err := ValidateByokURL(c.BaseURL); err != nil {
 		return ByokEndpoint{}, err
 	}
-	return ByokEndpoint{
-		BaseURL:               c.BaseURL,
-		Path:                  c.Path,
-		Endpoint:              c.Endpoint,
-		Protocol:              c.Protocol,
-		APIKey:                c.APIKey,
-		ModelID:               c.ModelID,
-		ContextWindow:         c.ContextWindow,
-		ExplicitContextWindow: c.ExplicitContextWindow,
-		ThinkingControl:       c.ThinkingControl,
-		SupportedEfforts:      c.SupportedEfforts,
-		LevelsOnly:            c.LevelsOnly,
-		Concurrency:           c.Concurrency,
-		legacySlots:           c.LegacySlots,
-	}, nil
+	endpoint := ByokEndpoint{
+		BaseURL:     c.BaseURL,
+		Path:        c.Path,
+		Endpoint:    c.Endpoint,
+		Protocol:    c.Protocol,
+		APIKey:      c.APIKey,
+		ByokModel:   c.ByokModel,
+		Concurrency: c.Concurrency,
+		legacySlots: c.LegacySlots,
+		savedModels: c.models(),
+	}
+	for _, model := range c.OtherModels {
+		endpoint.OtherModelIDs = append(endpoint.OtherModelIDs, model.ModelID)
+	}
+	return endpoint, nil
 }
 
 // ResolveByokEndpoint validates incoming BYOK input, falling back to the
@@ -240,20 +250,28 @@ func resolveEndpoint(input *wire.ByokConfigInput, requireInput, requireModel boo
 	if (requireModel || modelID != "") && !byokModelIDPattern.MatchString(modelID) {
 		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
 	}
+	var otherModelIDs []string
+	for _, id := range input.OtherModelIDs {
+		if !byokModelIDPattern.MatchString(id) {
+			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
+		}
+		if id != modelID && !slices.Contains(otherModelIDs, id) {
+			otherModelIDs = append(otherModelIDs, id)
+		}
+	}
 	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL)
 	if err != nil {
 		return ByokEndpoint{}, err
 	}
 	target := ByokEndpoint{
 		BaseURL: baseURL, Path: urlPath, Endpoint: endpoint, Protocol: input.Protocol,
-		APIKey: apiKey, ModelID: modelID, ContextWindow: defaultByokContextWindow,
+		APIKey: apiKey, OtherModelIDs: otherModelIDs,
 	}
 	if target.matches(saved) {
-		target.ContextWindow = saved.ContextWindow
-		target.ThinkingControl = saved.ThinkingControl
-		target.SupportedEfforts = saved.SupportedEfforts
-		target.LevelsOnly = saved.LevelsOnly
+		target.savedModels = saved.models()
 	}
+	target.ByokModel, _ = target.model(modelID)
+	target.ExplicitContextWindow = false
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Context window must be a positive integer."}

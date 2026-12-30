@@ -1,4 +1,5 @@
 import {
+  Add01Icon,
   ServerStack01Icon,
   RefreshIcon,
   ViewIcon,
@@ -28,6 +29,7 @@ import { ByokCombobox } from "./byok-combobox";
 import {
   byokContextLabel,
   type ByokDraftState,
+  enabledByokModels,
   initialByokDraft,
   isByokDraftDirty,
   savedEndpoint,
@@ -35,6 +37,7 @@ import {
   parseByokFullUrl,
   parseHostedUrl,
 } from "./byok-endpoint";
+import { ByokModelList } from "./byok-model-list";
 import { byokFailureCopy, byokProtocolLabels } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import { invalidateOfflineComputer } from "./local-models-queries";
@@ -73,18 +76,47 @@ function abortController(ref: { current: AbortController | null }) {
 }
 
 type ByokDraftAction =
+  | { type: "addModel" }
+  | { type: "removeModel"; value: string }
   | { type: "setAudio"; value: boolean }
+  | { type: "setDefaultModel"; value: string }
   | { type: "normalizeUrl" }
   | { type: "setApiKey"; value: string }
   | { type: "setModelId"; value: string }
   | { type: "setUrl"; value: string }
+  | { type: "toggleModel"; value: string }
   | { type: "trimModelId" };
 
 function byokDraftReducer(
   state: ByokDraftState,
   action: ByokDraftAction,
 ): ByokDraftState {
+  const { modelIds = [] } = state;
   switch (action.type) {
+    case "addModel":
+      return { ...state, modelId: "", modelIds: enabledByokModels(state) };
+    case "removeModel":
+      return {
+        ...state,
+        modelIds: modelIds.filter((id) => id !== action.value),
+      };
+    case "setDefaultModel":
+      return {
+        ...state,
+        modelIds: [
+          action.value,
+          ...modelIds.filter((id) => id !== action.value),
+        ],
+      };
+    case "toggleModel":
+      // What was typed only searched the list this model was picked from.
+      return {
+        ...state,
+        modelId: "",
+        modelIds: modelIds.includes(action.value)
+          ? modelIds.filter((id) => id !== action.value)
+          : [...modelIds, action.value],
+      };
     case "setAudio":
       return { ...state, audio: action.value };
     case "setUrl":
@@ -102,8 +134,8 @@ function byokDraftReducer(
 
 /**
  * The person's own endpoint, edited in place as one full URL, an API key, and
- * a model ID. The API key goes
- * to the Computer, which keeps it private; Linger never shows it again.
+ * its models. The API key goes to the Computer, which keeps it private; Linger
+ * never shows it again.
  */
 export function ByokPanel({
   hosted = false,
@@ -111,6 +143,7 @@ export function ByokPanel({
   disabled,
   draft,
   onDraftChange,
+  severalModels = false,
   status,
   switcher,
   tenantId,
@@ -121,6 +154,8 @@ export function ByokPanel({
   /** Preserved form state across Local model ↔ BYOK tab switches on one Computer. */
   draft?: ByokDraftState;
   onDraftChange: (draft: ByokDraftState | null) => void;
+  /** Whether the Computer keeps several models for one BYOK endpoint. */
+  severalModels?: boolean;
   status: ModelSourceStatus;
   switcher: ModelSourceSwitcher;
   tenantId: string;
@@ -133,12 +168,17 @@ export function ByokPanel({
   const endpointId = draft?.endpointId;
   const savedReference = endpointId ? { byok_endpoint_id: endpointId } : {};
   const saved = savedEndpoint(status, hosted, endpointId);
-  const initialDraft = initialByokDraft(status, hosted, endpointId);
+  const initialDraft = initialByokDraft(
+    status,
+    hosted,
+    endpointId,
+    severalModels && !hosted,
+  );
   const initialUrl = initialDraft.urlValue;
   const initialModelId = initialDraft.modelId;
   const hasSavedConfig = !initialDraft.editing;
   const currentDraft = draft ?? initialDraft;
-  const { apiKey, modelId, urlValue } = currentDraft;
+  const { apiKey, modelId, modelIds, urlValue } = currentDraft;
 
   function dispatchDraft(action: ByokDraftAction) {
     const next = byokDraftReducer(currentDraft, action);
@@ -178,9 +218,13 @@ export function ByokPanel({
             : {}),
       }
     : null;
-  const trimmedModelId = modelId.trim();
+  const [defaultModel = "", ...otherModels] = enabledByokModels(currentDraft);
   const input: ByokInput | null = address
-    ? { ...address, model_id: trimmedModelId }
+    ? {
+        ...address,
+        model_id: defaultModel,
+        ...(otherModels.length ? { other_model_ids: otherModels } : {}),
+      }
     : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
@@ -266,11 +310,11 @@ export function ByokPanel({
   const audio = kit && (models.data?.audio ?? status.self_hosted?.kit);
   const complete = Boolean(
     input &&
-    trimmedModelId &&
+    defaultModel &&
     (!hosted ||
       (kit !== undefined &&
         (models.data
-          ? listed.some((item) => item.id === trimmedModelId)
+          ? listed.some((item) => item.id === defaultModel)
           : unchanged && modelId === initialModelId))),
   );
 
@@ -293,6 +337,10 @@ export function ByokPanel({
   function resetTest() {
     abortController(testAbortRef);
     test.reset();
+  }
+  function changeModels(action: ByokDraftAction) {
+    dispatchDraft(action);
+    resetTest();
   }
   function resetAll() {
     abortController(modelsAbortRef);
@@ -459,46 +507,87 @@ export function ByokPanel({
           </div>
         </ByokRow>
 
-        <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
+        <ByokRow
+          description={modelIds ? t(m.byokModelsHint) : undefined}
+          htmlFor={`${ids}-model`}
+          label={t(modelIds ? m.byokModels : m.model)}
+        >
           <ByokCombobox
             aria-describedby={models.isError ? modelHintId : undefined}
             disabled={disabled}
             id={`${ids}-model`}
-            label={t(m.model)}
+            label={t(modelIds ? m.byokModels : m.model)}
             onCommit={() => dispatchDraft({ type: "trimModelId" })}
             onOpenChange={setMenuOpen}
-            onValueChange={(value) => {
-              dispatchDraft({ type: "setModelId", value });
-              resetTest();
-            }}
+            onValueChange={(value) =>
+              changeModels({ type: "setModelId", value })
+            }
             open={menuOpen}
             options={modelOptions}
             placeholder="provider/model-name"
+            selection={
+              modelIds
+                ? {
+                    onAdd: () => changeModels({ type: "addModel" }),
+                    onToggle: (value) =>
+                      changeModels({ type: "toggleModel", value }),
+                    values: modelIds,
+                  }
+                : undefined
+            }
             trailing={
-              <Button
-                aria-busy={models.isPending || undefined}
-                aria-label={t(m.listModels)}
-                disabled={disabled || !address || models.isPending}
-                onClick={() => {
-                  if (!address) return;
-                  models.mutate(address, {
-                    onSuccess: () => setMenuOpen(true),
-                  });
-                }}
-                className="size-7!"
-                size="compactIcon"
-                title={t(m.listModels)}
-                tone="ghost"
-              >
-                {models.isPending ? (
-                  <Spinner size={14} />
-                ) : (
-                  <Icon icon={RefreshIcon} size={14} />
-                )}
-              </Button>
+              <>
+                {modelIds && modelId.trim() ? (
+                  <Button
+                    aria-label={t(m.byokAddModel)}
+                    className="size-7!"
+                    disabled={disabled}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      changeModels({ type: "addModel" });
+                    }}
+                    size="compactIcon"
+                    title={t(m.byokAddModel)}
+                    tone="ghost"
+                  >
+                    <Icon icon={Add01Icon} size={14} />
+                  </Button>
+                ) : null}
+                <Button
+                  aria-busy={models.isPending || undefined}
+                  aria-label={t(m.listModels)}
+                  disabled={disabled || !address || models.isPending}
+                  onClick={() => {
+                    if (!address) return;
+                    models.mutate(address, {
+                      onSuccess: () => setMenuOpen(true),
+                    });
+                  }}
+                  className="size-7!"
+                  size="compactIcon"
+                  title={t(m.listModels)}
+                  tone="ghost"
+                >
+                  {models.isPending ? (
+                    <Spinner size={14} />
+                  ) : (
+                    <Icon icon={RefreshIcon} size={14} />
+                  )}
+                </Button>
+              </>
             }
             value={modelId}
           />
+          {modelIds?.length ? (
+            <ByokModelList
+              disabled={disabled}
+              modelIds={modelIds}
+              onRemove={(value) => changeModels({ type: "removeModel", value })}
+              onSetDefault={(value) =>
+                changeModels({ type: "setDefaultModel", value })
+              }
+            />
+          ) : null}
           {models.isError ? (
             <p
               className="mt-1.5 text-xs text-app-danger [overflow-wrap:anywhere]"

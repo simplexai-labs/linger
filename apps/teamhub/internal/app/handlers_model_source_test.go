@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +36,9 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		change(&changed)
 		return &changed
 	}
+	withOthers := func(ids ...string) *httpapi.ByokInput {
+		return with(func(b *httpapi.ByokInput) { b.OtherModelIds = &ids })
+	}
 	blankURL := with(func(b *httpapi.ByokInput) { b.BaseUrl = "  " })
 	for _, test := range []struct {
 		name    string
@@ -58,6 +63,10 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		{"byok path with trailing slash", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Path = "/v1/" })}, false},
 		{"byok endpoint with host", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Endpoint = "//evil.example.com/x" })}, false},
 		{"byok endpoint with query", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Endpoint = "/chat?x=1" })}, false},
+		{"byok with other models", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: withOthers("vendor/other")}, true},
+		{"byok with a blank other model", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: withOthers("vendor/other", " ")}, false},
+		{"byok with too many other models", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: withOthers(slices.Repeat([]string{"vendor/other"}, maxByokOtherModels+1)...)}, false},
+		{"hosted with other models", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: withOthers("vendor/other")}, false},
 		{"byok unknown protocol", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: with(func(b *httpapi.ByokInput) { b.Protocol = "gemini" })}, false},
 		{"subscription", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &claude}, true},
 		{"subscription on antigravity", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &antigravity}, true},
@@ -72,6 +81,42 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		if got := validModelSourceSwitch(test.request); got != test.valid {
 			t.Errorf("%s: valid=%v, want %v", test.name, got, test.valid)
 		}
+	}
+}
+
+func TestUnaffectedByokModelsNeedTheSameConnection(t *testing.T) {
+	address, path, endpoint, protocol := "https://api.example.com", "/v1", "/chat/completions", httpapi.ByokProtocolOpenaiChat
+	model := "localmodels-byok/vendor/gpt"
+	saved := httpapi.ByokEndpointStatus{
+		Id: "default", RuntimeModel: &model, OtherModelIds: &httpapi.ByokOtherModelIds{"vendor/deepseek", "vendor/old"},
+		Endpoint: httpapi.ByokSummary{Configured: true, KeySaved: true, BaseUrl: &address, Path: &path, Endpoint: &endpoint, Protocol: &protocol},
+	}
+	kept := []string{"localmodels-byok/vendor/gpt", "localmodels-byok/vendor/deepseek"}
+	for _, test := range []struct {
+		name   string
+		change func(*httpapi.ByokInput)
+		want   []string
+	}{
+		{"new default and new model", func(*httpapi.ByokInput) {}, kept},
+		{"reused key", func(b *httpapi.ByokInput) { b.ReuseSavedKey = new(true) }, kept},
+		{"new key", func(b *httpapi.ByokInput) { b.ApiKey = new("sk-new") }, nil},
+		{"dropped key", func(b *httpapi.ByokInput) { b.ReuseSavedKey = new(false) }, nil},
+		{"new address", func(b *httpapi.ByokInput) { b.BaseUrl = "https://other.example.com" }, nil},
+		{"new path", func(b *httpapi.ByokInput) { b.Path = "/v2" }, nil},
+		{"new endpoint", func(b *httpapi.ByokInput) { b.Endpoint = "/completions" }, nil},
+		{"new protocol", func(b *httpapi.ByokInput) { b.Protocol = httpapi.ByokProtocolAnthropic }, nil},
+	} {
+		input := httpapi.ByokInput{
+			BaseUrl: address, Path: path, Endpoint: endpoint, Protocol: protocol,
+			ModelId: "vendor/deepseek", OtherModelIds: &httpapi.ByokOtherModelIds{"vendor/gpt", "vendor/new"},
+		}
+		test.change(&input)
+		if got := unaffectedByokModels(saved, input); !slices.Equal(got, test.want) {
+			t.Errorf("%s: unaffected = %v, want %v", test.name, got, test.want)
+		}
+	}
+	if got := unaffectedByokModels(httpapi.ByokEndpointStatus{}, httpapi.ByokInput{ModelId: "vendor/gpt"}); len(got) != 0 {
+		t.Errorf("an endpoint that is not saved keeps %v", got)
 	}
 }
 
@@ -103,7 +148,7 @@ func TestModelSourceSwitchScopeLimitsByokAndLocalToPi(t *testing.T) {
 		{httpapi.ModelSourceModeByok, false, agentregistry.ModelSourceScope{}},
 		{httpapi.ModelSourceModeLocal, false, agentregistry.ModelSourceScope{}},
 	} {
-		if got := modelSourceSwitchScope(tc.mode, tc.directPi); got != tc.want {
+		if got := modelSourceSwitchScope(tc.mode, tc.directPi); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("scope of %s with directPi=%v = %+v, want %+v", tc.mode, tc.directPi, got, tc.want)
 		}
 	}

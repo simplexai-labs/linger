@@ -804,7 +804,9 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   with its own Pi provider. `PUT .../model-source/byok-endpoints/{endpointId}`
   saves one without switching the Computer; its `ModelSourceScope` covers only
   the Agents whose model uses that provider, for the running-work check and
-  the move to the saved model. `DELETE` removes one and leaves its Agents'
+  the move to the endpoint's default model. An Agent whose model stays enabled
+  keeps it, and when the address and key stay the same its running work neither
+  blocks the save nor ends. `DELETE` removes one and leaves its Agents'
   models as they are, so their next Run reports the missing model.
   A switch checks for running work on targeted Agents, runs `apply` on the
   Computer, then moves the owner's targeted Agents on it in one transaction

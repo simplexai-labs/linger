@@ -19,14 +19,19 @@ type ModelSourceScope struct {
 	// them without disturbing native subscription Agents.
 	RuntimeType string
 	// ModelProvider further limits the change to Agents whose model comes from
-	// that Pi provider, such as one saved BYOK endpoint. Such a change leaves
-	// the reasoning effort of an Agent that keeps its model alone.
+	// that Pi provider, such as one saved BYOK endpoint.
 	ModelProvider string
+	// UnaffectedModels are the models of ModelProvider that work the same
+	// before and after the change.
+	UnaffectedModels []string
 }
 
 func (s ModelSourceScope) covers(runtimeType, runtimeModel string) bool {
 	legacyByok := isLegacyByokSentinelModel(runtimeModel)
 	if s.RuntimeType != "" && runtimeType != s.RuntimeType && (s.RuntimeType != "pi" || !legacyByok) {
+		return false
+	}
+	if slices.Contains(s.UnaffectedModels, runtimeModel) {
 		return false
 	}
 	provider, _, _ := strings.Cut(strings.TrimSpace(runtimeModel), "/")
@@ -89,13 +94,21 @@ type BusyComputerAgent struct {
 // to the Runtime and model the Computer serves after a model-source switch.
 // Only Agents in Scope are inspected or updated, so a BYOK or local model
 // switch leaves Agents on other Runtimes (Codex, Claude, Antigravity) alone.
-// TerminateWork ends running work on targeted Agents; without it an Agent with
-// running work stays where it is.
+// An Agent on RuntimeType that runs one of KeptModels keeps its model and
+// reasoning effort. TerminateWork ends running work on targeted Agents; without
+// it an Agent with running work stays where it is.
 type ComputerRuntimeSwitch struct {
 	TenantID, OwnerActorID, ComputerID  string
 	Scope                               ModelSourceScope
 	RuntimeType, Model, ReasoningEffort string
+	KeptModels                          []string
 	TerminateWork                       bool
+}
+
+// keeps reports whether an Agent already runs what the change gives it.
+func (s ComputerRuntimeSwitch) keeps(runtimeType, model, reasoningEffort string) bool {
+	return runtimeType == s.RuntimeType &&
+		(slices.Contains(s.KeptModels, model) || model == s.Model && reasoningEffort == s.ReasoningEffort)
 }
 
 // ComputerRuntimeSwitchResult counts the Agents moved, lists the Runs that
@@ -299,8 +312,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 			result.BusyAgents = append(result.BusyAgents, agent)
 			continue
 		}
-		if row.LocalRuntimeType.String == input.RuntimeType && row.RuntimeModel == input.Model &&
-			(input.Scope.ModelProvider != "" || row.RuntimeReasoningEffort.String == input.ReasoningEffort) {
+		if input.keeps(row.LocalRuntimeType.String, row.RuntimeModel, row.RuntimeReasoningEffort.String) {
 			// Re-applying the same BYOK runtime, model, and effort (for example
 			// after fixing an API key or endpoint URL) clears stale Another Me
 			// background failures without bumping ConfigurationRevision.

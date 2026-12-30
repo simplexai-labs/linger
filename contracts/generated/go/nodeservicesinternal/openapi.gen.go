@@ -2865,21 +2865,27 @@ type ByokEndpointStatus struct {
 
 	// Id Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
 	Id              ByokEndpointId        `json:"id"`
+	OtherModelIds   *ByokOtherModelIds    `json:"other_model_ids,omitempty"`
 	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
 
-	// RuntimeModel The model an Agent selects to run on this endpoint.
+	// RuntimeModel The ID an Agent selects to run on this endpoint's default model: a provider that names the endpoint, a slash, and endpoint.model_id. The same provider serves other_model_ids.
 	RuntimeModel *string `json:"runtime_model,omitempty"`
 }
 
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 type ByokInput struct {
-	ApiKey        *string `json:"api_key,omitempty"`
-	BaseUrl       string  `json:"base_url"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	ApiKey  *string `json:"api_key,omitempty"`
+	BaseUrl string  `json:"base_url"`
+
+	// ContextWindow The context window of model_id; absent means automatic.
+	ContextWindow *int `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint ByokUrlPath `json:"endpoint"`
-	ModelId  string      `json:"model_id"`
+
+	// ModelId The endpoint's default model.
+	ModelId       string             `json:"model_id"`
+	OtherModelIds *ByokOtherModelIds `json:"other_model_ids,omitempty"`
 
 	// Path A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Path ByokUrlPath `json:"path"`
@@ -2908,6 +2914,9 @@ type ByokModelList struct {
 	// Url The address that listed them.
 	Url string `json:"url"`
 }
+
+// ByokOtherModelIds defines model for ByokOtherModelIds.
+type ByokOtherModelIds = []string
 
 // ByokProtocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 type ByokProtocol string

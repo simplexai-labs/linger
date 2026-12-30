@@ -76,7 +76,7 @@ export function switchModelSource(
 
 /**
  * Saves one BYOK endpoint without switching the Computer to it, then moves the
- * Agents that already use it to its model.
+ * Agents on a model it no longer enables to its default model.
  */
 export function saveByokEndpoint(
   client: TeamHubClient,

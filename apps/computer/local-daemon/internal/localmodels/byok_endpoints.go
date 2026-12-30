@@ -30,6 +30,10 @@ const (
 	defaultByokEndpointID = "default"
 	// maxByokEndpoints is the most endpoints ModelSourceStatus can carry.
 	maxByokEndpoints = 32
+	// maxByokModels bounds the models enabled across every saved endpoint. Pi
+	// reports at most provider.MaxRuntimeModels, and one past that limit would
+	// silently disappear from the Agents that use it.
+	maxByokModels = 64
 )
 
 var (
@@ -139,6 +143,9 @@ func byokEndpointStatuses(stateDir string, source *OverlayState) []wire.ByokEndp
 		}
 		if creds != nil {
 			status.RuntimeModel = creds.selector()
+			for _, model := range creds.OtherModels {
+				status.OtherModelIDs = append(status.OtherModelIDs, model.ModelID)
+			}
 		}
 		statuses = append(statuses, status)
 	}
@@ -148,7 +155,7 @@ func byokEndpointStatuses(stateDir string, source *OverlayState) []wire.ByokEndp
 // SaveByokEndpoint checks one BYOK endpoint and saves it for Agents to select.
 // It never changes which source the Computer uses: the active endpoint stays
 // active, and any other stays inactive. The returned status carries the
-// reasoning effort the saved endpoint's model needs.
+// reasoning effort the saved endpoint's default model needs.
 func (m *ModelSource) SaveByokEndpoint(ctx context.Context, id string, input wire.ByokConfigInput) (wire.ModelSourceStatus, error) {
 	if err := m.requireStateDir(); err != nil {
 		return wire.ModelSourceStatus{}, err
@@ -169,16 +176,15 @@ func (m *ModelSource) SaveByokEndpoint(ctx context.Context, id string, input wir
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
+	if err := checkByokModelLimits(m.stateDir, slot, endpoint); err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
 	// Remote checks must not hold the lock used by EnsureGatewayForModel.
 	creds, err := ProbeByokUpstream(runCtx, m.httpClient, endpoint)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
 	creds.slot = slot
-	selector := creds.selector()
-	if len(selector) > provider.MaxRuntimeModelTextRunes {
-		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is too long for Agents to select."}
-	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,9 +196,17 @@ func (m *ModelSource) SaveByokEndpoint(ctx context.Context, id string, input wir
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	offered, effort := agentRuntimeModel("byok", "pi", selector, m.refreshCatalogs(ctx, deadline)["pi"], false)
-	if offered != selector {
-		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_FAILED", Message: "The endpoint was saved, but its model is not available to Agents yet.", Retryable: true}
+	catalog := m.refreshCatalogs(ctx, deadline)["pi"]
+	var effort string
+	for i, model := range creds.models() {
+		selector := creds.providerID() + "/" + model.ModelID
+		offered, needed := agentRuntimeModel("byok", "pi", selector, catalog, false)
+		if offered != selector {
+			return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_FAILED", Message: fmt.Sprintf("The endpoint was saved, but %s is not available to Agents yet.", model.ModelID), Retryable: true}
+		}
+		if i == 0 {
+			effort = needed
+		}
 	}
 	status, err := m.Status(ctx)
 	for i := range status.ByokEndpoints {
@@ -201,6 +215,30 @@ func (m *ModelSource) SaveByokEndpoint(ctx context.Context, id string, input wir
 		}
 	}
 	return status, err
+}
+
+// checkByokModelLimits refuses models that Agents could not select.
+func checkByokModelLimits(stateDir string, slot endpointSlot, endpoint ByokEndpoint) error {
+	prefix := ByokCredentials{slot: slot}.providerID() + "/"
+	enabled := append([]string{endpoint.ModelID}, endpoint.OtherModelIDs...)
+	for _, id := range enabled {
+		if len(prefix+id) > provider.MaxRuntimeModelTextRunes {
+			return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is too long for Agents to select."}
+		}
+	}
+	total := len(enabled)
+	for _, saved := range byokSlots(stateDir) {
+		if saved == slot {
+			continue
+		}
+		if creds, _ := loadEndpointCredentials(stateDir, saved); creds != nil {
+			total += len(creds.models())
+		}
+	}
+	if total > maxByokModels {
+		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: fmt.Sprintf("A Computer can enable at most %d BYOK models.", maxByokModels)}
+	}
+	return nil
 }
 
 func (m *ModelSource) saveInactiveByokLocked(creds ByokCredentials) error {

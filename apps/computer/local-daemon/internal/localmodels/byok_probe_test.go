@@ -501,7 +501,7 @@ func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
 	stateDir := t.TempDir()
 	piDir, selector, err := WriteByokPiProfile(stateDir, ByokCredentials{
 		Protocol: "anthropic", BaseURL: "https://api.anthropic.com", Path: "/v1", Endpoint: "/messages",
-		APIKey: "!evil$KEY", ModelID: "claude-sonnet-4-5", ContextWindow: 200000,
+		APIKey: "!evil$KEY", ByokModel: ByokModel{ModelID: "claude-sonnet-4-5", ContextWindow: 200000},
 	}, "https://api.anthropic.com", "anthropic-messages")
 	if err != nil {
 		t.Fatal(err)
@@ -525,15 +525,14 @@ func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
 func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) {
 	stateDir := t.TempDir()
 	if err := SaveByokCredentials(stateDir, ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-saved-secret",
-		ModelID:       "alpha",
-		ContextWindow: 65536,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-saved-secret",
+		ByokModel: ByokModel{ModelID: "alpha", ContextWindow: 65536},
+		KeySaved:  true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -618,8 +617,7 @@ func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
 	dir := t.TempDir()
 	saved := ByokCredentials{
 		BaseURL: "https://example.com", Path: "/v1", Protocol: "openai-responses",
-		Endpoint: "/responses", ModelID: "demo", APIKey: "first", ContextWindow: 8192,
-		SupportedEfforts: []string{"none"},
+		Endpoint: "/responses", ByokModel: ByokModel{ModelID: "demo", ContextWindow: 8192, SupportedEfforts: []string{"none"}}, APIKey: "first",
 	}
 	if err := SaveByokCredentials(dir, saved); err != nil {
 		t.Fatal(err)
@@ -724,13 +722,12 @@ func TestSaveByokCredentialsTightensGroupWritableStateDir(t *testing.T) {
 		}
 	}
 	if err := SaveByokCredentials(stateDir, ByokCredentials{
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-umask-0002",
-		ModelID:       "alpha",
-		ContextWindow: 65536,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-umask-0002",
+		ByokModel: ByokModel{ModelID: "alpha", ContextWindow: 65536},
 	}); err != nil {
 		t.Fatalf("SaveByokCredentials failed on 0775 stateDir: %v", err)
 	}
@@ -1060,7 +1057,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 		Endpoint:    ep.Endpoint,
 		Protocol:    ep.Protocol,
 		APIKey:      ep.APIKey,
-		ModelID:     ep.ModelID,
+		ByokModel:   ByokModel{ModelID: ep.ModelID},
 		Concurrency: ep.Concurrency,
 		LegacySlots: 6,
 		KeySaved:    true,
@@ -1455,7 +1452,7 @@ func TestByokDefaultEffortsAndExplicitOff(t *testing.T) {
 func TestSavedByokThinkingControlSurvivesReload(t *testing.T) {
 	for _, control := range []string{piThinkingControlQwenChatTemplate, piThinkingControlReasoningEffortNone} {
 		state := t.TempDir()
-		c := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "model", ThinkingControl: control}
+		c := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "model", ThinkingControl: control}}
 		if err := SaveByokCredentials(state, c); err != nil {
 			t.Fatal(err)
 		}

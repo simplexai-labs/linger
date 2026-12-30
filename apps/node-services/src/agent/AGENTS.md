@@ -253,7 +253,8 @@ request. The Live route must not retry it again, with or without tools.
   or later. Advertise `self_hosted_models` to these Computers so they can
   include a separate redacted connection summary in model-source status.
   A command that names a saved BYOK endpoint (`byok_endpoint_id`, and the
-  actions that save or remove one) goes only to Computer 0.84.0 or later
+  actions that save or remove one) or enables several models on one
+  (`byok.other_model_ids`) goes only to Computer 0.84.0 or later
   (`FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION`), whose welcome also names
   the `multiple_byok_endpoints` service feature. The Computer stores the
   endpoints; Agent Service keeps no copy.

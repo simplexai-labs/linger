@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -348,7 +351,7 @@ func TestSaveByokEndpointRefusesWhatStatusOrAgentsCannotHold(t *testing.T) {
 	requireErrorCode(t, err, "BYOK_INVALID_CONFIG")
 
 	for i := range maxByokEndpoints {
-		creds := ByokCredentials{slot: endpointSlot(fmt.Sprintf("%08x", i)), Protocol: "openai-chat", BaseURL: origin, Path: "/v1", Endpoint: "/chat/completions", ModelID: testModel, APIKey: "key"}
+		creds := ByokCredentials{slot: endpointSlot(fmt.Sprintf("%08x", i)), Protocol: "openai-chat", BaseURL: origin, Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: testModel}, APIKey: "key"}
 		if err := SaveByokCredentials(state, creds); err != nil {
 			t.Fatal(err)
 		}
@@ -378,4 +381,206 @@ func TestSaveByokEndpointReportsWhatAgentsCanSelect(t *testing.T) {
 	offered = offered[:1]
 	_, err := source.SaveByokEndpoint(t.Context(), endpointA, hostedInput(origin, "key"))
 	requireErrorCode(t, err, "MODEL_SOURCE_FAILED")
+}
+
+// byokModelServer lists every model in windows with its context window, and
+// refuses the ones in broken. It reports which models were asked for a reply.
+type byokModelServer struct {
+	origin  string
+	mu      sync.Mutex
+	windows map[string]int
+	broken  string
+	asked   []string
+	active  int
+	most    int
+}
+
+func newByokModelServer(t *testing.T, windows map[string]int) *byokModelServer {
+	t.Helper()
+	s := &byokModelServer{windows: windows}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			rows := []map[string]any{}
+			for id, window := range s.windows {
+				rows = append(rows, map[string]any{"id": id, "context_length": window})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+			return
+		}
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.mu.Lock()
+		if !slices.Contains(s.asked, body.Model) {
+			s.asked = append(s.asked, body.Model)
+		}
+		s.active++
+		s.most = max(s.most, s.active)
+		refused := s.broken == body.Model
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.active--
+			s.mu.Unlock()
+		}()
+		if refused {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	t.Cleanup(server.Close)
+	s.origin = server.URL
+	return s
+}
+
+func (s *byokModelServer) set(windows map[string]int, broken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.windows, s.broken = windows, broken
+}
+
+// takeAsked returns the models asked since the last call, sorted.
+func (s *byokModelServer) takeAsked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	asked := slices.Sorted(slices.Values(s.asked))
+	s.asked = nil
+	return asked
+}
+
+func (s *byokModelServer) input(key string, models ...string) wire.ByokConfigInput {
+	input := hostedInput(s.origin, key)
+	input.ModelID, input.OtherModelIDs = models[0], models[1:]
+	return input
+}
+
+func piModelWindows(t *testing.T, state, providerID string) (ids []string, windows []uint64) {
+	t.Helper()
+	for _, model := range readManagedPiModels(ManagedPiDir(state))[providerID].Models {
+		ids = append(ids, model.ID)
+		windows = append(windows, model.ContextWindow)
+	}
+	return ids, windows
+}
+
+func TestOneByokEndpointServesEveryEnabledModel(t *testing.T) {
+	server := newByokModelServer(t, map[string]int{"vendor/gpt": 400000, "vendor/deepseek": 64000, "vendor/unused": 8192})
+	state := t.TempDir()
+	source := newEndpointSource(t, state)
+	saveEndpoint(t, source, endpointB, server.input("other-key", "vendor/unused"))
+	status := saveEndpoint(t, source, endpointA, server.input("key", "vendor/gpt", "vendor/deepseek", "vendor/gpt", "vendor/deepseek"))
+
+	providerID := "localmodels-byok-ep-" + endpointA
+	saved := status.ByokEndpoints[0]
+	if saved.RuntimeModel != providerID+"/vendor/gpt" || !slices.Equal(saved.OtherModelIDs, []string{"vendor/deepseek"}) {
+		t.Fatalf("saved endpoint = %+v, want each model once with the first as default", saved)
+	}
+	restarted := newEndpointSource(t, state)
+	restarted.ReconcileOnStartup(t.Context())
+	ids, windows := piModelWindows(t, state, providerID)
+	if !slices.Equal(ids, []string{"vendor/gpt", "vendor/deepseek"}) || !slices.Equal(windows, []uint64{400000, 64000}) {
+		t.Fatalf("Pi lists %v with windows %v", ids, windows)
+	}
+	for model, window := range map[string]uint64{"vendor/gpt": 400000, "vendor/deepseek": 64000} {
+		selector := providerID + "/" + model
+		if err := restarted.EnsureGatewayForModel(t.Context(), "pi", selector); err != nil {
+			t.Errorf("%s cannot run: %v", selector, err)
+		}
+		if got := restarted.ResolvePiModel(selector); got.PiModel != selector || got.ContextWindow != window {
+			t.Errorf("%s resolved to %q with window %d, want %d", selector, got.PiModel, got.ContextWindow, window)
+		}
+	}
+	// Enabled on the other endpoint only, so this one's key must not pay for it.
+	err := restarted.EnsureGatewayForModel(t.Context(), "pi", providerID+"/vendor/unused")
+	requireErrorCode(t, err, "BYOK_INVALID_CONFIG")
+
+	saveEndpoint(t, restarted, endpointA, server.input("key", "vendor/deepseek"))
+	if ids, _ := piModelWindows(t, state, providerID); !slices.Equal(ids, []string{"vendor/deepseek"}) {
+		t.Fatalf("Pi still lists %v", ids)
+	}
+	err = restarted.EnsureGatewayForModel(t.Context(), "pi", providerID+"/vendor/gpt")
+	requireErrorCode(t, err, "BYOK_INVALID_CONFIG")
+}
+
+func TestSaveByokEndpointChecksTheDefaultAndNewModels(t *testing.T) {
+	windows := map[string]int{"one": 8192, "two": 16384, "three": 32768}
+	server := newByokModelServer(t, windows)
+	state := t.TempDir()
+	source := newEndpointSource(t, state)
+	expect := func(step string, want ...string) {
+		t.Helper()
+		if got := server.takeAsked(); !slices.Equal(got, want) {
+			t.Fatalf("%s asked %v, want %v", step, got, want)
+		}
+	}
+	saveEndpoint(t, source, endpointA, server.input("key", "one", "two"))
+	expect("first save", "one", "two")
+
+	// A saved model that is down must not block adding another one.
+	server.set(windows, "two")
+	saveEndpoint(t, source, endpointA, server.input("key", "one", "two", "three"))
+	expect("adding a model", "one", "three")
+
+	before, err := os.ReadFile(endpointSlot(endpointA).credentialsPath(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []wire.ByokConfigInput{
+		server.input("new-key", "one", "two", "three"),
+		server.input("key", "two", "one"),
+	} {
+		_, err := source.SaveByokEndpoint(t.Context(), endpointA, input)
+		if err == nil || !strings.HasPrefix(err.Error(), "two: ") {
+			t.Fatalf("error = %v, want one naming the model that failed", err)
+		}
+	}
+	if _, err := source.TestByok(t.Context(), endpointA, server.input("key", "one", "two")); err == nil {
+		t.Fatal("a test passed with a model that does not work")
+	}
+	after, err := os.ReadFile(endpointSlot(endpointA).credentialsPath(state))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("a refused save changed the saved endpoint: %v", err)
+	}
+}
+
+func TestByokModelLimits(t *testing.T) {
+	windows := map[string]int{}
+	var models []string
+	for i := range maxByokModels {
+		models = append(models, fmt.Sprintf("model-%02d", i))
+		windows[models[i]] = 8192
+	}
+	server := newByokModelServer(t, windows)
+	source := newEndpointSource(t, t.TempDir())
+	saveEndpoint(t, source, endpointA, server.input("key", models[1:]...))
+	if server.most > maxByokModelChecks {
+		t.Fatalf("checked %d models at a time, want at most %d", server.most, maxByokModelChecks)
+	}
+	saveEndpoint(t, source, "default", server.input("key", models[0]))
+
+	_, err := source.SaveByokEndpoint(t.Context(), endpointB, server.input("key", models[0]))
+	requireErrorCode(t, err, "BYOK_INVALID_CONFIG")
+	// Saving an endpoint again replaces its own models instead of adding them.
+	saveEndpoint(t, source, endpointA, server.input("key", models[1:]...))
+}
+
+func TestAutomaticByokWindowRefreshCoversEveryModel(t *testing.T) {
+	server := newByokModelServer(t, map[string]int{"one": 8192, "two": 16384})
+	state := t.TempDir()
+	source := newEndpointSource(t, state)
+	input := server.input("key", "one", "two")
+	input.ContextWindow = new(uint64(4096))
+	if _, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", Byok: &input}); err != nil {
+		t.Fatal(err)
+	}
+	server.set(map[string]int{"one": 65536, "two": 32768}, "")
+	source.RefreshAutomaticByokWindow(t.Context())
+	if _, windows := piModelWindows(t, state, byokPiProviderID); !slices.Equal(windows, []uint64{4096, 32768}) {
+		t.Fatalf("windows = %v, want the pinned one kept and the automatic one refreshed", windows)
+	}
 }

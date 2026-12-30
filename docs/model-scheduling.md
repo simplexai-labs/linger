@@ -5,7 +5,8 @@ approval and background job on a computer shares it. One queue per endpoint
 decides what reaches the model: one runtime on one computer for Codex/Claude,
 and per-model local (`local:<model>`) vs per-endpoint BYOK lanes for Pi, so a
 saved BYOK endpoint never throttles or collides with another one or with a
-loaded local library model. Each unit of work waits its turn by priority. Codex runs with its
+loaded local library model. All models of one BYOK endpoint share its lane,
+because they share its address and key. Each unit of work waits its turn by priority. Codex runs with its
 sub-agents turned off, because their requests would reach the model beside the
 Run's own without waiting.
 

@@ -1164,15 +1164,13 @@ func TestModelInvokeSetsPiNativeJSONSchemaForProbedByokModels(t *testing.T) {
 	saveState := func(nativeSchema string) {
 		t.Helper()
 		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-			Protocol:         "openai-chat",
-			BaseURL:          "http://127.0.0.1:18100",
-			Path:             "/v1",
-			Endpoint:         "/chat/completions",
-			APIKey:           "sk-local",
-			ModelID:          "inkling-2-mini",
-			ContextWindow:    65536,
-			NativeJSONSchema: nativeSchema,
-			KeySaved:         true,
+			Protocol:  "openai-chat",
+			BaseURL:   "http://127.0.0.1:18100",
+			Path:      "/v1",
+			Endpoint:  "/chat/completions",
+			APIKey:    "sk-local",
+			ByokModel: localmodels.ByokModel{ModelID: "inkling-2-mini", ContextWindow: 65536, NativeJSONSchema: nativeSchema},
+			KeySaved:  true,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1236,15 +1234,13 @@ func TestModelInvokePreservesByokReasoningEffortForStreamingCalls(t *testing.T) 
 	saveState := func(protocol string) {
 		t.Helper()
 		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-			Protocol:      protocol,
-			BaseURL:       "http://127.0.0.1:18100",
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-local",
-			ModelID:       "inkling-2-mini",
-			ContextWindow: 65536,
-
-			KeySaved: true,
+			Protocol:  protocol,
+			BaseURL:   "http://127.0.0.1:18100",
+			Path:      "/v1",
+			Endpoint:  "/chat/completions",
+			APIKey:    "sk-local",
+			ByokModel: localmodels.ByokModel{ModelID: "inkling-2-mini", ContextWindow: 65536},
+			KeySaved:  true,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1454,15 +1450,13 @@ func TestModelInvokeFallsBackFromPiNativeJSONSchemaOnFailure(t *testing.T) {
 	stream := &fakeStream{}
 	stateDir := t.TempDir()
 	if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-		Protocol:         "openai-chat",
-		BaseURL:          "http://127.0.0.1:18100",
-		Path:             "/v1",
-		Endpoint:         "/chat/completions",
-		APIKey:           "sk-local",
-		ModelID:          "qwen4-35b",
-		ContextWindow:    65536,
-		NativeJSONSchema: "supported_streaming",
-		KeySaved:         true,
+		Protocol:  "openai-chat",
+		BaseURL:   "http://127.0.0.1:18100",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-local",
+		ByokModel: localmodels.ByokModel{ModelID: "qwen4-35b", ContextWindow: 65536, NativeJSONSchema: "supported_streaming"},
+		KeySaved:  true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1868,7 +1862,7 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	creds, err := localmodels.ProbeByokUpstream(t.Context(), srv.Client(), localmodels.ByokEndpoint{
-		Protocol: "openai-chat", BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
+		Protocol: "openai-chat", BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", ByokModel: localmodels.ByokModel{ModelID: "demo"},
 	})
 	if err != nil {
 		t.Fatal(err)

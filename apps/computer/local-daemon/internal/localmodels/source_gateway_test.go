@@ -217,7 +217,7 @@ func TestAutomaticByokWindowRefreshSkipsInactiveSources(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := SaveByokCredentials(dir, ByokCredentials{
-				BaseURL: "http://localhost", Protocol: "openai-chat", Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
+				BaseURL: "http://localhost", Protocol: "openai-chat", Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "demo"},
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestAutomaticByokWindowRefreshDiscardsStaleResults(t *testing.T) {
 			dir := t.TempDir()
 			creds := ByokCredentials{
 				BaseURL: "http://192.168.1.2", Protocol: "openai-chat", Path: "/v1",
-				Endpoint: "/chat/completions", ModelID: "demo", ContextWindow: 32768,
+				Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: "demo", ContextWindow: 32768},
 			}
 			if err := SaveByokCredentials(dir, creds); err != nil {
 				t.Fatal(err)
@@ -301,15 +301,14 @@ func TestAutomaticByokWindowRefreshDiscardsStaleResults(t *testing.T) {
 func TestEnsureGatewayUpgradesLegacyBifrostByokToDirectPi(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-legacy-key",
-		ModelID:       "gpt-4o",
-		ContextWindow: 128000,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-legacy-key",
+		ByokModel: ByokModel{ModelID: "gpt-4o", ContextWindow: 128000},
+		KeySaved:  true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -359,15 +358,14 @@ func TestEnsureGatewayUpgradesLegacyBifrostByokToDirectPi(t *testing.T) {
 func TestReconcileOnStartupScrubsLegacyLocalModeAndKeepsSavedByok(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-saved-byok",
-		ModelID:       "deepseek/v4.1-flash",
-		ContextWindow: 128000,
-		KeySaved:      true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-saved-byok",
+		ByokModel: ByokModel{ModelID: "deepseek/v4.1-flash", ContextWindow: 128000},
+		KeySaved:  true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -424,16 +422,14 @@ func TestEnsureGatewayStartsInProcessProxyForCustomByokEndpointPath(t *testing.T
 
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:           byokCredentialsSchema,
-		Protocol:         "openai-chat",
-		BaseURL:          upstream.URL,
-		Path:             "/custom",
-		Endpoint:         "/my-chat",
-		APIKey:           "sk-custom-path",
-		ModelID:          "custom-model",
-		ContextWindow:    65536,
-		NativeJSONSchema: piNativeJSONSchemaUnsupported,
-		KeySaved:         true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   upstream.URL,
+		Path:      "/custom",
+		Endpoint:  "/my-chat",
+		APIKey:    "sk-custom-path",
+		ByokModel: ByokModel{ModelID: "custom-model", ContextWindow: 65536, NativeJSONSchema: piNativeJSONSchemaUnsupported},
+		KeySaved:  true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -545,7 +541,7 @@ func TestEnsureGatewayFastPathDetectsCredentialChangesAndReconcileNormalizesLega
 	creds := ByokCredentials{
 		Schema: byokCredentialsSchema, Protocol: "openai-chat",
 		BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions",
-		APIKey: "sk-key-v1", ModelID: "gpt-4o", ContextWindow: 128000, KeySaved: true,
+		APIKey: "sk-key-v1", ByokModel: ByokModel{ModelID: "gpt-4o", ContextWindow: 128000}, KeySaved: true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -592,7 +588,7 @@ func TestEnsureGatewaySkipsWriteWhenContextCanceled(t *testing.T) {
 	creds := ByokCredentials{
 		Schema: byokCredentialsSchema, Protocol: "openai-chat",
 		BaseURL: "https://api.example.com", Path: "/custom/v1", Endpoint: "/chat/completions",
-		APIKey: "sk-key-cancel", ModelID: "gpt-4o", ContextWindow: 128000, KeySaved: true,
+		APIKey: "sk-key-cancel", ByokModel: ByokModel{ModelID: "gpt-4o", ContextWindow: 128000}, KeySaved: true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -614,7 +610,7 @@ func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) 
 	creds := ByokCredentials{
 		Schema: byokCredentialsSchema, Protocol: "openai-chat",
 		BaseURL: "https://api.example.com", Path: "/custom/v1", Endpoint: "/custom/completions",
-		APIKey: "sk-key-sub", ModelID: "gpt-5.4", ContextWindow: 128000, KeySaved: true,
+		APIKey: "sk-key-sub", ByokModel: ByokModel{ModelID: "gpt-5.4", ContextWindow: 128000}, KeySaved: true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)

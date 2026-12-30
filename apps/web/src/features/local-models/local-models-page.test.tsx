@@ -2758,7 +2758,7 @@ describe("Model source", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "Add endpoint" }),
       );
-      expect(screen.getByLabelText("Model")).toHaveValue("");
+      expect(screen.getByLabelText("Models")).toHaveValue("");
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       fireEvent.click(
         await screen.findByRole("button", { name: "Add endpoint" }),
@@ -2769,7 +2769,7 @@ describe("Model source", () => {
       fireEvent.change(screen.getByLabelText("API key"), {
         target: { value: "sk-third" },
       });
-      fireEvent.change(screen.getByLabelText("Model"), {
+      fireEvent.change(screen.getByLabelText("Models"), {
         target: { value: "vendor/third" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -2800,6 +2800,9 @@ describe("Model source", () => {
       fireEvent.click(screen.getByRole("button", { name: "List models" }));
       fireEvent.click(
         await screen.findByRole("option", { name: "vendor/other" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove vendor/second" }),
       );
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       await waitFor(() => expect(saves).toHaveLength(2));
@@ -2856,7 +2859,7 @@ describe("Model source", () => {
           { name: "Edit" },
         ),
       );
-      fireEvent.change(screen.getByLabelText("Model"), {
+      fireEvent.change(screen.getByLabelText("Models"), {
         target: { value: "vendor/other" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -2871,6 +2874,82 @@ describe("Model source", () => {
         ),
       ).toBeInTheDocument();
       expect(saves[1]).toMatchObject({ force_terminate: true });
+    });
+
+    it("enables several models on one endpoint and picks their default", async () => {
+      const fixture = setup([labView()]);
+      const withModels = {
+        ...several,
+        byok_endpoints: [
+          several.byok_endpoints[0],
+          { ...second, other_model_ids: ["vendor/other", "vendor/third"] },
+        ],
+      };
+      const { tests } = withSource(fixture, withModels);
+      const saves: unknown[] = [];
+      fixture.runtime.server.on("PUT", endpointPath, ({ body }) => {
+        saves.push(body);
+        return answer(withModels, { updated_agent_count: 1 });
+      });
+      await renderPage(fixture);
+      const enabled = () =>
+        within(screen.getByRole("list", { name: "Enabled models" }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent);
+
+      fireEvent.click(
+        within(
+          await row("vendor/second and 2 more · second.example.com"),
+        ).getByRole("button", { name: "Edit" }),
+      );
+      expect(enabled()).toEqual([
+        "vendor/secondDefault",
+        "vendor/otherSet as default",
+        "vendor/thirdSet as default",
+      ]);
+      expect(
+        screen.queryByRole("button", { name: "Save" }),
+      ).not.toBeInTheDocument();
+
+      // The list stays open while models are ticked, and what was typed to
+      // search it is not a model.
+      const field = screen.getByRole("combobox", { name: "Models" });
+      fireEvent.click(screen.getByRole("button", { name: "List models" }));
+      expect(
+        await screen.findByRole("option", { name: "vendor/other" }),
+      ).toHaveAttribute("aria-selected", "true");
+      fireEvent.change(field, { target: { value: "vendor/mod" } });
+      fireEvent.click(screen.getByRole("option", { name: /^vendor\/model/u }));
+      expect(field).toHaveValue("");
+      fireEvent.click(screen.getByRole("option", { name: "vendor/other" }));
+
+      fireEvent.change(field, { target: { value: " typed/by-hand " } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(field).toHaveValue("");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Set typed/by-hand as default" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove vendor/third" }),
+      );
+      expect(enabled()).toEqual([
+        "typed/by-handDefault",
+        "vendor/secondSet as default",
+        "vendor/modelSet as default",
+      ]);
+
+      // One typed but not added is still what the owner asked to save.
+      fireEvent.change(field, { target: { value: "vendor/last" } });
+      fireEvent.click(screen.getByRole("button", { name: "Test" }));
+      expect(await screen.findByText("Connected")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(saves).toHaveLength(1));
+      const models = {
+        model_id: "typed/by-hand",
+        other_model_ids: ["vendor/second", "vendor/model", "vendor/last"],
+      };
+      expect(saves[0]).toMatchObject({ byok: models });
+      expect(tests[0]).toMatchObject({ byok: models });
     });
 
     it("removes one after confirmation and returns to the form after the last", async () => {

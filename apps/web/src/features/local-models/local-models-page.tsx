@@ -148,6 +148,7 @@ import {
   type ByokDraftState,
   initialByokDraft,
   isByokDraftDirty,
+  keepsSeveralByokModels,
 } from "./byok-endpoint";
 import { ByokEndpointList } from "./byok-endpoint-list";
 import { ByokPanel } from "./byok-panel";
@@ -928,6 +929,9 @@ function ComputerModels({
                   draft={current?.[shownTab]}
                   hosted={hosted}
                   key={shownTab + byokDraftKey}
+                  severalModels={keepsSeveralByokModels(
+                    computer?.daemon_version,
+                  )}
                   onDraftChange={(next) =>
                     setDrafts({
                       ...current,

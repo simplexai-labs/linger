@@ -87,15 +87,31 @@ components:
           writeOnly: true
           maxLength: 4096
         model_id:
+          description: The endpoint's default model.
           type: string
           minLength: 1
           maxLength: 256
+        other_model_ids:
+          description: >-
+            The other models Agents can select on this endpoint. Absent means
+            only model_id. A self-hosted endpoint has one model and refuses
+            them.
+          $ref: "#/components/schemas/ByokOtherModelIds"
         context_window:
+          description: The context window of model_id; absent means automatic.
           type: integer
           minimum: 1
           maximum: 2147483647
         reuse_saved_key:
           type: boolean
+    ByokOtherModelIds:
+      type: array
+      maxItems: 63
+      uniqueItems: true
+      items:
+        type: string
+        minLength: 1
+        maxLength: 256
     ByokEndpointInput:
       description: >-
         A BYOK endpoint address and key, enough to list its models at
@@ -183,10 +199,13 @@ components:
     ByokEndpointSaveRequest:
       description: >-
         Owner request to add or replace one saved BYOK endpoint without
-        changing the Computer's model source. When Agents that run on this
-        endpoint have active Runs and force_terminate is false, TeamHub refuses
-        with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends
-        those Runs.
+        changing the Computer's model source. The save affects every Agent that
+        runs on this endpoint, or only those whose model it stops enabling when
+        the address and key stay the same. When an affected Agent has active
+        Runs and force_terminate is false, TeamHub refuses with 409
+        AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends those
+        Runs. An Agent whose model is no longer enabled moves to the default
+        one.
       type: object
       additionalProperties: false
       required: [byok]
@@ -194,7 +213,7 @@ components:
         byok:
           $ref: "#/components/schemas/ByokInput"
         force_terminate:
-          description: True ends running work on the Agents that run on this endpoint; absent means false.
+          description: True ends running work on the affected Agents; absent means false.
           type: boolean
     ByokSummary:
       description: >-
@@ -253,14 +272,19 @@ components:
           description: Whether this endpoint is the Computer's model source.
           type: boolean
         runtime_model:
-          description: The model an Agent selects to run on this endpoint.
+          description: >-
+            The ID an Agent selects to run on this endpoint's default model: a
+            provider that names the endpoint, a slash, and endpoint.model_id.
+            The same provider serves other_model_ids.
           type: string
           minLength: 1
           maxLength: 256
+        other_model_ids:
+          $ref: "#/components/schemas/ByokOtherModelIds"
         reasoning_effort:
           description: >-
-            Present only on the endpoint a save returns, and only when its model
-            needs a reasoning effort.
+            Present only on the endpoint a save returns, and only when its
+            default model needs a reasoning effort.
           $ref: "./domain.yaml#/components/schemas/AgentReasoningEffort"
         endpoint:
           $ref: "#/components/schemas/ByokSummary"

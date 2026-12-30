@@ -32,6 +32,8 @@ type modelSourceComputers struct {
 	// the Agents.
 	duringApply    func()
 	duringApplyCtx func(context.Context)
+	// duringSave runs while the Computer saves an endpoint.
+	duringSave func()
 }
 
 func (c *modelSourceComputers) LocalComputerModelSource(_ context.Context, _ roomagent.ModelSourceTarget) (nodeservicesinternal.ModelSourceStatus, error) {
@@ -77,6 +79,9 @@ func (c *modelSourceComputers) SaveLocalComputerByokEndpoint(_ context.Context, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.savedEndpoints = append(c.savedEndpoints, endpointID)
+	if c.duringSave != nil {
+		c.duringSave()
+	}
 	return c.status, nil
 }
 
@@ -676,4 +681,92 @@ func TestLocalComputerByokEndpointsMoveOnlyTheirOwnAgents(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Fatalf("switch naming two endpoints: %d %s", status, body)
 	}
+}
+
+// TestLocalComputerByokEndpointModelsMoveOnlyAgentsWithoutTheirModel covers one
+// endpoint that enables several models: which Agents a save waits for, and
+// which it moves to the endpoint's default model.
+func TestLocalComputerByokEndpointModelsMoveOnlyAgentsWithoutTheirModel(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	management := &runStoppingAgentManagement{recordingAgentManagement: &recordingAgentManagement{}}
+	const provider = "localmodels-byok/"
+	address, path, endpoint, protocol := "https://api.example.com", "/v1", "/chat/completions", nodeservicesinternal.ByokProtocolOpenaiChat
+	directPi := true
+	reported := func(model string, others ...string) nodeservicesinternal.ModelSourceStatus {
+		runtimeModel := provider + model
+		summary := nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true, BaseUrl: &address, Path: &path, Endpoint: &endpoint, Protocol: &protocol, ModelId: &model}
+		return nodeservicesinternal.ModelSourceStatus{
+			Mode: "byok", Runtime: "pi", RuntimeModel: runtimeModel, DirectPi: &directPi, Byok: summary,
+			ByokEndpoints: &[]nodeservicesinternal.ByokEndpointStatus{{Id: "default", Active: true, RuntimeModel: &runtimeModel, OtherModelIds: &others, Endpoint: summary}},
+		}
+	}
+	computers := &modelSourceComputers{status: reported("gpt", "deepseek", "old")}
+	env, alice := newModelSourceEnv(t, management, computers)
+	endpointPath := "/v0/tenants/" + acmeTenant + "/local-computers/" + fixtureComputerID + "/model-source/byok-endpoints/default"
+
+	agents := map[string]tenantAgentUpdateView{}
+	for name, model := range map[string]string{"OnDeepseek": "deepseek", "OnOld": "old"} {
+		status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": name, "instructions": "Keep work", "runtime": fixturePiRuntime(provider + model)}, "byok-models-create-"+name)
+		if status != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", name, status, body)
+		}
+		var created tenantAgentUpdateView
+		decode(t, body, &created)
+		agents[name] = created
+	}
+	const roomID, runID = "room_byok_models", "deepseek-run"
+	insertRuntimeRoomMembershipForAgent(t, env.pool, roomID, agents["OnDeepseek"].Actor.ID)
+	ensured, err := agentruntimestate.New(env.pool).EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: agents["OnDeepseek"].AgentManagementID, RoomID: roomID}, TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES($1,$2,'running',clock_timestamp())`, runID, ensured.Context.ContextKey); err != nil {
+		t.Fatal(err)
+	}
+	requireState := func(step, deepseek, old, run string) {
+		t.Helper()
+		var gotDeepseek, gotOld, gotRun string
+		if err := env.pool.QueryRow(t.Context(), `SELECT
+			(SELECT runtime_model FROM agent_registrations WHERE actor_id=$1),
+			(SELECT runtime_model FROM agent_registrations WHERE actor_id=$2),
+			(SELECT status FROM agent_local_runs WHERE run_id=$3)`,
+			agents["OnDeepseek"].Actor.ID, agents["OnOld"].Actor.ID, runID).Scan(&gotDeepseek, &gotOld, &gotRun); err != nil {
+			t.Fatal(err)
+		}
+		if gotDeepseek != provider+deepseek || gotOld != provider+old || gotRun != run {
+			t.Fatalf("%s: models %q and %q with run %q, want %q, %q and %q", step, gotDeepseek, gotOld, gotRun, deepseek, old, run)
+		}
+	}
+	saved := func(model string, others ...string) map[string]any {
+		return map[string]any{
+			"base_url": address, "path": path, "endpoint": endpoint, "protocol": protocol, "reuse_saved_key": true,
+			"model_id": model, "other_model_ids": others,
+		}
+	}
+
+	// The Agent whose model stays enabled keeps working through the save.
+	computers.duringSave = func() { computers.status = reported("gpt", "deepseek", "new") }
+	status, _, body := env.request(alice, http.MethodPut, endpointPath, map[string]any{"byok": saved("gpt", "deepseek", "new")}, "")
+	if status != http.StatusOK || !containsJSONText(body, `"updated_agent_count":1`) || !containsJSONText(body, `"terminated_run_count":0`) {
+		t.Fatalf("save that drops one model: %d %s", status, body)
+	}
+	requireState("dropped one model", "deepseek", "gpt", "running")
+
+	// A new key reaches every Agent on the endpoint, so the busy one blocks it.
+	computers.duringSave = nil
+	replaced := map[string]any{"byok": saved("gpt", "deepseek", "new")}
+	replaced["byok"].(map[string]any)["api_key"] = modelSourceTestAPIKey
+	saves := len(computers.savedEndpoints)
+	status, _, body = env.request(alice, http.MethodPut, endpointPath, replaced, "")
+	if status != http.StatusConflict || !containsJSONText(body, `"reason":"OnDeepseek"`) || len(computers.savedEndpoints) != saves {
+		t.Fatalf("new key while an Agent works: %d %s", status, body)
+	}
+	replaced["force_terminate"] = true
+	status, _, body = env.request(alice, http.MethodPut, endpointPath, replaced, "")
+	if status != http.StatusOK || !containsJSONText(body, `"terminated_run_count":1`) {
+		t.Fatalf("forced new key: %d %s", status, body)
+	}
+	requireState("new key", "deepseek", "gpt", "canceled")
 }

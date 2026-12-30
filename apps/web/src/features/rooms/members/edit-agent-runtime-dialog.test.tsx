@@ -1727,11 +1727,12 @@ describe("EditAgentRuntimeDialog", () => {
     ]);
   });
 
-  it("tells BYOK endpoints that serve the same model apart by host", async () => {
+  it("tells BYOK endpoints that serve the same models apart by host", async () => {
     const ids = [
       "localmodels-byok/vendor/model",
       "localmodels-byok-ep-0a1b2c3d/vendor/model",
     ] as const;
+    const others = ids.map((id) => id.replace("/model", "/other"));
     const endpoint = (host: string) => ({
       base_url: `https://${host}`,
       configured: true,
@@ -1754,6 +1755,7 @@ describe("EditAgentRuntimeDialog", () => {
                       index === 0 ? "one.example.com" : "two.example.com",
                     ),
                     id: index === 0 ? "default" : "0a1b2c3d",
+                    other_model_ids: ["vendor/other"],
                     runtime_model,
                   })),
                   mode: "byok",
@@ -1775,7 +1777,10 @@ describe("EditAgentRuntimeDialog", () => {
           localComputer("computer-old", "Old Mac", "online", {
             runtimes: [
               {
-                models: ids.map((id) => ({ id, label: "Vendor Model" })),
+                models: [...ids, ...others].map((id) => ({
+                  id,
+                  label: "Vendor Model",
+                })),
                 status: "ready",
                 type: "pi",
               },
@@ -1795,12 +1800,11 @@ describe("EditAgentRuntimeDialog", () => {
     });
 
     const list = await openSetting("Model");
-    expect(
-      await within(list).findByText("BYOK · vendor/model · two.example.com"),
-    ).toBeInTheDocument();
-    expect(
-      within(list).getByText("BYOK · vendor/model · one.example.com"),
-    ).toBeInTheDocument();
+    for (const model of ["vendor/model", "vendor/other"])
+      for (const host of ["one.example.com", "two.example.com"])
+        expect(
+          await within(list).findByText(`BYOK · ${model} · ${host}`),
+        ).toBeInTheDocument();
   });
 
   it("renders PolyStrata/llama.cpp engine pills, without quantization or running state, for dual-engine local Pi installs", async () => {

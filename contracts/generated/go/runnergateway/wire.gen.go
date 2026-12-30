@@ -943,15 +943,16 @@ func (CapabilityBrowserFailed) RequiredFields() []string {
 
 // ByokConfigInput mirrors the ByokConfigInput schema shape.
 type ByokConfigInput struct {
-	BaseURL       string  `json:"base_url"`
-	Path          string  `json:"path"`
-	Endpoint      string  `json:"endpoint"`
-	Protocol      string  `json:"protocol"`
-	APIKey        string  `json:"api_key,omitempty"`
-	ModelID       string  `json:"model_id,omitempty"`
-	ContextWindow *uint64 `json:"context_window,omitempty"`
-	Concurrency   *uint64 `json:"concurrency,omitempty"`
-	ReuseSavedKey *bool   `json:"reuse_saved_key,omitempty"`
+	BaseURL       string   `json:"base_url"`
+	Path          string   `json:"path"`
+	Endpoint      string   `json:"endpoint"`
+	Protocol      string   `json:"protocol"`
+	APIKey        string   `json:"api_key,omitempty"`
+	ModelID       string   `json:"model_id,omitempty"`
+	OtherModelIDs []string `json:"other_model_ids,omitempty"`
+	ContextWindow *uint64  `json:"context_window,omitempty"`
+	Concurrency   *uint64  `json:"concurrency,omitempty"`
+	ReuseSavedKey *bool    `json:"reuse_saved_key,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ByokConfigInput.
@@ -1002,6 +1003,7 @@ type ByokEndpointStatus struct {
 	ID              string      `json:"id"`
 	Active          bool        `json:"active"`
 	RuntimeModel    string      `json:"runtime_model,omitempty"`
+	OtherModelIDs   []string    `json:"other_model_ids,omitempty"`
 	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
 	Endpoint        ByokSummary `json:"endpoint"`
 }

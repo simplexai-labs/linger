@@ -1337,7 +1337,7 @@ error redaction. `byok_probe.go` reads the provider model list and checks
 connectivity. Use the full model ID, explicit context limits first, then
 listed limits including served `meta.n_ctx`. Never substitute a training
 limit. `byok_refresh.go` refreshes automatic limits outside the user turn.
-`byok_schema.go` checks standard structured output at save time only. Without
+`byok_schema.go` checks standard structured output only when a save checks a model. Without
 a result, calls use prompt-level schema instructions until the next save.
 Public and private endpoints get the same features. Only connection safety
 depends on the host: plain HTTP needs a loopback or private host, and the
@@ -1357,7 +1357,13 @@ source itself: saving the active endpoint keeps it active with the new model,
 and removing it leaves the Computer without a default model until the owner
 switches, while Agents on the other endpoints keep running. `model-source.json` records an active additional endpoint as mode
 `byok_endpoint`, so an older Computer ignores it instead of replacing it with
-`byok.json`. An endpoint whose file cannot be read stays listed as
+`byok.json`. An endpoint's file holds its default model in the fields older
+releases read and any further models in `other_models`, each with its own
+limits; they share the address, key and concurrency. A save checks the default
+model and the models not saved yet, at most four at a time, so a saved model
+that is down does not block a change to the others. A new address or key
+checks them all. A Computer enables at most 64 models across its endpoints, so
+that all of them fit Pi's catalog. An endpoint whose file cannot be read stays listed as
 unconfigured, so the owner can save it again or remove it. Computer 0.84.0
 reports `byok_endpoints` only to an Agent Service that advertises
 `multiple_byok_endpoints`.

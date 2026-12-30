@@ -1,4 +1,4 @@
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -29,6 +29,14 @@ export interface ByokComboboxOption {
   value: string;
 }
 
+/** Lets the field enable several options instead of holding one value. */
+export interface ByokComboboxSelection {
+  /** Adds the typed value when the owner presses Enter. */
+  onAdd: () => void;
+  onToggle: (value: string) => void;
+  values: readonly string[];
+}
+
 function matchesOption(option: ByokComboboxOption, query: string): boolean {
   return (
     option.value.toLowerCase().includes(query) ||
@@ -44,8 +52,9 @@ function ByokComboboxMenu({
   onChoose,
   onClose,
   options,
+  selectedValues,
+  several,
   triggerRef,
-  value,
 }: {
   focusOptionOnOpen: RefObject<boolean>;
   heading?: string;
@@ -54,8 +63,9 @@ function ByokComboboxMenu({
   onChoose: (value: string) => void;
   onClose: (focusTrigger?: boolean) => void;
   options: readonly ByokComboboxOption[];
+  selectedValues: readonly string[];
+  several: boolean;
   triggerRef: RefObject<HTMLDivElement | null>;
-  value: string;
 }) {
   const t = useT();
   const { popupRef, portalRoot, position, style, supportsPopover } =
@@ -102,6 +112,7 @@ function ByokComboboxMenu({
   return createPortal(
     <DropdownOptions
       aria-label={t(m.byokSuggestions, { label })}
+      aria-multiselectable={several || undefined}
       className="z-[100] m-0 rounded-xl border border-border/60 p-1.5 text-app-ink shadow-lg"
       data-select-portal=""
       data-side={position.side}
@@ -126,13 +137,18 @@ function ByokComboboxMenu({
               ? `${option.value || "-"} ${option.detail}`
               : option.value || "-"
           }
-          aria-selected={option.value === value}
+          aria-selected={selectedValues.includes(option.value)}
           className="rounded-lg px-2.5 py-2"
           key={option.value}
           labelClassName="w-full max-w-none!"
           onClick={() => onChoose(option.value)}
           role="option"
           tabIndex={-1}
+          trailing={
+            several && selectedValues.includes(option.value) ? (
+              <Icon icon={Tick02Icon} size={14} />
+            ) : undefined
+          }
         >
           <span className="block truncate font-mono text-xs leading-snug">
             {option.value || "-"}
@@ -170,6 +186,7 @@ export function ByokCombobox({
   open,
   options,
   placeholder,
+  selection,
   trailing,
   value,
 }: {
@@ -193,6 +210,7 @@ export function ByokCombobox({
   open: boolean;
   options: readonly ByokComboboxOption[];
   placeholder: string;
+  selection?: ByokComboboxSelection;
   value: string;
 }) {
   const t = useT();
@@ -218,6 +236,10 @@ export function ByokCombobox({
 
   function choose(next: string) {
     setFiltering(false);
+    if (selection) {
+      selection.onToggle(next);
+      return;
+    }
     onValueChange(next);
     closeMenu(true);
   }
@@ -240,7 +262,8 @@ export function ByokCombobox({
       if (isImeComposition(event)) return;
       // Enter settles the typed value rather than submitting the form.
       event.preventDefault();
-      onCommit?.();
+      if (selection) selection.onAdd();
+      else onCommit?.();
       closeMenu(false);
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
@@ -322,8 +345,9 @@ export function ByokCombobox({
           onChoose={choose}
           onClose={closeMenu}
           options={visibleOptions}
+          selectedValues={selection?.values ?? [value]}
+          several={selection !== undefined}
           triggerRef={rootRef}
-          value={value}
         />
       ) : null}
     </div>
