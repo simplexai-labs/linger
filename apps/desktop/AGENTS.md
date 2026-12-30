@@ -214,17 +214,19 @@ Gateway and runs Agents. The daemon exits with the app.
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.
-  A computer that has no `~/.linger/plugins` folder gets the official plugins
-  once: after import recovery, `seedOfficial()` refreshes the official catalog
-  and installs every listing this computer supports in the background, disabled,
-  through the same checks as a manual installation. Every Linger app on the
-  computer shares that folder, so the record is `~/.linger/official-plugins-seed.json`
-  beside it, not in `<userData>`. It keeps the settled IDs and whether seeding
-  completed, so an uninstalled plugin never returns and later catalog additions
-  are never installed. Only a failed download is retried on the next launch. An
-  existing plugins folder without a record, or an unreadable record, means no
-  seeding. Each installation takes its own turn in the queue, and `list` never
-  waits for it.
+  The official catalog can name plugins every user should have in
+  `preinstalled`, a list of IDs that its repository's `marketplace.json` owns.
+  A plugin cannot ask for this itself, and the field has no effect in any other
+  marketplace. At each launch, after import recovery, `preinstall()` reads the
+  official catalog in the background and installs the named plugins this
+  computer supports, disabled, through the same checks as a manual
+  installation. Each ID is installed once: `~/.linger/preinstalled-plugins.json`
+  keeps the settled IDs, so an uninstalled plugin never returns, while an ID
+  added to the catalog later still reaches existing users. The record sits
+  beside the plugins folder, not in `<userData>`, because every Linger app on
+  the computer shares that folder. Only a failed download is retried on the next
+  launch, and an unreadable record means no installation. `list` never waits
+  for an installation.
 - `src/main/local-plugins.ts` owns publication and recovery for both import
   paths. Check flat IDs with Computer. During updates keep the previous package
   in the hidden import stage until the new directory moves into place. At

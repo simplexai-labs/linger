@@ -85,6 +85,8 @@ const catalog = z
       .array(listed.nullable().catch(null))
       .max(1000)
       .transform((all) => all.filter((p) => p !== null)),
+    // A missing or unreadable list must not cost the rest of the catalog.
+    preinstalled: z.array(id).catch([]),
     withdrawn: z
       .array(z.object({ id, versions: z.array(version).min(1), reason: label }))
       .default([]),
@@ -117,7 +119,6 @@ const cachedSource = z.object({
   failed: z.boolean().optional(),
 });
 const maxSources = 32;
-const seedRecord = z.object({ completed: z.boolean(), settled: z.array(id) });
 // The Computer drops larger icons, so a publisher never lists one.
 const maxIconBytes = 16 * 1024;
 const maxSourceIconBytes = 2 * 1024 * 1024;
@@ -229,55 +230,48 @@ export class PluginMarketplace {
     return next;
   }
 
-  // Installs the official plugins once per computer and leaves them disabled.
-  // The record sits beside the plugins folder because every Linger app on this
-  // computer shares that folder. A folder without a record belongs to an owner
-  // who already manages plugins. An unreadable record throws, because guessing
-  // could bring back a plugin the owner uninstalled.
-  async seedOfficial(): Promise<void> {
+  // Installs each plugin the official catalog preinstalls once per computer and
+  // leaves it disabled. The record sits beside the plugins folder because every
+  // Linger app on this computer shares that folder. An unreadable record throws,
+  // because guessing could bring back a plugin the owner uninstalled.
+  async preinstall(): Promise<void> {
     const { pluginsDir, log } = this.#options;
     const file = path.join(
       path.dirname(pluginsDir),
-      "official-plugins-seed.json",
+      "preinstalled-plugins.json",
     );
-    const saved = await readJsonIfExists(file, (v) => seedRecord.parse(v));
-    if (saved ? saved.completed : existsSync(pluginsDir)) return;
-    const settled = new Set(saved?.settled);
-    const save = (completed: boolean) =>
-      writeJsonAtomic(file, { completed, settled: [...settled] });
-    await save(false);
-
+    const settled = new Set(
+      await readJsonIfExists(file, (value) => z.array(id).parse(value)),
+    );
     const repo = defaultMarketplace;
-    const listed = await this.run({ action: "refresh", repo }, () => {});
-    const source =
-      listed.ok && "state" in listed
-        ? listed.state.sources.find((s) => s.repo === repo)
-        : undefined;
-    if (!source?.catalog || source.failed)
-      throw new Error("Official catalog unavailable.");
-    const { plugins, release } = source.catalog;
-    let completed = true;
-    for (const plugin of plugins) {
-      const { id, version, sha256 } = plugin;
-      if (settled.has(id) || !supportsPlugin(plugin, platform)) continue;
+    const { plugins, preinstalled, release } = await this.#latest(repo);
+    const pending = plugins.filter(
+      (plugin) =>
+        preinstalled.includes(plugin.id) &&
+        !settled.has(plugin.id) &&
+        supportsPlugin(plugin, platform),
+    );
+    if (!pending.length) return;
+    // An installation must match the catalog this Desktop has saved.
+    await this.run({ action: "refresh", repo }, () => {});
+    for (const { id, version, sha256 } of pending) {
       const result = await this.run(
         { action: "install", repo, release, id, version, sha256 },
         () => {},
       );
       if (!result.ok)
-        log?.warn("plugin_marketplace.seed_failed", {
+        log?.warn("plugin_marketplace.preinstall_failed", {
           plugin_id: id,
           code: result.error,
           error: result.message,
         });
       // Only a download is worth another launch. A plugin that is already here
       // or that the installer refused stays the owner's choice.
-      if (result.ok || ["conflict", "failed"].includes(result.error))
-        settled.add(id);
-      else completed = false;
-      await save(false);
+      if (!result.ok && !["conflict", "failed"].includes(result.error))
+        continue;
+      settled.add(id);
+      await writeJsonAtomic(file, [...settled]);
     }
-    await save(completed);
   }
 
   async #download(

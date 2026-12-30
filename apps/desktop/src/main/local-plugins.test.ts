@@ -1393,15 +1393,6 @@ async function marketFixture() {
 }
 
 describe("marketplace installation", () => {
-  it("seeds the official catalog on a computer without a plugins folder", async () => {
-    const { list, options, target } = await marketFixture();
-    await new PluginMarketplace(options).seedOfficial();
-    expect(existsSync(path.join(target, "manifest.json"))).toBe(true);
-    expect(await list()).toMatchObject({
-      state: { installed: [{ id: "notes", repo: defaultMarketplace }] },
-    });
-  });
-
   it("normalizes GitHub sources and keeps the default subscription", async () => {
     const { repo, run, list, downloads } = await marketFixture();
     expect(await list()).toMatchObject({

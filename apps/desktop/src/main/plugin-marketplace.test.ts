@@ -28,16 +28,17 @@ const listing = (id: string, extra = {}) => ({
 
 // One computer. Each app has its own profile but shares the plugins folder.
 async function computer(...ids: string[]) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "seed-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "preinstall-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const pluginsDir = path.join(root, "plugins");
-  const record = path.join(root, "official-plugins-seed.json");
+  const record = path.join(root, "preinstalled-plugins.json");
   const requests: string[] = [];
   const state = {
     plugins: ids.map((id) => listing(id)),
+    preinstalled: undefined as unknown,
     offline: "",
     refused: "",
-    wait: Promise.resolve(),
+    hold: (_file: string) => Promise.resolve(),
   };
   const app = (profile = "stable") =>
     new PluginMarketplace({
@@ -46,7 +47,7 @@ async function computer(...ids: string[]) {
       fetch: async (input) => {
         const file = path.basename(String(input));
         requests.push(file);
-        await state.wait;
+        await state.hold(file);
         if (state.offline && file.startsWith(state.offline))
           throw new Error("offline");
         return file === "catalog.json"
@@ -55,6 +56,7 @@ async function computer(...ids: string[]) {
               name: "Official",
               release: "catalog-" + "a".repeat(40),
               plugins: state.plugins,
+              preinstalled: state.preinstalled,
             })
           : new Response(new Uint8Array(zip));
       },
@@ -74,84 +76,90 @@ async function computer(...ids: string[]) {
   return { app, has, pluginsDir, record, requests, state, uninstall };
 }
 
-it("seeds supported official plugins once for every app on the computer", async () => {
-  const { app, has, record, requests, state, uninstall } =
-    await computer("alpha");
+it("installs only the plugins the catalog preinstalls, once for every app on the computer", async () => {
+  const { app, has, record, state, uninstall } = await computer(
+    "partner",
+    "ordinary",
+  );
   state.plugins.push(
     listing("elsewhere", {
       platforms: [process.platform === "win32" ? "macos" : "windows"],
     }),
     listing("later-format", { manifest_version: 2 }),
   );
-  await app().seedOfficial();
-  expect(["alpha", "elsewhere", "later-format"].map(has)).toEqual([
-    true,
-    false,
-    false,
-  ]);
-  expect(JSON.parse(await readFile(record, "utf8"))).toEqual({
-    completed: true,
-    settled: ["alpha"],
-  });
+  state.preinstalled = ["partner", "elsewhere", "later-format", "unlisted"];
+  await app().preinstall();
+  expect(["partner", "ordinary", "elsewhere", "later-format"].map(has)).toEqual(
+    [true, false, false, false],
+  );
+  expect(JSON.parse(await readFile(record, "utf8"))).toEqual(["partner"]);
 
-  await uninstall("alpha");
-  state.plugins.push(listing("added-later"));
-  requests.length = 0;
-  await app().seedOfficial();
-  await app("canary").seedOfficial();
-  expect(requests).toEqual([]);
-  expect(["alpha", "added-later"].map(has)).toEqual([false, false]);
+  await uninstall("partner");
+  await app().preinstall();
+  await app("canary").preinstall();
+  expect(has("partner")).toBe(false);
+
+  state.preinstalled = ["partner", "ordinary"];
+  await app().preinstall();
+  expect(["partner", "ordinary"].map(has)).toEqual([false, true]);
 });
 
-it("leaves a computer alone when its owner already manages plugins or its record is unreadable", async () => {
-  const { app, pluginsDir, record, requests } = await computer("alpha");
-  await mkdir(pluginsDir);
-  await app().seedOfficial();
+it.each([undefined, [], "partner", [{ id: "partner" }]])(
+  "installs nothing and keeps the catalog when preinstalled is %j",
+  async (preinstalled) => {
+    const { app, has, requests, state } = await computer("partner");
+    state.preinstalled = preinstalled;
+    const marketplace = app();
+    await marketplace.preinstall();
+    expect(requests).toEqual(["catalog.json"]);
+    expect(has("partner")).toBe(false);
+    expect(
+      await marketplace.run({ action: "refresh" }, () => {}),
+    ).toMatchObject({
+      state: { sources: [{ catalog: { plugins: [{ id: "partner" }] } }] },
+    });
+  },
+);
+
+it("installs nothing when the record is unreadable", async () => {
+  const { app, record, requests, state } = await computer("partner");
+  state.preinstalled = ["partner"];
   await writeFile(record, "{");
-  await expect(app().seedOfficial()).rejects.toThrow();
+  await expect(app().preinstall()).rejects.toThrow();
   expect(requests).toEqual([]);
 });
 
 it("retries only failed downloads and settles a refused plugin", async () => {
-  const { app, has, requests, state, uninstall } = await computer(
-    "alpha",
-    "beta",
-    "gamma",
-  );
+  const { app, has, requests, state } = await computer("alpha", "beta");
+  state.preinstalled = ["alpha", "beta"];
   state.offline = "catalog";
-  await expect(app().seedOfficial()).rejects.toThrow("unavailable");
+  await expect(app().preinstall()).rejects.toThrow("offline");
 
-  Object.assign(state, { offline: "beta", refused: "gamma" });
-  await app().seedOfficial();
-  expect(["alpha", "beta", "gamma"].map(has)).toEqual([true, false, false]);
+  Object.assign(state, { offline: "alpha", refused: "beta" });
+  await app().preinstall();
+  expect(["alpha", "beta"].map(has)).toEqual([false, false]);
 
-  await uninstall("alpha");
   Object.assign(state, { offline: "", refused: "" });
   requests.length = 0;
-  await app().seedOfficial();
-  expect(["alpha", "beta", "gamma"].map(has)).toEqual([false, true, false]);
-  expect(requests.filter((file) => file.endsWith(".zip"))).toEqual([
-    "beta-1.0.0.zip",
-  ]);
-
-  requests.length = 0;
-  await app().seedOfficial();
-  expect(requests).toEqual([]);
+  await app().preinstall();
+  expect(["alpha", "beta"].map(has)).toEqual([true, false]);
+  expect(requests).not.toContain("beta-1.0.0.zip");
 });
 
-it("lists plugins while a download is still running", async () => {
-  const { app, has, requests, state } = await computer("alpha");
+it("lists plugins while a preinstall is still downloading", async () => {
+  const { app, has, requests, state } = await computer("partner");
+  state.preinstalled = ["partner"];
   let finish = () => {};
-  state.wait = new Promise((resolve) => (finish = resolve));
+  const held = new Promise<void>((resolve) => (finish = resolve));
   const marketplace = app();
-  const seeding = marketplace.seedOfficial();
-  await vi.waitFor(() => expect(requests).toEqual(["catalog.json"]));
+  state.hold = (file) => (file.endsWith(".zip") ? held : Promise.resolve());
+  const installing = marketplace.preinstall();
+  await vi.waitFor(() => expect(requests).toContain("partner-1.0.0.zip"));
   expect(await marketplace.run({ action: "list" }, () => {})).toMatchObject({
     ok: true,
     state: { installed: [] },
   });
-  expect(has("alpha")).toBe(false);
   finish();
-  await seeding;
-  expect(has("alpha")).toBe(true);
+  await installing;
+  expect(has("partner")).toBe(true);
 });
