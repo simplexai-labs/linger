@@ -7161,7 +7161,7 @@ export interface components {
       id: components["schemas"]["ByokEndpointId"];
       /** @description Whether this endpoint is the Computer's model source. */
       active: boolean;
-      /** @description The ID an Agent selects to run on this endpoint's default model: a provider that names the endpoint, a slash, and endpoint.model_id. The same provider serves other_model_ids. */
+      /** @description The ID an Agent selects to run on this endpoint's default model: the endpoint's provider, a slash, and endpoint.model_id. The provider is localmodels-byok for the default endpoint and localmodels-byok-ep-<id> for any other. It also serves other_model_ids. */
       runtime_model?: string;
       other_model_ids?: components["schemas"]["ByokOtherModelIds"];
       /** @description Present only on the endpoint a save returns, and only when its default model needs a reasoning effort. */

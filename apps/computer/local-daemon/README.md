@@ -1391,8 +1391,8 @@ reports `byok_endpoints` only to an Agent Service that advertises
   non-standard custom BYOK endpoint paths start a lightweight in-process Go
   loopback path-rewriter (`byok_proxy.go`, `127.0.0.1:0`, allowlisted paths,
   streaming flush). Saving BYOK does not unload loaded local models, and
-  switching to local mode preserves the saved BYOK provider and any custom-path
-  proxy so BYOK and local models coexist inside Pi. On startup,
+  switching to any other mode preserves every saved BYOK provider and
+  custom-path proxy, so BYOK and local models coexist inside Pi. On startup,
   `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
   and gateway fields from `model-source.json` in both BYOK and local modes,
   migrates Pi to `<state>/pi-home/.pi/agent` and starts the custom-path proxy

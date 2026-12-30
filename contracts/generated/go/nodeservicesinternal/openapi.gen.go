@@ -2868,7 +2868,7 @@ type ByokEndpointStatus struct {
 	OtherModelIds   *ByokOtherModelIds    `json:"other_model_ids,omitempty"`
 	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
 
-	// RuntimeModel The ID an Agent selects to run on this endpoint's default model: a provider that names the endpoint, a slash, and endpoint.model_id. The same provider serves other_model_ids.
+	// RuntimeModel The ID an Agent selects to run on this endpoint's default model: the endpoint's provider, a slash, and endpoint.model_id. The provider is localmodels-byok for the default endpoint and localmodels-byok-ep-<id> for any other. It also serves other_model_ids.
 	RuntimeModel *string `json:"runtime_model,omitempty"`
 }
 

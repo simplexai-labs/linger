@@ -242,10 +242,12 @@ func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
 		a.internalError(c, "project Local Computer model source", err)
 		return
 	}
-	replaced := savedByokEndpoint(before, endpointID)
-	unaffected := unaffectedByokModels(replaced, request.Byok)
+	scope := agentregistry.ModelSourceScope{
+		RuntimeType: string(httpapi.ModelSourceRuntimePi), ModelProvider: agentregistry.ByokEndpointProvider(endpointID),
+		UnaffectedModels: unaffectedByokModels(savedByokEndpoint(before, endpointID), request.Byok),
+	}
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
-	if !terminate && replaced.RuntimeModel != nil && !a.requireIdleAgents(c, computer, byokEndpointScope(*replaced.RuntimeModel, unaffected)) {
+	if !terminate && !a.requireIdleAgents(c, computer, scope) {
 		return
 	}
 	input, err := reencodeJSON[nodeservicesinternal.ByokInput](request.Byok)
@@ -268,7 +270,7 @@ func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
 		return
 	}
 	a.moveAgentsToModelSource(saveCtx, c, computer, public, agentregistry.ComputerRuntimeSwitch{
-		Scope:       byokEndpointScope(*saved.RuntimeModel, unaffected),
+		Scope:       scope,
 		RuntimeType: string(httpapi.ModelSourceRuntimePi), Model: *saved.RuntimeModel, ReasoningEffort: valueOrEmpty(saved.ReasoningEffort),
 		KeptModels: byokRuntimeModels(saved), TerminateWork: terminate,
 	})
@@ -601,15 +603,6 @@ func modelSourceSwitchScope(mode httpapi.ModelSourceMode, directPi bool) agentre
 		return agentregistry.ModelSourceScope{RuntimeType: string(httpapi.ModelSourceRuntimePi)}
 	}
 	return agentregistry.ModelSourceScope{}
-}
-
-// byokEndpointScope covers the Agents that use the saved endpoint serving
-// runtimeModel, whichever of its models they name, except unaffected ones.
-func byokEndpointScope(runtimeModel string, unaffected []string) agentregistry.ModelSourceScope {
-	provider, _, _ := strings.Cut(runtimeModel, "/")
-	return agentregistry.ModelSourceScope{
-		RuntimeType: string(httpapi.ModelSourceRuntimePi), ModelProvider: provider, UnaffectedModels: unaffected,
-	}
 }
 
 // byokRuntimeModels lists the models Agents can select on a saved endpoint, its

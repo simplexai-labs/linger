@@ -819,7 +819,8 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		expectedPiModel, snapshotMismatch = m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
 	}
 	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget)
-	if apply.Mode == "byok" && slot != defaultByokSlot && resolvedModel != returnedModel {
+	namesEndpoint := slot != defaultByokSlot || apply.ByokEndpointID != ""
+	if apply.Mode == "byok" && namesEndpoint && resolvedModel != returnedModel {
 		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_FAILED", Message: "The selected endpoint's model is unavailable.", Retryable: true}
 	}
 	if explicitLocalTarget {
@@ -896,12 +897,6 @@ func (m *ModelSource) stopByokProxyLocked(slot endpointSlot) {
 	delete(m.byokProxies, slot)
 }
 
-func (m *ModelSource) stopByokProxiesLocked() {
-	for slot := range m.byokProxies {
-		m.stopByokProxyLocked(slot)
-	}
-}
-
 func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	if m.library != nil {
 		m.library.UnloadAllLoaded(ctx)
@@ -930,8 +925,6 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 }
 
 func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
-	m.stopByokProxiesLocked()
-	_ = RemoveProxyByokPiProviders(m.stateDir)
 	targetRuntime := runtimeName
 	if targetRuntime == "" {
 		if overlay := ReadOverlay(m.stateDir); overlay != nil && overlay.Runtime != "" && overlay.Runtime != "pi" {

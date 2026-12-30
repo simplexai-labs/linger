@@ -936,7 +936,7 @@ func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.
 	}
 }
 
-func TestRemoveProxyByokPiProvidersClearsDanglingDefaultSettings(t *testing.T) {
+func TestRemovePiProvidersClearsDanglingDefaultSettings(t *testing.T) {
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
@@ -964,11 +964,11 @@ func TestRemoveProxyByokPiProvidersClearsDanglingDefaultSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := RemoveProxyByokPiProviders(stateDir); err != nil {
-		t.Fatalf("RemoveProxyByokPiProviders: %v", err)
+	if err := removePiProviders(stateDir, func(id string, _ piProviderEntry) bool { return id == byokPiProviderID }); err != nil {
+		t.Fatalf("removePiProviders: %v", err)
 	}
 	if providers := readManagedPiModels(piDir); len(providers) != 0 {
-		t.Fatalf("expected proxy BYOK provider removed, got %+v", providers)
+		t.Fatalf("expected BYOK provider removed, got %+v", providers)
 	}
 	settings := readManagedPiSettings(piDir)
 	if settings.DefaultProvider != "" || settings.DefaultModel != "" || settings.DefaultThinkingLevel != "" {

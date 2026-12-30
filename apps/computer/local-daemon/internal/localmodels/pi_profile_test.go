@@ -615,8 +615,8 @@ func TestSyncLocalPiProfilePreservesOversizedAndCorruptedModelsJSON(t *testing.T
 	if _, _, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions"); err == nil {
 		t.Fatal("WriteByokPiProfile succeeded on >512 KiB models.json, want error")
 	}
-	if err := RemoveProxyByokPiProviders(stateDir); err == nil {
-		t.Fatal("RemoveProxyByokPiProviders succeeded on >512 KiB models.json, want error")
+	if err := removePiProviders(stateDir, func(string, piProviderEntry) bool { return true }); err == nil {
+		t.Fatal("removePiProviders succeeded on >512 KiB models.json, want error")
 	}
 	gotOversized, err := os.ReadFile(modelsPath)
 	if err != nil || string(gotOversized) != oversized {

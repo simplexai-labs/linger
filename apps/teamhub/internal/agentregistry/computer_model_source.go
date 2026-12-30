@@ -45,6 +45,15 @@ func (s ModelSourceScope) covers(runtimeType, runtimeModel string) bool {
 // which is the one those Agents used.
 const legacyByokSentinel = "localmodels-byok"
 
+// ByokEndpointProvider names the Pi provider a Computer gives a saved BYOK
+// endpoint, also while it cannot read that endpoint's models.
+func ByokEndpointProvider(endpointID string) string {
+	if endpointID == "default" {
+		return legacyByokSentinel
+	}
+	return legacyByokSentinel + "-ep-" + endpointID
+}
+
 func isLegacyByokSentinelModel(model string) bool {
 	trimmed := strings.TrimSpace(model)
 	return trimmed == legacyByokSentinel || strings.HasSuffix(trimmed, "/"+legacyByokSentinel)

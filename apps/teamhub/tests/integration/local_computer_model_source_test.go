@@ -763,6 +763,16 @@ func TestLocalComputerByokEndpointModelsMoveOnlyAgentsWithoutTheirModel(t *testi
 	if status != http.StatusConflict || !containsJSONText(body, `"reason":"OnDeepseek"`) || len(computers.savedEndpoints) != saves {
 		t.Fatalf("new key while an Agent works: %d %s", status, body)
 	}
+	// So does repairing an endpoint whose models the Computer cannot read.
+	unreadable := reported("gpt")
+	unreadable.ByokEndpoints = &[]nodeservicesinternal.ByokEndpointStatus{{Id: "default", Active: true}}
+	computers.status = unreadable
+	status, _, body = env.request(alice, http.MethodPut, endpointPath, replaced, "")
+	if status != http.StatusConflict || !containsJSONText(body, `"reason":"OnDeepseek"`) || len(computers.savedEndpoints) != saves {
+		t.Fatalf("repair while an Agent works: %d %s", status, body)
+	}
+
+	computers.duringSave = func() { computers.status = reported("gpt", "deepseek", "new") }
 	replaced["force_terminate"] = true
 	status, _, body = env.request(alice, http.MethodPut, endpointPath, replaced, "")
 	if status != http.StatusOK || !containsJSONText(body, `"terminated_run_count":1`) {

@@ -1176,26 +1176,6 @@ func specAllowsThinkingLevel(efforts []string, level string) bool {
 	return false
 }
 
-// RemoveProxyByokPiProviders removes the loopback-proxy-backed BYOK entries
-// from pi-home/.pi/agent/models.json once the in-process BYOK proxies have
-// stopped so Pi is never directed at a closed loopback port. Direct upstream
-// BYOK entries are left intact.
-func RemoveProxyByokPiProviders(stateDir string) error {
-	return removePiProviders(stateDir, func(id string, entry piProviderEntry) bool {
-		if !isByokPiProvider(id) || isHostedPiProvider(id) {
-			return false
-		}
-		creds, credErr := loadEndpointCredentials(stateDir, slotOfModel(id))
-		if credErr == nil && creds != nil {
-			if _, _, direct := DirectPiByokTarget(*creds); direct {
-				return false
-			}
-		}
-		_, loopback := parseLoopbackHTTPURL(entry.BaseURL, true)
-		return loopback
-	})
-}
-
 func removePiProviders(stateDir string, remove func(string, piProviderEntry) bool) error {
 	piDir := ManagedPiDir(stateDir)
 	if piDir == "" {

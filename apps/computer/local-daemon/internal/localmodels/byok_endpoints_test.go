@@ -278,6 +278,23 @@ func TestDefaultByokProviderRunsWithoutSavedCredentials(t *testing.T) {
 
 // Each custom path needs its own loopback proxy, so an Agent on one endpoint
 // keeps its connection while another endpoint is used, edited or removed.
+// callAsPi sends the request Pi would send to one provider of its profile.
+func callAsPi(t *testing.T, state, providerID string) {
+	t.Helper()
+	entry := readManagedPiModels(ManagedPiDir(state))[providerID]
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, entry.BaseURL+"/chat/completions", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+entry.APIKey)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Errorf("%s: %v", providerID, err)
+		return
+	}
+	_ = response.Body.Close()
+}
+
 func TestCustomPathByokEndpointsRunSideBySide(t *testing.T) {
 	origin, requests := byokServer(t, "key-a", "key-b")
 	state := t.TempDir()
@@ -290,17 +307,7 @@ func TestCustomPathByokEndpointsRunSideBySide(t *testing.T) {
 	requests()
 	call := func(id string) string {
 		t.Helper()
-		entry := readManagedPiModels(ManagedPiDir(state))["localmodels-byok-ep-"+id]
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, entry.BaseURL+"/chat/completions", strings.NewReader("{}"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+entry.APIKey)
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			return err.Error()
-		}
-		_ = response.Body.Close()
+		callAsPi(t, state, "localmodels-byok-ep-"+id)
 		return strings.Join(requests(), ",")
 	}
 	for id, key := range map[string]string{endpointA: "key-a", endpointB: "key-b"} {
@@ -363,6 +370,59 @@ func TestSaveByokEndpointRefusesWhatStatusOrAgentsCannotHold(t *testing.T) {
 
 // TeamHub moves Agents to what a save returns, so a model the refreshed
 // catalog lacks must not come back as another endpoint's model.
+func TestSwitchingSourcesKeepsEveryCustomPathEndpoint(t *testing.T) {
+	origin, requests := byokServer(t, "key-default", "key-a")
+	state := t.TempDir()
+	source := newEndpointSource(t, state)
+	for id, key := range map[string]string{"default": "key-default", endpointA: "key-a"} {
+		input := hostedInput(origin, key)
+		input.Endpoint = "/custom/" + id
+		saveEndpoint(t, source, id, input)
+	}
+	for _, apply := range []ModelSourceApply{
+		{Mode: "subscription", Runtime: "claude"},
+		{Mode: "byok", ByokEndpointID: "default"},
+		{Mode: "subscription", Runtime: "claude"},
+		{Mode: "byok", ByokEndpointID: endpointA},
+	} {
+		if _, err := source.Apply(t.Context(), apply); err != nil {
+			t.Fatal(err)
+		}
+		requests()
+		callAsPi(t, state, "localmodels-byok")
+		callAsPi(t, state, "localmodels-byok-ep-"+endpointA)
+		if got, want := requests(), []string{"/v1/custom/default key-default", "/v1/custom/" + endpointA + " key-a"}; !slices.Equal(got, want) {
+			t.Errorf("after switching to %s %s reached %q, want %q", apply.Mode, apply.ByokEndpointID, got, want)
+		}
+	}
+}
+
+func TestSwitchToSavedByokEndpointNeverPicksAnotherModel(t *testing.T) {
+	origin, _ := byokServer(t, "key-default", "key-a")
+	selectors := map[string]string{
+		"default": "localmodels-byok/" + testModel,
+		endpointA: "localmodels-byok-ep-" + endpointA + "/" + testModel,
+	}
+	hidden := ""
+	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), OnApplied: func(context.Context) map[string][]RuntimeModelOption {
+		var offered []RuntimeModelOption
+		for _, selector := range selectors {
+			if selector != hidden {
+				offered = append(offered, RuntimeModelOption{ID: selector, IsDefault: true})
+			}
+		}
+		return map[string][]RuntimeModelOption{"pi": offered}
+	}})
+	defer source.Close()
+	saveEndpoint(t, source, "default", hostedInput(origin, "key-default"))
+	saveEndpoint(t, source, endpointA, hostedInput(origin, "key-a"))
+	for id, selector := range selectors {
+		hidden = selector
+		_, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", ByokEndpointID: id})
+		requireErrorCode(t, err, "MODEL_SOURCE_FAILED")
+	}
+}
+
 func TestSaveByokEndpointReportsWhatAgentsCanSelect(t *testing.T) {
 	origin, _ := byokServer(t, "key")
 	selector := "localmodels-byok-ep-" + endpointA + "/" + testModel
