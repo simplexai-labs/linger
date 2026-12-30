@@ -39,7 +39,15 @@ function partsFor(session: Session): Part[] {
   return parts;
 }
 
-function PairingQr({ name, value }: { name: string; value: string }) {
+function PairingQr({
+  canCopy,
+  name,
+  value,
+}: {
+  canCopy: boolean;
+  name: string;
+  value: string;
+}) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -50,7 +58,7 @@ function PairingQr({ name, value }: { name: string; value: string }) {
   return (
     <>
       <QrCodeGraphic label={t(messages.qrAlt, { name })} value={value} />
-      {safeLink(value) ? (
+      {canCopy && safeLink(value) ? (
         <Button
           tone="ghost"
           size="compact"
@@ -185,7 +193,16 @@ export function ChannelPairingView({ session, ...actions }: ViewProps) {
         switch (part.type) {
           case "qr":
             return part.value ? (
-              <PairingQr key={key} name={name} value={part.value} />
+              <PairingQr
+                key={key}
+                name={name}
+                value={part.value}
+                // A local plugin also sends a link when its code can be opened.
+                canCopy={
+                  !session.provider.startsWith("plugin.") ||
+                  parts.some((p) => p.type === "link" && p.value === part.value)
+                }
+              />
             ) : null;
           case "link": {
             const url = safeLink(part.value);

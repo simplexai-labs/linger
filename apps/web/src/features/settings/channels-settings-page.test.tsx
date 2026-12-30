@@ -274,6 +274,63 @@ describe("ChannelsSettingsPage", () => {
     }
   });
 
+  it.each([
+    {
+      name: "a code only for scanning",
+      parts: [{ type: "qr", value: "https://example.org/pair" }],
+      copy: 0,
+    },
+    {
+      name: "a code with a link",
+      parts: [
+        { type: "qr", value: "https://example.org/pair" },
+        { type: "link", value: "https://example.org/pair" },
+      ],
+      copy: 1,
+    },
+  ])(
+    "offers what a local plugin supports for $name",
+    async ({ parts, copy }) => {
+      const provider = "plugin.demo.chat";
+      const session = {
+        pairing_id: "pair_demo",
+        provider,
+        status: "waiting",
+        challenge: { type: "view", components: parts },
+      };
+      const api = {
+        GET: vi.fn(async (path: string) => ({
+          data: path.includes("/pairings/")
+            ? session
+            : { available: true, supported_providers: [], bindings: [] },
+        })),
+        POST: vi.fn(async () => ({ data: session })),
+      };
+      renderPage(api, "/t/test/settings/channels", [
+        {
+          computer_id: "mac",
+          status: "online",
+          local_plugins: [
+            {
+              id: "demo",
+              source: "local",
+              enabled: true,
+              fingerprint: "demo-fp",
+              channels: [{ id: "chat", name: "Demo", status: "pairable" }],
+            },
+          ],
+        },
+      ]);
+      const toggle = await screen.findByRole("switch", { name: "Use Demo" });
+      await waitFor(() => expect(toggle).toBeEnabled());
+      fireEvent.click(toggle);
+      await screen.findByRole("img", { name: "Demo pairing QR code" });
+      expect(
+        screen.queryAllByRole("button", { name: "Copy link" }),
+      ).toHaveLength(copy);
+    },
+  );
+
   it("renders an unknown server plugin and its browser challenge without opening it automatically", async () => {
     const api = {
       GET: vi.fn(async () => ({

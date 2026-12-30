@@ -154,7 +154,9 @@ on each `channel/pair` call. The client renders components in order. For example
 
 Use one to eight components. A `qr` takes the QR payload in `value` (up to
 2048 bytes). A `link` takes an HTTPS URL without credentials. The host shows
-the destination and waits for a click. A `notice` displays plain text from
+the destination and waits for a click. Add a `link` with the same `value` as a
+`qr` when the owner can also open that address. Without it, the host offers the
+code only for scanning. A `notice` displays plain text from
 `label`, an optional prominent `value` and optional `tone` of `info` or `error`.
 Components and options can override their default label with a
 `translations` map keyed by locale (for example `{"es":"Continuar"}`).
