@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -14,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
@@ -417,6 +420,9 @@ func TestProactiveRoutinesEventsAndListeners(t *testing.T) {
 	}
 	poll() // continue from the persisted page, not from the mailbox tip
 	waitUntil("second page was not judged", func() bool { return judgedMail() == 2 })
+	if countRows(t, env, `SELECT count(*) FROM river_job WHERE kind='proactive.event' AND args->'event'->>'state'='m1'`) != 1 {
+		t.Fatal("the second page routed the first page's message again")
+	}
 	if countRows(t, env, `SELECT count(*) FROM room_routine_listeners WHERE id=$1 AND poll_cursor::jsonb->>'v'='102' AND NOT (poll_cursor::jsonb ? 'page_token')`, bindingID) != 1 {
 		t.Fatal("last page did not advance history checkpoint")
 	}
@@ -538,6 +544,61 @@ func TestProactiveRoutinesEventsAndListeners(t *testing.T) {
 	waitUntil("the listener of a disconnected app was not deleted", func() bool {
 		return countRows(t, env, `SELECT count(*) FROM room_routine_listeners WHERE connection_id='connection_alice_gmail'`) == 0
 	})
+}
+
+func TestListenerClaimsEachEventOnceAcrossWorkerRestarts(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	env, _, _ := newAnotherMeEnv(t)
+	agent := connectAnotherMeComputer(t, env, acmeTenant, "actor_acme_alice")
+	seedExternalConnection(t, ctx, env.pool, "mail", "account_alice", "gmail", "active")
+	grant := reminder.GrantReference{ID: "grant_mail", Revision: 1, ConnectionID: "mail", AgentActorID: agent, TenantID: acmeTenant}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO external_connection_agent_grants(id,connection_id,tenant_id,agent_actor_id,represented_human_actor_id,status)
+		VALUES($1,$2,$3,$4,'actor_acme_alice','active')`, grant.ID, grant.ConnectionID, grant.TenantID, agent); err != nil {
+		t.Fatal(err)
+	}
+	judge := func(context.Context, proactive.EventJudgeRequest) (string, error) { return "Review the event", nil }
+	if err := proactive.New(env.pool, judge, nil).SweepListeners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(pending ...reminder.ListenerEvent) {
+		t.Helper()
+		cursor, err := json.Marshal(map[string]any{"grant": grant, "v": "102", "pending": pending})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var binding string
+		if err := env.pool.QueryRow(ctx, `UPDATE room_routine_listeners SET poll_cursor=$1 WHERE connection_id=$2 RETURNING id`, string(cursor), grant.ConnectionID).Scan(&binding); err != nil {
+			t.Fatal(err)
+		}
+		args := reminder.PollArgs{BindingID: binding}
+		if err := pgx.BeginFunc(ctx, env.pool, func(tx pgx.Tx) error { return jobs.InsertTx(ctx, tx, args, nil) }); err != nil {
+			t.Fatal(err)
+		}
+		// Each poll starts fresh workers with only the database carrying state forward.
+		if err := runJobsOnce(ctx, env.pool, func(workers *river.Workers) {
+			reminder.AddListenerJobWorkers(workers, reminder.New(env.pool), nil, proactive.RouteListenerEvents, slog.Default(), func() bool { return true })
+			proactive.AddEventWorker(workers, proactive.New(env.pool, judge, nil), slog.Default())
+		}, args.Kind(), proactive.EventArgs{}.Kind()); err != nil {
+			t.Fatal(err)
+		}
+		if countRows(t, env, `SELECT count(*) FROM room_routine_listeners WHERE id=$1 AND poll_cursor::jsonb->>'v'='102' AND NOT (poll_cursor::jsonb ? 'pending')`, binding) != 1 {
+			t.Fatal("poll did not drain the pending events and preserve the checkpoint")
+		}
+		receipts := countRows(t, env, `SELECT count(*) FROM routine_event_deliveries`)
+		routed := countRows(t, env, `SELECT count(*) FROM river_job WHERE kind='proactive.event'`)
+		wakes := countRows(t, env, `SELECT count(*) FROM proactive_pending_wakes WHERE source='event'`)
+		if receipts != 1 || routed != 1 || wakes != 1 {
+			t.Fatalf("expected one delivery, got receipts=%d routed=%d wakes=%d", receipts, routed, wakes)
+		}
+	}
+	mail := reminder.ListenerEvent{Source: "gmail", EventID: "m1", MessageID: "m1", Subject: "First copy"}
+	duplicate := mail
+	duplicate.Subject = "Updated copy" // Different job arguments defeat River's own deduplication.
+	poll(mail, duplicate)
+	poll(duplicate)
+	poll(reminder.ListenerEvent{Source: "gmail", MessageID: "m2", Subject: "Missing ID"},
+		reminder.ListenerEvent{Source: "gmail", EventID: " \t", MessageID: "m3", Subject: "Blank ID"})
 }
 
 // TestProactiveAutoRemindersSwitchRemovesAndRestoresTheListener turns a
@@ -770,7 +831,7 @@ func fakeComposioGmail(t *testing.T) (*httptest.Server, *fakeGmailMailbox) {
 				if params["startHistoryId"] != "102" {
 					ids, next := []string{"deleted", "m1"}, "page2"
 					if params["pageToken"] == "page2" {
-						ids, next = []string{"m2"}, ""
+						ids, next = []string{"m1", "m2"}, "" // Pages overlap at m1.
 					}
 					added := []any{}
 					for _, id := range ids {

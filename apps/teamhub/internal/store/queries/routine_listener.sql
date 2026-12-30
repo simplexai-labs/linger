@@ -83,18 +83,10 @@ WHERE delegation.connection_id=sqlc.arg(connection_id)::text
   AND conn.status='active'
 FOR SHARE OF delegation, conn, registration;
 
--- name: GetRoutineEventDelivery :one
-SELECT routine_id, source, upstream_event_id, created_at
-FROM routine_event_deliveries
-WHERE routine_id=sqlc.arg(routine_id)::text
-  AND source=sqlc.arg(source)::text
-  AND upstream_event_id=sqlc.arg(upstream_event_id)::text;
-
--- name: InsertRoutineEventDelivery :one
+-- name: ClaimRoutineEventDelivery :execrows
 INSERT INTO routine_event_deliveries (
     routine_id, source, upstream_event_id
 ) VALUES (
     sqlc.arg(routine_id), sqlc.arg(source), sqlc.arg(upstream_event_id)
 )
-ON CONFLICT (routine_id, source, upstream_event_id) DO NOTHING
-RETURNING routine_id;
+ON CONFLICT (routine_id, source, upstream_event_id) DO NOTHING;

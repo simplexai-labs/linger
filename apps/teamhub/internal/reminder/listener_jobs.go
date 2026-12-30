@@ -334,7 +334,7 @@ func (s *Service) delayPoll(ctx context.Context, bindingID string, delay time.Du
 	})
 }
 
-// commitPoll routes the new events, writes their dedup rows, and advances the
+// commitPoll claims new events, routes them, and advances the
 // cursor in one transaction. Nothing is routed once the Routine lost its
 // connection or grant during the read.
 func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListener, record store.RoomReminder, cursor pollCursor, nextAt time.Time, shown []ListenerEvent, router EventRouter) error {
@@ -363,25 +363,24 @@ func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListe
 		return nil
 	}
 
-	pending := shown[:0]
+	claimed := shown[:0]
 	for _, event := range shown {
-		if event.EventID == "" {
-			pending = append(pending, event)
+		if strings.TrimSpace(event.EventID) == "" {
+			slog.WarnContext(ctx, "routine.listener_event_skipped", "binding_id", binding.ID, "source", binding.Kind, "reason", "missing_event_id")
 			continue
 		}
-		_, derr := queries.GetRoutineEventDelivery(ctx, store.GetRoutineEventDeliveryParams{
+		rows, err := queries.ClaimRoutineEventDelivery(ctx, store.ClaimRoutineEventDeliveryParams{
 			RoutineID: record.ID, Source: event.Source, UpstreamEventID: event.EventID,
 		})
-		if errors.Is(derr, pgx.ErrNoRows) {
-			pending = append(pending, event)
-			continue
+		if err != nil {
+			return err
 		}
-		if derr != nil {
-			return derr
+		if rows > 0 {
+			claimed = append(claimed, event)
 		}
 	}
-	if len(pending) > 0 {
-		if err := routeListenerEventsTx(ctx, tx, queries, record, pending, router); err != nil {
+	if len(claimed) > 0 {
+		if err := router(ctx, tx, record, claimed); err != nil {
 			return err
 		}
 	}

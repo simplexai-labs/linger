@@ -336,6 +336,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   transition day must not shift the scheduled hour or weekday on later dates.
   Daily Routines advance to a later occurrence even when a midnight gap
   normalizes the scheduled slot onto the preceding local date.
+- Listener polls claim each (Routine, source, upstream event ID) before routing.
+  Receipts, routed jobs and the cursor commit together. A blank event ID has
+  no reliable replay identity across providers, so the poll logs
+  `missing_event_id` and skips it without blocking the cursor.
 
 - Room input acceptance: Runtime State validates canonical
   conversation/targeted agent_runtime inputs atomically with Local Run and cursor.

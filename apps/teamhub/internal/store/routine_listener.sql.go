@@ -30,6 +30,29 @@ func (q *Queries) AdvanceRoutineListenerPoll(ctx context.Context, arg AdvanceRou
 	return err
 }
 
+const claimRoutineEventDelivery = `-- name: ClaimRoutineEventDelivery :execrows
+INSERT INTO routine_event_deliveries (
+    routine_id, source, upstream_event_id
+) VALUES (
+    $1, $2, $3
+)
+ON CONFLICT (routine_id, source, upstream_event_id) DO NOTHING
+`
+
+type ClaimRoutineEventDeliveryParams struct {
+	RoutineID       string `json:"routine_id"`
+	Source          string `json:"source"`
+	UpstreamEventID string `json:"upstream_event_id"`
+}
+
+func (q *Queries) ClaimRoutineEventDelivery(ctx context.Context, arg ClaimRoutineEventDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimRoutineEventDelivery, arg.RoutineID, arg.Source, arg.UpstreamEventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const delayRoutineListenerPoll = `-- name: DelayRoutineListenerPoll :exec
 UPDATE room_routine_listeners
 SET poll_next_at=$1::timestamptz,
@@ -126,32 +149,6 @@ func (q *Queries) GetRoomRoutineListener(ctx context.Context, id string) (RoomRo
 	return i, err
 }
 
-const getRoutineEventDelivery = `-- name: GetRoutineEventDelivery :one
-SELECT routine_id, source, upstream_event_id, created_at
-FROM routine_event_deliveries
-WHERE routine_id=$1::text
-  AND source=$2::text
-  AND upstream_event_id=$3::text
-`
-
-type GetRoutineEventDeliveryParams struct {
-	RoutineID       string `json:"routine_id"`
-	Source          string `json:"source"`
-	UpstreamEventID string `json:"upstream_event_id"`
-}
-
-func (q *Queries) GetRoutineEventDelivery(ctx context.Context, arg GetRoutineEventDeliveryParams) (RoutineEventDelivery, error) {
-	row := q.db.QueryRow(ctx, getRoutineEventDelivery, arg.RoutineID, arg.Source, arg.UpstreamEventID)
-	var i RoutineEventDelivery
-	err := row.Scan(
-		&i.RoutineID,
-		&i.Source,
-		&i.UpstreamEventID,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const insertRoomRoutineListener = `-- name: InsertRoomRoutineListener :one
 INSERT INTO room_routine_listeners (
     id, tenant_id, room_id, routine_id, ordinal, kind, connection_id,
@@ -206,29 +203,6 @@ func (q *Queries) InsertRoomRoutineListener(ctx context.Context, arg InsertRoomR
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const insertRoutineEventDelivery = `-- name: InsertRoutineEventDelivery :one
-INSERT INTO routine_event_deliveries (
-    routine_id, source, upstream_event_id
-) VALUES (
-    $1, $2, $3
-)
-ON CONFLICT (routine_id, source, upstream_event_id) DO NOTHING
-RETURNING routine_id
-`
-
-type InsertRoutineEventDeliveryParams struct {
-	RoutineID       string `json:"routine_id"`
-	Source          string `json:"source"`
-	UpstreamEventID string `json:"upstream_event_id"`
-}
-
-func (q *Queries) InsertRoutineEventDelivery(ctx context.Context, arg InsertRoutineEventDeliveryParams) (string, error) {
-	row := q.db.QueryRow(ctx, insertRoutineEventDelivery, arg.RoutineID, arg.Source, arg.UpstreamEventID)
-	var routine_id string
-	err := row.Scan(&routine_id)
-	return routine_id, err
 }
 
 const listDueListenerPolls = `-- name: ListDueListenerPolls :many
