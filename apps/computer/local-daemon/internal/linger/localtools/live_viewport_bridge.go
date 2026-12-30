@@ -527,7 +527,7 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
-	if len(jpegBytes) == 0 || width < 1 || height < 1 || len(jpegBytes) > liveViewportMaxFrameBytes {
+	if len(jpegBytes) == 0 || width < 1 || height < 1 || len(jpegBytes) > liveViewportMaxFrameBytes || op.viewportPageGen.Load() != captureGen {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}

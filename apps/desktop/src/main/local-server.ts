@@ -54,8 +54,10 @@ import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import {
+  ensureBrowserTakeoverBridgeEnv,
   loadInstance,
   privateDirectory,
+  type BrowserTakeoverBridgeEnv,
 } from "@linger/local-installation/instance";
 import { readDocumentPreviewSettings } from "@linger/local-installation/native-document-preview";
 import {
@@ -3608,6 +3610,41 @@ export class LocalServerModule implements Module {
       );
     }
     return new Set([`http://127.0.0.1:${settings.httpPort}`]);
+  }
+
+  /**
+   * Returns the private browser-takeover / live-viewport IPC endpoint (Unix
+   * socket on macOS/Linux, Named Pipe on Windows) and shared secret for this
+   * Desktop app's active local TeamHub instance, or `undefined` on unsupported
+   * platforms, when no local instance exists, or when `serverUrl` points to a
+   * different origin.
+   */
+  async browserTakeoverBridgeEnv(
+    serverUrl?: string,
+  ): Promise<BrowserTakeoverBridgeEnv | undefined> {
+    if (
+      process.platform !== "darwin" &&
+      process.platform !== "linux" &&
+      process.platform !== "win32"
+    ) {
+      return undefined;
+    }
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    if (!instance?.root) return undefined;
+    if (serverUrl) {
+      try {
+        if (new URL(serverUrl).origin !== new URL(instance.origin).origin) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return ensureBrowserTakeoverBridgeEnv(instance.root);
   }
 
   /**

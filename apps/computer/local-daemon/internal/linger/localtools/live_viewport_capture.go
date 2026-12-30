@@ -161,7 +161,7 @@ func encodeLiveViewportImage(img image.Image, maxWidth, quality int) ([]byte, in
 	bounds := img.Bounds()
 	width := bounds.Dx()
 	height := bounds.Dy()
-	if width < 1 || height < 1 || width > 8192 || height > 8192 {
+	if width < 1 || height < 1 || width > maxWindowCaptureDim || height > maxWindowCaptureDim {
 		return nil, 0, 0, errors.New("invalid image frame dimensions")
 	}
 	if maxWidth <= 0 {
@@ -196,7 +196,7 @@ func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int,
 		return normalizeLiveViewportJPEG(raw, maxWidth, quality)
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8192 || cfg.Height > 8192 {
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxWindowCaptureDim || cfg.Height > maxWindowCaptureDim {
 		return nil, 0, 0, errors.New("invalid image frame")
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
@@ -208,7 +208,7 @@ func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int,
 
 func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
 	dim, err := jpeg.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || dim.Width < 1 || dim.Height < 1 || dim.Width > 8192 || dim.Height > 8192 {
+	if err != nil || dim.Width < 1 || dim.Height < 1 || dim.Width > maxWindowCaptureDim || dim.Height > maxWindowCaptureDim {
 		return nil, 0, 0, errors.New("invalid jpeg frame")
 	}
 	if dim.Width <= maxWidth && len(raw) <= liveViewportMaxFrameBytes {

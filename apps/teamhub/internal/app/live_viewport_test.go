@@ -203,3 +203,28 @@ func TestPrepareLiveViewportResponseSingleLookupAndNormalization(t *testing.T) {
 		}
 	})
 }
+
+func TestValidWindowsTakeoverPipeName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"valid 32-hex pipe", `\\.\pipe\linger-bt-0123456789abcdef0123456789abcdef`, true},
+		{"valid 16-hex pipe", `\\.\pipe\linger-bt-0123456789abcdef`, true},
+		{"valid 64-hex pipe", `\\.\pipe\linger-bt-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`, true},
+		{"reject unix path", "/tmp/lgr-bt-1234567890ab/s", false},
+		{"reject unrelated pipe", `\\.\pipe\unrelated-service`, false},
+		{"reject uppercase hex", `\\.\pipe\linger-bt-0123456789ABCDEF0123456789abcdef`, false},
+		{"reject too short", `\\.\pipe\linger-bt-0123456789abcde`, false},
+		{"reject traversal", `\\.\pipe\linger-bt-0123456789abcdef\..\sibling`, false},
+		{"reject remote host pipe", `\\remotehost\pipe\linger-bt-0123456789abcdef`, false},
+		{"reject empty", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validWindowsTakeoverPipeName(tc.input); got != tc.want {
+				t.Errorf("validWindowsTakeoverPipeName(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
