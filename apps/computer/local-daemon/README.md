@@ -1612,11 +1612,13 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   equal), and the summary of a long Run keeps the latest requests, Task ids,
   produced files and the next step however the compaction started. For small
   context windows (`<= 65536` tokens), `registerCompactionGuard` also appends
-  `SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS`, monotonically lowers compaction
-  thinking via `resolveCompactionThinkingLevel` (respecting `thinkingLevelMap`
-  and `compat.thinkingFormat` without ever upgrading a lower level), and caps
+  `SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS`, and on the standard
+  (non-local) path monotonically lowers compaction thinking via
+  `resolveCompactionThinkingLevel` (respecting `thinkingLevelMap` and
+  `compat.thinkingFormat` without ever upgrading a lower level) and caps
   compaction output tokens proportionally via `resolveCompactionMaxTokens`
-  (leaving `> 65536` models untouched). A UI loop
+  (leaving `> 65536` models untouched; managed local models use the dedicated
+  Group C/Group B policy below). A UI loop
   compacted without a model request (`buildZeroLlmUiCompaction`) asks for no
   summary and is left as it is. On small context windows (`<= 65536` tokens),
   `registerSmallWindowToolOutputGuard` (`tools/pi-tool-output-guard.mjs`) also
@@ -1651,7 +1653,41 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Pre-run and mid-run transient compaction failures and post-run `threshold` or
   clean-reply `overflow` checks cancel cleanly without emitting a failure status
   or aborting, whereas post-run `overflow` failures after an error/`length`
-  reply emit `linger.compaction_failure` with `abortRequested: false`. Across
+  reply emit `linger.compaction_failure` with `abortRequested: false`. For
+  managed local models (`isLocalManagedModel`, excluding cloud,
+  `localmodels-byok`, and self-hosted `localmodels-byok-*` endpoints),
+  `registerCompactionGuard` delegates to
+  `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs`. Single-turn
+  splits take one pass. Two-part splits favor intact inputs over soft clipping
+  and retry a size or output-limit failure with the original split if admitted.
+  Retry from the original messages so omission counts remain accurate. When
+  level 1 was already applied (`alreadyClipped`), target 65% of the first
+  request's estimated size, with a 1,024-token floor. Preserve clipped user
+  requests in order. Keep the prior history and at least one current-turn
+  message in a merged request; if they cannot fit together, budget the two
+  parts separately. If user text alone exceeds a separate budget, retain the
+  opening request and the newest requests that fit. Unexecutable non-split
+  inputs (both Tier-1 and Tier-2) also run level-1 user-preserving clipping
+  before failing admission. On eligible hot `threshold` turns within the
+  180 s KV TTL, Group C first attempts prefix-preserving in-context compaction
+  capped at `max_tokens <= 2048`, preserving the foreground turn's
+  `thinkingLevel` (captured alongside `tools[]` and `systemPrompt`) so
+  `effort_position: "start"` models and chat-template thinking headers retain
+  their warm KV prefix (accepting any language with at least 4 nonempty headed
+  Markdown sections and distinct normalized content). Group B guarded
+  summarization falls back to Pi's native thinking controls (`"off"` unless
+  `thinkingLevelMap.off === null`, which steps down to the lowest non-null
+  level) and uses the model's own `maxTokens` limit rather than the 2,048 cap
+  so large-window and thinking-only models avoid truncation loops.
+  During guarded summarization, both `threshold` and `overflow` cancel on the
+  first empty or placeholder-only response in any language, including either
+  part of a split retry, retaining the original context without writing an
+  emergency checkpoint. Local `threshold` cancellations for `too_long`,
+  `length_exhausted`, or empty/placeholder summaries suppress repeated
+  mid-run/post-run threshold retries until history shrinks or the turn/session
+  resets (and skip one immediately following pre-run `threshold` check on the
+  same unchanged branch tip and model), while overflow and remaining errors
+  follow the phase-aware cancellation path to preserve intact history. Across
   all Pi runs, `pi-mcp.mjs` (`registerKvCacheTelemetry`) also emits non-mutating
   per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
   (guarded against mid-stream `CacheWarmer` requests and falling back to SSE

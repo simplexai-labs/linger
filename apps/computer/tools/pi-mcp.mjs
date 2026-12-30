@@ -34,6 +34,22 @@ import {
   registerSmallWindowToolOutputGuard as registerSmallWindowToolOutputGuardImpl,
   smallWindowToolOutputMaxBytes,
 } from "./pi-tool-output-guard.mjs";
+import {
+  applyLocalCompactionPayloadOverrides,
+  clipLocalCompactionPreparation,
+  consolidateLocalCompactionPreparation,
+  extractAssistantText,
+  hasSubstantiveCompactionText,
+  isLocalCompactionModel,
+  modelIdentityKey,
+  resolveLocalCompactionMaxTokens,
+  resolveLocalCompactionThinkingLevel,
+  resolveLocalGroupBPreparation,
+} from "./pi-local-compaction.mjs";
+import {
+  createLocalCompactionPrefixTracker,
+  tryLocalPrefixCompaction,
+} from "./pi-local-prefix-compaction.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -2674,37 +2690,53 @@ function estimateSerializedMessagesTokens(messages) {
   return estimateUtf8Tokens(serializeConversation(convertToLlm(messages)));
 }
 
-function trimOldestMessagesToTarget(messages, fixedTokens, targetTokens) {
+function trimOldestMessagesToTarget(
+  messages,
+  fixedTokens,
+  targetTokens,
+  preserveUsers,
+  historyLength = 0,
+) {
   if (messages.length <= 1 || !positiveInt(targetTokens)) {
     return messages;
   }
-  if (
-    estimateSerializedMessagesTokens(messages) + fixedTokens <=
-    targetTokens
-  ) {
+  const fits = (candidate) =>
+    estimateSerializedMessagesTokens(candidate) + fixedTokens <= targetTokens;
+  if (fits(messages)) {
     return messages;
   }
-  if (
-    estimateSerializedMessagesTokens(messages.slice(messages.length - 1)) +
-      fixedTokens >
-    targetTokens
-  ) {
-    return messages.slice(messages.length - 1);
+
+  // Keep the history of a merged turn fixed so that a budget miss can fall
+  // back to separate passes. Otherwise prioritize user requests over tool logs.
+  const users = preserveUsers
+    ? messages.filter((msg, i) => i >= historyLength && msg.role === "user")
+    : [];
+  const usersOnly = historyLength === 0 && users.length > 1 && !fits(users);
+  const candidate = (start) => {
+    if (usersOnly) {
+      return [users[0], ...users.slice(start)];
+    }
+    if (!preserveUsers) {
+      return messages.slice(start);
+    }
+    return messages.filter(
+      (msg, i) => i < historyLength || i >= start || msg.role === "user",
+    );
+  };
+  let lo = historyLength;
+  let hi = usersOnly ? users.length : messages.length;
+  if (users.length === 0) {
+    hi -= 1; // Fixed history alone cannot represent the active turn.
   }
-  let lo = 0;
-  let hi = messages.length - 1;
   while (lo + 1 < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (
-      estimateSerializedMessagesTokens(messages.slice(mid)) + fixedTokens <=
-      targetTokens
-    ) {
+    if (fits(candidate(mid))) {
       hi = mid;
     } else {
       lo = mid;
     }
   }
-  return messages.slice(hi);
+  return candidate(hi);
 }
 
 /**
@@ -2716,6 +2748,7 @@ export function clipCompactionPreparation(
   level,
   targetTokens,
   customInstructions,
+  { preserveUsers = false, historyLength = 0 } = {},
 ) {
   if (!preparation || typeof preparation !== "object") {
     return null;
@@ -2758,6 +2791,8 @@ export function clipCompactionPreparation(
     messagesToSummarize,
     historyFixedTokens,
     targetTokens,
+    preserveUsers,
+    historyLength,
   );
 
   if (clipped.isSplitTurn) {
@@ -2768,6 +2803,7 @@ export function clipCompactionPreparation(
       turnPrefixMessages,
       turnPrefixFixedTokens,
       targetTokens,
+      preserveUsers,
     );
   }
 
@@ -3265,11 +3301,15 @@ function abortableCompactionSleep(ms, signal) {
 
 /**
  * Runs 3-tier compaction admission followed by at most 2 compression attempts:
- * one retry with aggressive clipping on `too_long`/`length_exhausted`, or one
- * backed-off retry on a transient retryable error.
+ * one retry on `too_long`/`length_exhausted` (preferring an admitted
+ * `fallbackPreparation` such as an original split turn before level-1
+ * aggressive clipping), or one backed-off retry on a transient retryable error.
  */
 export async function runGuardedCompaction({
   preparation,
+  fallbackPreparation,
+  localRetryInput,
+  alreadyClipped = false,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3286,16 +3326,19 @@ export async function runGuardedCompaction({
   if (!admission.executable) {
     return {
       status: "unexecutable",
+      failureKind: "admission",
       detail: `Compaction input (${admission.estimatedTokens} estimated tokens) cannot fit within context window (${admission.contextWindow})`,
       admission,
     };
   }
 
   let currentPrep = admission.preparation;
-  const aggressiveTarget = Math.max(
-    1024,
-    Math.floor(admission.safeLimit * 0.65),
-  );
+  // Level 1 may already be below the usual retry target. Shrink from
+  // what was actually sent, and clip the original text only once per attempt.
+  const retryBudget = alreadyClipped
+    ? admission.estimatedTokens
+    : admission.safeLimit;
+  const aggressiveTarget = Math.max(1024, Math.floor(retryBudget * 0.65));
   let lastKind = "fatal";
   let lastDetail = "Pi compaction failed";
 
@@ -3335,12 +3378,31 @@ export async function runGuardedCompaction({
       classified.kind === "too_long" ||
       classified.kind === "length_exhausted"
     ) {
-      const clipped = clipCompactionPreparation(
-        currentPrep,
-        1,
-        aggressiveTarget,
-        customInstructions,
-      );
+      if (fallbackPreparation && fallbackPreparation !== preparation) {
+        const fallbackAdmission = evaluateCompactionAdmission(
+          fallbackPreparation,
+          contextWindow,
+          customInstructions,
+        );
+        if (fallbackAdmission.executable) {
+          currentPrep = fallbackAdmission.preparation;
+          continue;
+        }
+      }
+      const clipped = localRetryInput
+        ? clipLocalCompactionPreparation(
+            localRetryInput,
+            fallbackPreparation,
+            aggressiveTarget,
+            customInstructions,
+            clipCompactionPreparation,
+          )
+        : clipCompactionPreparation(
+            currentPrep,
+            1,
+            aggressiveTarget,
+            customInstructions,
+          );
       if (!clipped) {
         break;
       }
@@ -3367,9 +3429,24 @@ export async function runGuardedCompaction({
     break;
   }
 
-  return lastKind === "too_long"
-    ? { status: "unexecutable", detail: lastDetail, admission }
-    : { status: "failed", detail: lastDetail, admission };
+  if (lastKind === "too_long") {
+    return {
+      status: "unexecutable",
+      failureKind: "too_long",
+      detail: lastDetail,
+      admission,
+    };
+  }
+  const failureKind =
+    lastKind === "length_exhausted" || lastKind === "retryable"
+      ? lastKind
+      : "fatal";
+  return {
+    status: "failed",
+    failureKind,
+    detail: lastDetail,
+    admission,
+  };
 }
 
 function isEventStreamContentType(headers) {
@@ -3771,144 +3848,101 @@ export function autoCompactionInstructions(customInstructions, contextWindow) {
   return base;
 }
 
-/**
- * Registers the 3-tier compaction admission guard and phase-aware fail-fast
- * short-circuit for automatic compactions that cannot fit within context.
- */
-export function registerCompactionGuard(
-  pi,
-  { compactFn = compact, sleepFn, retryDelayMs, failureLoop } = {},
-) {
-  if (typeof pi?.on !== "function") {
-    return false;
+function branchTipEntryId(branchEntries) {
+  if (!Array.isArray(branchEntries) || branchEntries.length === 0) {
+    return "";
   }
-  let runPhase = "idle";
-  let pendingPreRunOverflow = null;
-  let lastAgentEndCleanReply = false;
+  const last = branchEntries[branchEntries.length - 1];
+  return typeof last?.id === "string" ? last.id.trim() : "";
+}
 
-  pi.on("session_start", () => {
-    runPhase = "idle";
-    pendingPreRunOverflow = null;
-    lastAgentEndCleanReply = false;
-    return undefined;
-  });
+function stripFileOpsTags(summary) {
+  if (typeof summary !== "string") {
+    return "";
+  }
+  return summary
+    .replace(/<read-files>[\s\S]*?<\/read-files>/g, "")
+    .replace(/<modified-files>[\s\S]*?<\/modified-files>/g, "");
+}
 
-  pi.on("agent_settled", () => {
-    runPhase = "idle";
-    pendingPreRunOverflow = null;
-    lastAgentEndCleanReply = false;
-    return undefined;
-  });
+const INVALID_LOCAL_SUMMARY =
+  "Local compaction produced an empty or placeholder-only summary";
 
-  pi.on("session_before_compact", async (event, ctx) => {
-    pendingPreRunOverflow = null;
-    if (event?.reason === "manual") {
-      return undefined;
+function createCompactionAttemptObserver({
+  ctx,
+  configuredTimeoutMs,
+  compactionMaxTokens,
+}) {
+  let lastResponse;
+  let lastStreamError;
+  let lastTransportError;
+  let lastHttpStatus;
+  let lastRetryAfterMs;
+  let lastRequestMaxTokens;
+  let sawEmptyOrPlaceholderResponse = false;
+
+  const resetAttemptObservations = () => {
+    lastResponse = undefined;
+    lastStreamError = undefined;
+    lastTransportError = undefined;
+    lastHttpStatus = undefined;
+    lastRetryAfterMs = undefined;
+    lastRequestMaxTokens = undefined;
+  };
+
+  // Latches across all sub-requests of one conductCompress attempt so a valid
+  // turn-prefix pass cannot mask an empty or placeholder-only history pass.
+  const resetSubstantiveLatch = () => {
+    sawEmptyOrPlaceholderResponse = false;
+  };
+
+  const recordTransportObservation = (observation) => {
+    if (!observation || typeof observation !== "object") {
+      return;
     }
-    // Omitting the terminal batch can trigger a threshold re-estimate.
-    // Don't spend another inference summarizing a Run that just failed.
-    if (runPhase === "post_run" && failureLoop?.stopped) {
-      return { cancel: true };
+    if (observation.streamError !== undefined) {
+      lastStreamError = observation.streamError;
     }
-    const preparation = event?.preparation
-      ? carryManagedCompactionFileOps(event.preparation, event.branchEntries)
-      : undefined;
-    if (preparation) {
-      const zeroLlmCompaction = buildZeroLlmUiCompaction(
-        { ...event, preparation },
-        ctx,
-      );
-      if (zeroLlmCompaction) {
-        return { compaction: zeroLlmCompaction };
-      }
+    if (observation.transportError !== undefined) {
+      lastTransportError = observation.transportError;
     }
-    const phaseAtStart = runPhase;
-    const contextWindow = positiveInt(ctx?.model?.contextWindow);
-    if (
-      !preparation ||
-      !ctx?.model ||
-      contextWindow === undefined ||
-      typeof ctx?.modelRegistry?.streamSimple !== "function"
-    ) {
-      return undefined;
+    if (isHttpErrorStatus(observation.httpStatus)) {
+      lastHttpStatus = observation.httpStatus;
     }
+    if (observation.retryAfterMs !== undefined) {
+      lastRetryAfterMs = observation.retryAfterMs;
+    }
+  };
 
-    const customInstructions = autoCompactionInstructions(
-      event.customInstructions,
-      contextWindow,
-    );
-    const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
-    const compactionThinkingLevel = resolveCompactionThinkingLevel(
-      ctx.model,
-      ctx.thinkingLevel,
-      contextWindow,
-    );
-    const compactionMaxTokens = resolveCompactionMaxTokens(
-      modelMaxTokens,
-      contextWindow,
-      compactionThinkingLevel,
-    );
-    const compactModel =
-      compactionMaxTokens !== undefined
-        ? { ...ctx.model, maxTokens: compactionMaxTokens }
-        : ctx.model;
-    const effectiveCompactionModelMaxTokens =
-      compactionMaxTokens ?? modelMaxTokens;
-    const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
-
-    let lastResponse;
-    let lastStreamError;
-    let lastTransportError;
-    let lastHttpStatus;
-    let lastRetryAfterMs;
-    let lastRequestMaxTokens;
-
-    const resetAttemptObservations = () => {
-      lastResponse = undefined;
-      lastStreamError = undefined;
-      lastTransportError = undefined;
-      lastHttpStatus = undefined;
-      lastRetryAfterMs = undefined;
-      lastRequestMaxTokens = undefined;
-    };
-
-    const recordTransportObservation = (observation) => {
-      if (!observation || typeof observation !== "object") {
-        return;
-      }
-      if (observation.streamError !== undefined) {
-        lastStreamError = observation.streamError;
-      }
-      if (observation.transportError !== undefined) {
-        lastTransportError = observation.transportError;
-      }
-      if (isHttpErrorStatus(observation.httpStatus)) {
-        lastHttpStatus = observation.httpStatus;
-      }
-      if (observation.retryAfterMs !== undefined) {
-        lastRetryAfterMs = observation.retryAfterMs;
-      }
-    };
-
-    const wrappedStreamFn = async (model, context, options) => {
+  const makeWrappedStreamFn =
+    (payloadOverrides) => async (model, context, options) => {
       resetAttemptObservations();
       const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
       const priorOnPayload = options?.onPayload;
       const effectiveTimeoutMs = options?.timeoutMs ?? configuredTimeoutMs;
       const requestedMaxTokens = positiveInt(options?.maxTokens);
+      const rawFetch = options?.fetch ?? globalThis.fetch;
+      const canWrapFetch =
+        !NO_CUSTOM_FETCH_APIS.has(model?.api) && typeof rawFetch === "function";
+      const overriddenMaxTokens =
+        payloadOverrides &&
+        positiveInt(payloadOverrides.maxTokens) !== undefined
+          ? requestedMaxTokens !== undefined
+            ? Math.min(requestedMaxTokens, payloadOverrides.maxTokens)
+            : payloadOverrides.maxTokens
+          : undefined;
       const boundedMaxTokens =
+        overriddenMaxTokens === undefined &&
         compactionMaxTokens !== undefined &&
         requestedMaxTokens !== undefined &&
         requestedMaxTokens > compactionMaxTokens
           ? compactionMaxTokens
           : undefined;
-      const rawFetch = options?.fetch ?? globalThis.fetch;
-      const canWrapFetch =
-        !NO_CUSTOM_FETCH_APIS.has(model?.api) && typeof rawFetch === "function";
+      const effectiveMaxTokens = overriddenMaxTokens ?? boundedMaxTokens;
       const wrappedOptions = {
         ...options,
-        ...(boundedMaxTokens !== undefined
-          ? { maxTokens: boundedMaxTokens }
+        ...(effectiveMaxTokens !== undefined
+          ? { maxTokens: effectiveMaxTokens }
           : {}),
         ...(effectiveTimeoutMs !== undefined
           ? { timeoutMs: effectiveTimeoutMs }
@@ -3923,17 +3957,26 @@ export function registerCompactionGuard(
             }
           : {}),
         onPayload: async (payload, payloadModel) => {
-          const nextPayload =
+          const priorResult =
             typeof priorOnPayload === "function"
               ? await priorOnPayload(payload, payloadModel)
               : undefined;
-          const effectivePayload =
-            nextPayload !== undefined ? nextPayload : payload;
-          const requestCap = extractRequestMaxTokens(effectivePayload);
+          const basePayload = priorResult !== undefined ? priorResult : payload;
+          const overriddenPayload = payloadOverrides
+            ? applyLocalCompactionPayloadOverrides(
+                basePayload,
+                payloadModel ?? model,
+                payloadOverrides,
+              )
+            : basePayload;
+          const requestCap = extractRequestMaxTokens(overriddenPayload);
           if (requestCap !== undefined) {
             lastRequestMaxTokens = requestCap;
           }
-          return nextPayload;
+          if (overriddenPayload !== basePayload) {
+            return overriddenPayload;
+          }
+          return priorResult;
         },
         onProviderStreamEvent: async (streamEvent, streamModel) => {
           const extracted = extractProviderStreamErrorEvent(streamEvent);
@@ -3955,61 +3998,395 @@ export function registerCompactionGuard(
         result: async () => {
           const response = await stream.result();
           lastResponse = response;
+          if (
+            payloadOverrides?.validateSubstantiveResponse &&
+            // A tool-use finish can arrive without a tool block for Pi to reject.
+            (response?.stopReason === "stop" ||
+              response?.stopReason === "toolUse") &&
+            !hasSubstantiveCompactionText(extractAssistantText(response))
+          ) {
+            sawEmptyOrPlaceholderResponse = true;
+            throw new Error(INVALID_LOCAL_SUMMARY);
+          }
           return response;
         },
       };
     };
 
-    const conductCompress = async (prep) => {
-      resetAttemptObservations();
-      try {
-        const result = await compactFn(
-          prep,
-          compactModel,
-          undefined,
-          undefined,
-          customInstructions,
-          event.signal,
-          compactionThinkingLevel,
-          wrappedStreamFn,
-          undefined,
-          { enabled: false, maxRetries: 0 },
-          undefined,
-          undefined,
-        );
-        if (event.signal?.aborted || lastResponse?.stopReason === "aborted") {
-          return {
-            ok: false,
-            response: lastResponse,
-            streamError: lastStreamError,
-            transportError: lastTransportError,
-            httpStatus: lastHttpStatus,
-            retryAfterMs: lastRetryAfterMs,
-            requestMaxTokens: lastRequestMaxTokens,
-            detail: "Compaction aborted",
-          };
-        }
-        return { ok: true, compaction: result };
-      } catch (error) {
-        const detail =
-          lastResponse?.errorMessage ||
-          (error instanceof Error ? error.message : String(error));
+  return {
+    resetAttemptObservations,
+    resetSubstantiveLatch,
+    markEmptyOrPlaceholderResponse: () => {
+      sawEmptyOrPlaceholderResponse = true;
+    },
+    getLastResponse: () => lastResponse,
+    hasEmptyOrPlaceholderResponse: () => sawEmptyOrPlaceholderResponse,
+    buildFailureFields: () => ({
+      response: lastResponse,
+      streamError: lastStreamError,
+      transportError: lastTransportError,
+      httpStatus: lastHttpStatus,
+      retryAfterMs: lastRetryAfterMs,
+      requestMaxTokens: lastRequestMaxTokens,
+    }),
+    makeWrappedStreamFn,
+  };
+}
+
+function createCompactionAttemptRunner({
+  compactFn,
+  compactModel,
+  event,
+  customInstructions,
+  compactionThinkingLevel,
+  isLocal,
+  wrappedStreamFn,
+  observer,
+}) {
+  return async (prep) => {
+    observer.resetAttemptObservations();
+    observer.resetSubstantiveLatch();
+    try {
+      const result = await compactFn(
+        prep,
+        compactModel,
+        undefined,
+        undefined,
+        customInstructions,
+        event.signal,
+        compactionThinkingLevel,
+        wrappedStreamFn,
+        undefined,
+        { enabled: false, maxRetries: 0 },
+        undefined,
+        undefined,
+      );
+      const lastResponse = observer.getLastResponse();
+      if (event.signal?.aborted || lastResponse?.stopReason === "aborted") {
         return {
           ok: false,
-          response: lastResponse,
-          streamError: lastStreamError,
-          transportError: lastTransportError,
-          httpStatus: lastHttpStatus,
-          retryAfterMs: lastRetryAfterMs,
-          requestMaxTokens: lastRequestMaxTokens,
-          error,
-          detail,
+          ...observer.buildFailureFields(),
+          detail: "Compaction aborted",
         };
       }
-    };
+      if (
+        isLocal &&
+        (observer.hasEmptyOrPlaceholderResponse() ||
+          (!lastResponse &&
+            !hasSubstantiveCompactionText(stripFileOpsTags(result?.summary))))
+      ) {
+        observer.markEmptyOrPlaceholderResponse();
+        return {
+          ok: false,
+          ...observer.buildFailureFields(),
+          detail: INVALID_LOCAL_SUMMARY,
+        };
+      }
+      return { ok: true, compaction: result };
+    } catch (error) {
+      const detail =
+        observer.getLastResponse()?.errorMessage ||
+        (error instanceof Error ? error.message : String(error));
+      return {
+        ok: false,
+        ...observer.buildFailureFields(),
+        error,
+        detail,
+      };
+    }
+  };
+}
 
+function reportCompactionPhaseFailure({
+  result,
+  event,
+  ctx,
+  phaseAtStart,
+  lastAgentEndCleanReply,
+}) {
+  if (phaseAtStart !== "post_run") {
+    if (result.status !== "unexecutable") {
+      return { pendingPreRunOverflow: null };
+    }
+    ctx?.ui?.setStatus?.(
+      COMPACTION_FAILURE_STATUS_KEY,
+      JSON.stringify({
+        code: "context_too_long",
+        status: result.status,
+        reason: event.reason,
+        abortRequested: true,
+        detail: result.detail,
+      }),
+    );
+    if (phaseAtStart === "running" || phaseAtStart === "starting") {
+      ctx?.abort?.();
+      return { pendingPreRunOverflow: null };
+    }
+    return { pendingPreRunOverflow: { detail: result.detail } };
+  }
+
+  if (event.reason !== "overflow" || lastAgentEndCleanReply) {
+    return { pendingPreRunOverflow: null };
+  }
+  if (result.status === "unexecutable" || result.status === "failed") {
+    ctx?.ui?.setStatus?.(
+      COMPACTION_FAILURE_STATUS_KEY,
+      JSON.stringify({
+        code: "context_too_long",
+        status: result.status,
+        reason: event.reason,
+        abortRequested: false,
+        detail: result.detail,
+      }),
+    );
+  }
+  return { pendingPreRunOverflow: null };
+}
+
+/**
+ * Registers the 3-tier compaction admission guard, managed local-model hot
+ * prefix-preserving compaction with 1-pass guarded fallback, threshold retry
+ * backoff, and phase-aware fail-fast short-circuit for automatic compactions.
+ */
+export function registerCompactionGuard(
+  pi,
+  {
+    compactFn = compact,
+    sleepFn,
+    retryDelayMs,
+    nowFn = Date.now,
+    failureLoop,
+  } = {},
+) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  let runPhase = "idle";
+  let pendingPreRunOverflow = null;
+  let pendingThresholdSkip = null;
+  let runThresholdSkip = null;
+  let lastAgentEndCleanReply = false;
+
+  // Register foreground guard and local prefix tracker listeners first so this
+  // module's own lifecycle hooks remain authoritative in single-handler mocks.
+  const guard = getForegroundRequestGuard(pi);
+  const prefixTracker = createLocalCompactionPrefixTracker(pi, guard, {
+    nowFn,
+    onReset: () => {
+      pendingThresholdSkip = null;
+      runThresholdSkip = null;
+    },
+  });
+
+  pi.on("session_start", () => {
+    runPhase = "idle";
+    pendingPreRunOverflow = null;
+    lastAgentEndCleanReply = false;
+    prefixTracker.reset();
+    return undefined;
+  });
+
+  pi.on("agent_settled", () => {
+    runPhase = "idle";
+    pendingPreRunOverflow = null;
+    runThresholdSkip = null;
+    lastAgentEndCleanReply = false;
+    return undefined;
+  });
+
+  pi.on("session_before_compact", async (event, ctx) => {
+    pendingPreRunOverflow = null;
+    if (event?.reason === "manual") {
+      return undefined;
+    }
+    // Omitting the terminal batch can trigger a threshold re-estimate.
+    // Don't spend another inference summarizing a Run that just failed.
+    if (runPhase === "post_run" && failureLoop?.stopped) {
+      return { cancel: true };
+    }
+    const skipMarker = pendingThresholdSkip;
+    pendingThresholdSkip = null;
+    const currentBranchTipId = branchTipEntryId(event?.branchEntries);
+    const currentModelKey = modelIdentityKey(ctx?.model);
+    const isLocal = isLocalCompactionModel(ctx?.model);
+    if (event?.reason === "threshold" && isLocal) {
+      if (
+        skipMarker &&
+        runPhase === "idle" &&
+        currentBranchTipId !== "" &&
+        currentModelKey !== "" &&
+        skipMarker.branchTipId === currentBranchTipId &&
+        skipMarker.modelKey === currentModelKey
+      ) {
+        return { cancel: true };
+      }
+      if (
+        runThresholdSkip &&
+        (runPhase === "running" ||
+          runPhase === "starting" ||
+          runPhase === "post_run") &&
+        currentModelKey !== "" &&
+        runThresholdSkip.modelKey === currentModelKey
+      ) {
+        const currentTokens =
+          positiveInt(event?.preparation?.tokensBefore) ?? 0;
+        if (
+          currentTokens === 0 ||
+          runThresholdSkip.tokensBefore === 0 ||
+          currentTokens >= runThresholdSkip.tokensBefore
+        ) {
+          if (runPhase === "post_run" && currentBranchTipId !== "") {
+            pendingThresholdSkip = {
+              branchTipId: currentBranchTipId,
+              modelKey: currentModelKey,
+            };
+          }
+          return { cancel: true };
+        }
+        runThresholdSkip = null;
+      }
+    }
+    const preparation = event?.preparation
+      ? carryManagedCompactionFileOps(event.preparation, event.branchEntries)
+      : undefined;
+    if (preparation) {
+      const zeroLlmCompaction = buildZeroLlmUiCompaction(
+        { ...event, preparation },
+        ctx,
+      );
+      if (zeroLlmCompaction) {
+        runThresholdSkip = null;
+        return { compaction: zeroLlmCompaction };
+      }
+    }
+    const phaseAtStart = runPhase;
+    const contextWindow = positiveInt(ctx?.model?.contextWindow);
+    if (
+      !preparation ||
+      !ctx?.model ||
+      contextWindow === undefined ||
+      typeof ctx?.modelRegistry?.streamSimple !== "function"
+    ) {
+      return undefined;
+    }
+
+    const customInstructions = autoCompactionInstructions(
+      event.customInstructions,
+      contextWindow,
+    );
+    const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
+    const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
+    const compactionThinkingLevel = isLocal
+      ? resolveLocalCompactionThinkingLevel(ctx.model)
+      : resolveCompactionThinkingLevel(
+          ctx.model,
+          ctx.thinkingLevel,
+          contextWindow,
+        );
+    // Keep Group B uncapped on managed local models (Group C carries the 2,048
+    // cap) so 24K/32K thinking-only and 128K local fallbacks avoid truncation
+    // loops, while non-local small-window models stay proportionally bounded.
+    const compactionMaxTokens = isLocal
+      ? undefined
+      : resolveCompactionMaxTokens(
+          modelMaxTokens,
+          contextWindow,
+          compactionThinkingLevel,
+        );
+    const compactModel =
+      compactionMaxTokens !== undefined
+        ? { ...ctx.model, maxTokens: compactionMaxTokens }
+        : ctx.model;
+    const effectiveCompactionModelMaxTokens =
+      compactionMaxTokens ?? modelMaxTokens;
+    const localMaxTokens = isLocal
+      ? resolveLocalCompactionMaxTokens(ctx.model)
+      : undefined;
+    const effectivePreparation = isLocal
+      ? consolidateLocalCompactionPreparation(preparation)
+      : preparation;
+
+    const observer = createCompactionAttemptObserver({
+      ctx,
+      configuredTimeoutMs,
+      compactionMaxTokens,
+    });
+
+    if (isLocal) {
+      const prefixResult = await tryLocalPrefixCompaction(
+        {
+          pi,
+          event,
+          ctx,
+          effectivePreparation,
+          contextWindow,
+          customInstructions,
+          localMaxTokens,
+          prefixSnapshot: prefixTracker.snapshot(),
+          makeWrappedStreamFn: observer.makeWrappedStreamFn,
+          getLastResponse: observer.getLastResponse,
+          nowFn,
+        },
+        {
+          buildSessionProjection,
+          convertToLlm,
+          estimateUtf8Tokens,
+          serializeConversation,
+        },
+      );
+      if (prefixResult.status === "aborted") {
+        return { cancel: true };
+      }
+      if (prefixResult.status === "compacted") {
+        runThresholdSkip = null;
+        return { compaction: prefixResult.compaction };
+      }
+    }
+
+    const groupBSelection = isLocal
+      ? resolveLocalGroupBPreparation(
+          {
+            preparation,
+            effectivePreparation,
+            contextWindow,
+            customInstructions,
+          },
+          { evaluateCompactionAdmission, clipCompactionPreparation },
+        )
+      : { preparation: effectivePreparation, alreadyClipped: false };
+    const groupBPreparation = groupBSelection.preparation;
+
+    const wrappedStreamFn = observer.makeWrappedStreamFn(
+      isLocal
+        ? {
+            // Pi joins split summaries and appends file metadata after this check.
+            validateSubstantiveResponse: true,
+          }
+        : undefined,
+    );
+
+    const conductCompress = createCompactionAttemptRunner({
+      compactFn,
+      compactModel,
+      event,
+      customInstructions,
+      compactionThinkingLevel,
+      isLocal,
+      wrappedStreamFn,
+      observer,
+    });
+
+    const unclipped = groupBPreparation.isSplitTurn
+      ? preparation
+      : effectivePreparation;
     const result = await runGuardedCompaction({
-      preparation,
+      preparation: groupBPreparation,
+      localRetryInput: isLocal ? unclipped : undefined,
+      alreadyClipped: groupBSelection.alreadyClipped,
+      fallbackPreparation:
+        isLocal && preparation.isSplitTurn && !groupBPreparation.isSplitTurn
+          ? preparation
+          : undefined,
       contextWindow,
       modelMaxTokens: effectiveCompactionModelMaxTokens,
       customInstructions,
@@ -4020,54 +4397,53 @@ export function registerCompactionGuard(
     });
 
     if (result.status === "compacted") {
+      runThresholdSkip = null;
       return { compaction: result.compaction };
     }
     if (result.status === "aborted") {
       return { cancel: true };
     }
-    const isPreOrMidRun = phaseAtStart !== "post_run";
-    if (isPreOrMidRun) {
-      if (result.status !== "unexecutable") {
-        return { cancel: true };
-      }
-      ctx?.ui?.setStatus?.(
-        COMPACTION_FAILURE_STATUS_KEY,
-        JSON.stringify({
-          code: "context_too_long",
-          status: result.status,
-          reason: event.reason,
-          abortRequested: true,
-          detail: result.detail,
-        }),
-      );
-      if (phaseAtStart === "running" || phaseAtStart === "starting") {
-        ctx?.abort?.();
-      } else {
-        pendingPreRunOverflow = { detail: result.detail };
+    if (
+      isLocal &&
+      event.reason === "threshold" &&
+      (result.failureKind === "too_long" ||
+        result.failureKind === "length_exhausted" ||
+        observer.hasEmptyOrPlaceholderResponse())
+    ) {
+      if (
+        (phaseAtStart === "running" || phaseAtStart === "starting") &&
+        currentModelKey !== ""
+      ) {
+        runThresholdSkip = {
+          modelKey: currentModelKey,
+          tokensBefore: positiveInt(preparation.tokensBefore) ?? 0,
+        };
+      } else if (
+        phaseAtStart === "post_run" &&
+        currentBranchTipId !== "" &&
+        currentModelKey !== ""
+      ) {
+        pendingThresholdSkip = {
+          branchTipId: currentBranchTipId,
+          modelKey: currentModelKey,
+        };
       }
       return { cancel: true };
     }
-
-    if (event.reason !== "overflow" || lastAgentEndCleanReply) {
-      return { cancel: true };
-    }
-    if (result.status === "unexecutable" || result.status === "failed") {
-      ctx?.ui?.setStatus?.(
-        COMPACTION_FAILURE_STATUS_KEY,
-        JSON.stringify({
-          code: "context_too_long",
-          status: result.status,
-          reason: event.reason,
-          abortRequested: false,
-          detail: result.detail,
-        }),
-      );
-    }
+    ({ pendingPreRunOverflow } = reportCompactionPhaseFailure({
+      result,
+      event,
+      ctx,
+      phaseAtStart,
+      lastAgentEndCleanReply,
+    }));
     return { cancel: true };
   });
 
   pi.on("before_agent_start", (_event, ctx) => {
     runPhase = "starting";
+    pendingThresholdSkip = null;
+    runThresholdSkip = null;
     lastAgentEndCleanReply = false;
     if (!pendingPreRunOverflow) {
       return undefined;
@@ -4079,6 +4455,8 @@ export function registerCompactionGuard(
 
   pi.on("agent_start", () => {
     runPhase = "running";
+    pendingThresholdSkip = null;
+    runThresholdSkip = null;
     lastAgentEndCleanReply = false;
     pendingPreRunOverflow = null;
     return undefined;

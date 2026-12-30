@@ -802,6 +802,47 @@
 - Pi UI masking preserves cached prefixes until 85% of the context window
   after the compaction reserve. Use Pi's current usage for this decision and
   check the estimated post-edit history against the compaction threshold.
+- Managed local Pi models (`isLocalManagedModel`, excluding cloud,
+  `localmodels-byok`, and self-hosted `localmodels-byok-*` endpoints) use a
+  hardened compaction path split across
+  `tools/pi-local-compaction.mjs` (policy, Group C payload overrides, Group B
+  preparation selection, and language-agnostic Markdown/text helpers) and
+  `tools/pi-local-prefix-compaction.mjs` (Group C hot-KV prefix tracking,
+  eligibility, instruction building, and structural validation), wired into
+  `registerCompactionGuard`. Prefer intact inputs, then soft clipping, then
+  level-1 clipping for any unexecutable split or non-split input (including
+  Tier-1 oversized histories). Single-turn splits already use one pass. For
+  two-part splits, consolidate when possible and prefer an admitted original
+  split on a size or output-cap retry. Rebuild local retries from the original
+  input; when level-1 clipping ran up front (`alreadyClipped`), scale the retry
+  budget to the first request's estimated size. Level 1 keeps clipped user
+  messages in order and trims older tool and assistant messages. A merged pass
+  must fit both its prior history and at least one active-turn message, even
+  for turns without a user; otherwise clip the original split with separate
+  budgets. If user text alone exceeds a separate budget, keep the opening
+  request and the most recent requests that fit.
+  For hot `threshold` compactions within the 180 s KV TTL with
+  sufficient context headroom, no post-assistant `context_edit`, and a clean
+  `assistant`/`toolResult` tail, Group C first attempts prefix-preserving
+  in-context compaction capped at `max_tokens <= 2048` (reusing the live system
+  prompt without duplicating projected `role: "system"` messages, preserving
+  the foreground `tools[]` payload and the foreground turn's `thinkingLevel` so
+  `effort_position: "start"` models and chat-template thinking headers retain
+  their warm KV prefix, and requiring at least 4 nonempty headed Markdown
+  sections with distinct normalized content across any language) before falling
+  back to Group B guarded summarization, which disables thinking (`"off"`) or
+  steps down to the lowest non-null level when `thinkingLevelMap.off === null`
+  and uses the model's own `maxTokens` ceiling. Both `threshold` and `overflow` require substantive
+  language-agnostic text from each summary pass before Pi joins the parts or
+  appends file metadata; empty, heading-only, single-token placeholder, or
+  repeated identical placeholder responses cancel compaction without writing a
+  checkpoint. Local compaction writes no emergency checkpoint: failures cancel
+  cleanly through the phase-aware path to preserve intact history, while
+  proactive `threshold` cancellations for `too_long`, `length_exhausted`, or
+  empty/placeholder summaries suppress repeated mid-run/post-run threshold
+  retries until history shrinks or the turn/session resets (and skip one
+  immediately following pre-run `threshold` check on the same unchanged branch
+  tip and model). Cloud and BYOK models remain on the standard path.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via
