@@ -521,6 +521,159 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	}
 }
 
+// Defines values for AutomationAction.
+const (
+	Deliver       AutomationAction = "deliver"
+	EvaluateEvent AutomationAction = "evaluate_event"
+	Poll          AutomationAction = "poll"
+)
+
+// Valid indicates whether the value is a known member of the AutomationAction enum.
+func (e AutomationAction) Valid() bool {
+	switch e {
+	case Deliver:
+		return true
+	case EvaluateEvent:
+		return true
+	case Poll:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationConnectionHealth.
+const (
+	AutomationConnectionHealthConnected    AutomationConnectionHealth = "connected"
+	AutomationConnectionHealthDegraded     AutomationConnectionHealth = "degraded"
+	AutomationConnectionHealthDisconnected AutomationConnectionHealth = "disconnected"
+)
+
+// Valid indicates whether the value is a known member of the AutomationConnectionHealth enum.
+func (e AutomationConnectionHealth) Valid() bool {
+	switch e {
+	case AutomationConnectionHealthConnected:
+		return true
+	case AutomationConnectionHealthDegraded:
+		return true
+	case AutomationConnectionHealthDisconnected:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationLastOutcome.
+const (
+	AutomationLastOutcomeFailed    AutomationLastOutcome = "failed"
+	AutomationLastOutcomeNever     AutomationLastOutcome = "never"
+	AutomationLastOutcomeSkipped   AutomationLastOutcome = "skipped"
+	AutomationLastOutcomeSucceeded AutomationLastOutcome = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the AutomationLastOutcome enum.
+func (e AutomationLastOutcome) Valid() bool {
+	switch e {
+	case AutomationLastOutcomeFailed:
+		return true
+	case AutomationLastOutcomeNever:
+		return true
+	case AutomationLastOutcomeSkipped:
+		return true
+	case AutomationLastOutcomeSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationTier.
+const (
+	P0 AutomationTier = "P0"
+	P1 AutomationTier = "P1"
+	P2 AutomationTier = "P2"
+)
+
+// Valid indicates whether the value is a known member of the AutomationTier enum.
+func (e AutomationTier) Valid() bool {
+	switch e {
+	case P0:
+		return true
+	case P1:
+		return true
+	case P2:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackgroundModelSource.
+const (
+	BackgroundModelSourceAgentBinding        BackgroundModelSource = "agent_binding"
+	BackgroundModelSourceAnotherMe           BackgroundModelSource = "another_me"
+	BackgroundModelSourceNativeSessionLocked BackgroundModelSource = "native_session_locked"
+	BackgroundModelSourceOverride            BackgroundModelSource = "override"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundModelSource enum.
+func (e BackgroundModelSource) Valid() bool {
+	switch e {
+	case BackgroundModelSourceAgentBinding:
+		return true
+	case BackgroundModelSourceAnotherMe:
+		return true
+	case BackgroundModelSourceNativeSessionLocked:
+		return true
+	case BackgroundModelSourceOverride:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackgroundTaskKind.
+const (
+	BackgroundTaskKindAgentMemory           BackgroundTaskKind = "agent_memory"
+	BackgroundTaskKindContextCompaction     BackgroundTaskKind = "context_compaction"
+	BackgroundTaskKindMemoryDailyWeekly     BackgroundTaskKind = "memory_daily_weekly"
+	BackgroundTaskKindPersonalInsight       BackgroundTaskKind = "personal_insight"
+	BackgroundTaskKindPersonalProfile       BackgroundTaskKind = "personal_profile"
+	BackgroundTaskKindProactiveDreaming     BackgroundTaskKind = "proactive_dreaming"
+	BackgroundTaskKindSessionFactExtraction BackgroundTaskKind = "session_fact_extraction"
+	BackgroundTaskKindTrackingItems         BackgroundTaskKind = "tracking_items"
+	BackgroundTaskKindVoiceLiveSummary      BackgroundTaskKind = "voice_live_summary"
+	BackgroundTaskKindWiki                  BackgroundTaskKind = "wiki"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundTaskKind enum.
+func (e BackgroundTaskKind) Valid() bool {
+	switch e {
+	case BackgroundTaskKindAgentMemory:
+		return true
+	case BackgroundTaskKindContextCompaction:
+		return true
+	case BackgroundTaskKindMemoryDailyWeekly:
+		return true
+	case BackgroundTaskKindPersonalInsight:
+		return true
+	case BackgroundTaskKindPersonalProfile:
+		return true
+	case BackgroundTaskKindProactiveDreaming:
+		return true
+	case BackgroundTaskKindSessionFactExtraction:
+		return true
+	case BackgroundTaskKindTrackingItems:
+		return true
+	case BackgroundTaskKindVoiceLiveSummary:
+		return true
+	case BackgroundTaskKindWiki:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionErrorCode.
 const (
 	BrowserConnectionErrorBrowserBusy           BrowserConnectionErrorCode = "BROWSER_BUSY"
@@ -2477,6 +2630,30 @@ func (e LiveViewportSource) Valid() bool {
 	case LiveViewportSourceDesktopWindow:
 		return true
 	case LiveViewportSourceUserChrome:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveWorkCategory.
+const (
+	LiveWorkCategoryFailed  LiveWorkCategory = "failed"
+	LiveWorkCategoryQueued  LiveWorkCategory = "queued"
+	LiveWorkCategoryRunning LiveWorkCategory = "running"
+	LiveWorkCategoryWaiting LiveWorkCategory = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the LiveWorkCategory enum.
+func (e LiveWorkCategory) Valid() bool {
+	switch e {
+	case LiveWorkCategoryFailed:
+		return true
+	case LiveWorkCategoryQueued:
+		return true
+	case LiveWorkCategoryRunning:
+		return true
+	case LiveWorkCategoryWaiting:
 		return true
 	default:
 		return false
@@ -7129,16 +7306,16 @@ func (e UnifiedDocumentFromBindingKind) Valid() bool {
 
 // Defines values for UnifiedDocumentStatus.
 const (
-	UnifiedDocumentStatusActive  UnifiedDocumentStatus = "active"
-	UnifiedDocumentStatusTrashed UnifiedDocumentStatus = "trashed"
+	Active  UnifiedDocumentStatus = "active"
+	Trashed UnifiedDocumentStatus = "trashed"
 )
 
 // Valid indicates whether the value is a known member of the UnifiedDocumentStatus enum.
 func (e UnifiedDocumentStatus) Valid() bool {
 	switch e {
-	case UnifiedDocumentStatusActive:
+	case Active:
 		return true
-	case UnifiedDocumentStatusTrashed:
+	case Trashed:
 		return true
 	default:
 		return false
@@ -7160,6 +7337,48 @@ func (e UrlPreviewFramingFraming) Valid() bool {
 	case UrlPreviewFramingFramingRefused:
 		return true
 	case UrlPreviewFramingFramingUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageClass.
+const (
+	UsageBackground   UsageClass = "background"
+	UsageForeground   UsageClass = "foreground"
+	UsageUnclassified UsageClass = "unclassified"
+)
+
+// Valid indicates whether the value is a known member of the UsageClass enum.
+func (e UsageClass) Valid() bool {
+	switch e {
+	case UsageBackground:
+		return true
+	case UsageForeground:
+		return true
+	case UsageUnclassified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageEventMeasurement.
+const (
+	Estimated UsageEventMeasurement = "estimated"
+	Measured  UsageEventMeasurement = "measured"
+	Unknown   UsageEventMeasurement = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the UsageEventMeasurement enum.
+func (e UsageEventMeasurement) Valid() bool {
+	switch e {
+	case Estimated:
+		return true
+	case Measured:
+		return true
+	case Unknown:
 		return true
 	default:
 		return false
@@ -8114,6 +8333,24 @@ func (e WorkItemTaskExecutionSummaryDesiredControl) Valid() bool {
 	}
 }
 
+// Defines values for WorkItemUpdateRequestProgress.
+const (
+	DeliverableAccepted WorkItemUpdateRequestProgress = "deliverable_accepted"
+	Submitted           WorkItemUpdateRequestProgress = "submitted"
+)
+
+// Valid indicates whether the value is a known member of the WorkItemUpdateRequestProgress enum.
+func (e WorkItemUpdateRequestProgress) Valid() bool {
+	switch e {
+	case DeliverableAccepted:
+		return true
+	case Submitted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListLibraryDocumentsParamsView.
 const (
 	Owned     ListLibraryDocumentsParamsView = "owned"
@@ -8735,6 +8972,88 @@ type ArtifactTreeSegment1 = interface{}
 
 // AttachmentUploadToken Service-signed upload credential. It names the uploading Human, the Room, and the stored file, and it expires at the upload's expires_at; clients must not construct or parse it.
 type AttachmentUploadToken = string
+
+// Automation P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}.
+type Automation struct {
+	Action    AutomationAction `json:"action"`
+	Condition struct {
+		CalendarId          *string   `json:"calendar_id,omitempty"`
+		Channel             *string   `json:"channel,omitempty"`
+		Events              *[]string `json:"events,omitempty"`
+		Kind                *string   `json:"kind,omitempty"`
+		LabelId             *string   `json:"label_id,omitempty"`
+		PollIntervalSeconds *int      `json:"poll_interval_seconds,omitempty"`
+	} `json:"condition"`
+	ConnectionHealth *AutomationConnectionHealth `json:"connection_health,omitempty"`
+	Id               string                      `json:"id"`
+	LastOutcome      AutomationLastOutcome       `json:"last_outcome"`
+	LastSuccessAt    *time.Time                  `json:"last_success_at,omitempty"`
+	NextRunAt        *time.Time                  `json:"next_run_at,omitempty"`
+	ReasonCode       *string                     `json:"reason_code,omitempty"`
+	RoomName         string                      `json:"room_name"`
+
+	// Routine A Routine has exactly one of cadence and listener. A listener Routine is AnotherMe's app listener; it can only be paused and resumed, and goes away when the Human revokes AnotherMe's access to the app.
+	Routine     Routine        `json:"routine"`
+	Source      string         `json:"source"`
+	Tier        AutomationTier `json:"tier"`
+	TriggerType string         `json:"trigger_type"`
+}
+
+// AutomationAction defines model for Automation.Action.
+type AutomationAction string
+
+// AutomationConnectionHealth defines model for Automation.ConnectionHealth.
+type AutomationConnectionHealth string
+
+// AutomationLastOutcome defines model for Automation.LastOutcome.
+type AutomationLastOutcome string
+
+// AutomationCapability defines model for AutomationCapability.
+type AutomationCapability struct {
+	Sources      []string       `json:"sources"`
+	Tier         AutomationTier `json:"tier"`
+	TriggerTypes []string       `json:"trigger_types"`
+}
+
+// AutomationPage defines model for AutomationPage.
+type AutomationPage struct {
+	CapabilityMatrix []AutomationCapability `json:"capability_matrix"`
+	Items            []Automation           `json:"items"`
+	Page             PageMeta               `json:"page"`
+}
+
+// AutomationTier defines model for AutomationTier.
+type AutomationTier string
+
+// BackgroundAgentBinding defines model for BackgroundAgentBinding.
+type BackgroundAgentBinding struct {
+	AgentActorId string `json:"agent_actor_id"`
+	Model        string `json:"model"`
+	Name         string `json:"name"`
+}
+
+// BackgroundModel defines model for BackgroundModel.
+type BackgroundModel struct {
+	// EffectiveModel Empty for runtime defaults and when the model varies by Agent or native session.
+	EffectiveModel    string                `json:"effective_model"`
+	OverrideSupported bool                  `json:"override_supported"`
+	Paused            bool                  `json:"paused"`
+	Revision          int64                 `json:"revision"`
+	Source            BackgroundModelSource `json:"source"`
+	TaskKind          BackgroundTaskKind    `json:"task_kind"`
+}
+
+// BackgroundModelSource defines model for BackgroundModel.Source.
+type BackgroundModelSource string
+
+// BackgroundModelList defines model for BackgroundModelList.
+type BackgroundModelList struct {
+	Bindings []BackgroundAgentBinding `json:"bindings"`
+	Items    []BackgroundModel        `json:"items"`
+}
+
+// BackgroundTaskKind defines model for BackgroundTaskKind.
+type BackgroundTaskKind string
 
 // BrowserConnectionConfigureRequest The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it.
 type BrowserConnectionConfigureRequest struct {
@@ -10884,6 +11203,22 @@ type LiveViewportState struct {
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
 }
+
+// LiveWork defines model for LiveWork.
+type LiveWork struct {
+	AgentActorId *string          `json:"agent_actor_id,omitempty"`
+	Category     LiveWorkCategory `json:"category"`
+	MessageId    *string          `json:"message_id,omitempty"`
+	RoomId       string           `json:"room_id"`
+	RoomName     string           `json:"room_name"`
+	RunId        *string          `json:"run_id,omitempty"`
+	Status       string           `json:"status"`
+	TaskId       *string          `json:"task_id,omitempty"`
+	Title        string           `json:"title"`
+}
+
+// LiveWorkCategory defines model for LiveWork.Category.
+type LiveWorkCategory string
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -13726,6 +14061,17 @@ type PasswordChangeRequest struct {
 	NewPassword *string `json:"new_password,omitempty"`
 }
 
+// PersonalAction defines model for PersonalAction.
+type PersonalAction struct {
+	DecisionId *string    `json:"decision_id,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	Kind       string     `json:"kind"`
+	MessageId  *string    `json:"message_id,omitempty"`
+	RoomId     string     `json:"room_id"`
+	RoomName   string     `json:"room_name"`
+	TaskId     *string    `json:"task_id,omitempty"`
+}
+
 // PersonalInsight defines model for PersonalInsight.
 type PersonalInsight struct {
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
@@ -15718,6 +16064,15 @@ type UnifiedDocumentVersionRef struct {
 	VersionNumber int    `json:"version_number"`
 }
 
+// UpdateBackgroundModel defines model for UpdateBackgroundModel.
+type UpdateBackgroundModel struct {
+	ExpectedRevision int64 `json:"expected_revision"`
+
+	// OverrideModel Omit to retain the current choice. An empty string restores inheritance.
+	OverrideModel *string `json:"override_model,omitempty"`
+	Paused        *bool   `json:"paused,omitempty"`
+}
+
 // UpdateChatLayoutRequest defines model for UpdateChatLayoutRequest.
 type UpdateChatLayoutRequest struct {
 	ExpectedRevision int64           `json:"expected_revision"`
@@ -15781,6 +16136,75 @@ type UrlPreviewFraming struct {
 
 // UrlPreviewFramingFraming refused: the final response forbids framing by another site (X-Frame-Options DENY or SAMEORIGIN, or a CSP frame-ancestors that allows no page of the Linger page's scheme), so the panel offers a new tab instead of a frame. allowed: it does not. unknown: TeamHub did not read the page, because it was unreachable, slow or redirected too often, TeamHub was busy with other probes, or it is on a non-public address or a port other than 80 and 443, which TeamHub never requests; the panel frames it and lets the browser decide.
 type UrlPreviewFramingFraming string
+
+// UsageBucket defines model for UsageBucket.
+type UsageBucket struct {
+	AgentActorId string `json:"agent_actor_id"`
+	Attempts     int64  `json:"attempts"`
+
+	// Day Calendar date in the requested timezone.
+	Day             string     `json:"day"`
+	EstimatedTokens *int64     `json:"estimated_tokens"`
+	ExecutionClass  UsageClass `json:"execution_class"`
+	MeasuredTokens  *int64     `json:"measured_tokens"`
+	Model           string     `json:"model"`
+	Provider        string     `json:"provider"`
+	TaskKind        string     `json:"task_kind"`
+	UnknownCount    int64      `json:"unknown_count"`
+}
+
+// UsageClass defines model for UsageClass.
+type UsageClass string
+
+// UsageDimensions defines model for UsageDimensions.
+type UsageDimensions struct {
+	AgentActorId string `json:"agent_actor_id"`
+
+	// Day Calendar date in the requested timezone.
+	Day            string     `json:"day"`
+	ExecutionClass UsageClass `json:"execution_class"`
+	Model          string     `json:"model"`
+	Provider       string     `json:"provider"`
+	TaskKind       string     `json:"task_kind"`
+}
+
+// UsageEvent defines model for UsageEvent.
+type UsageEvent struct {
+	AgentActorId string `json:"agent_actor_id"`
+
+	// Day Calendar date in the requested timezone.
+	Day            string                `json:"day"`
+	ExecutionClass UsageClass            `json:"execution_class"`
+	Id             string                `json:"id"`
+	Measurement    UsageEventMeasurement `json:"measurement"`
+	MissingReason  *string               `json:"missing_reason,omitempty"`
+	Model          string                `json:"model"`
+	OccurredAt     time.Time             `json:"occurred_at"`
+	Outcome        string                `json:"outcome"`
+	Provider       string                `json:"provider"`
+	TaskKind       string                `json:"task_kind"`
+	TaskSubkind    string                `json:"task_subkind"`
+	Tokens         *int64                `json:"tokens"`
+}
+
+// UsageEventMeasurement defines model for UsageEvent.Measurement.
+type UsageEventMeasurement string
+
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	Buckets    []UsageBucket `json:"buckets"`
+	Events     []UsageEvent  `json:"events"`
+	NextCursor *string       `json:"next_cursor,omitempty"`
+	Summary    UsageSummary  `json:"summary"`
+}
+
+// UsageSummary defines model for UsageSummary.
+type UsageSummary struct {
+	Attempts        int64  `json:"attempts"`
+	EstimatedTokens *int64 `json:"estimated_tokens"`
+	MeasuredTokens  *int64 `json:"measured_tokens"`
+	UnknownCount    int64  `json:"unknown_count"`
+}
 
 // VoiceCapture defines model for VoiceCapture.
 type VoiceCapture struct {
@@ -16420,8 +16844,9 @@ type WebSiteAuthorizationList struct {
 // WorkItem defines model for WorkItem.
 type WorkItem struct {
 	// ArchivedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ArchivedAt *Timestamp           `json:"archived_at,omitempty"`
-	Assignees  []WorkItemAssignment `json:"assignees"`
+	ArchivedAt       *Timestamp           `json:"archived_at,omitempty"`
+	Assignees        []WorkItemAssignment `json:"assignees"`
+	ChildWorkItemIds *[]Id                `json:"child_work_item_ids,omitempty"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt            Timestamp             `json:"created_at"`
@@ -16433,6 +16858,9 @@ type WorkItem struct {
 	Id   Id           `json:"id"`
 	Kind WorkItemKind `json:"kind"`
 
+	// LastProgressAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastProgressAt *Timestamp `json:"last_progress_at,omitempty"`
+
 	// Number Stable Tenant-scoped Work Item display number.
 	Number int64 `json:"number"`
 
@@ -16440,12 +16868,20 @@ type WorkItem struct {
 	OriginMessageId *Id `json:"origin_message_id,omitempty"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId     *Id                           `json:"origin_room_id,omitempty"`
-	Priority         WorkItemPriority              `json:"priority"`
-	ReferencedActors []ActorRef                    `json:"referenced_actors"`
-	Resolution       *WorkItemResolution           `json:"resolution,omitempty"`
-	State            WorkItemState                 `json:"state"`
-	TaskExecution    *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
+	OriginRoomId *Id `json:"origin_room_id,omitempty"`
+
+	// ParentWorkItemId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ParentWorkItemId *Id                 `json:"parent_work_item_id,omitempty"`
+	Priority         WorkItemPriority    `json:"priority"`
+	ProgressRevision *int64              `json:"progress_revision,omitempty"`
+	ReferencedActors []ActorRef          `json:"referenced_actors"`
+	Resolution       *WorkItemResolution `json:"resolution,omitempty"`
+	SessionRoomIds   *[]Id               `json:"session_room_ids,omitempty"`
+
+	// StaleReminderAt Current Human's outstanding reminder. Open this Work Item to review.
+	StaleReminderAt *time.Time                    `json:"stale_reminder_at,omitempty"`
+	State           WorkItemState                 `json:"state"`
+	TaskExecution   *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id     `json:"tenant_id"`
@@ -16606,10 +17042,16 @@ type WorkItemCreateRequest struct {
 	Kind             WorkItemKind `json:"kind"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId       *Id               `json:"origin_room_id,omitempty"`
+	OriginRoomId *Id `json:"origin_room_id,omitempty"`
+
+	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
+	ParentWorkItemId   *string           `json:"parent_work_item_id,omitempty"`
 	Priority           *WorkItemPriority `json:"priority,omitempty"`
 	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
-	Title              string            `json:"title"`
+
+	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
+	SessionRoomIds *[]Id  `json:"session_room_ids,omitempty"`
+	Title          string `json:"title"`
 }
 
 // WorkItemKind defines model for WorkItemKind.
@@ -16676,16 +17118,38 @@ type WorkItemTransitionRequest struct {
 
 // WorkItemUpdateRequest defines model for WorkItemUpdateRequest.
 type WorkItemUpdateRequest struct {
-	Description        *string           `json:"description,omitempty"`
-	ExpectedVersion    int64             `json:"expected_version"`
-	Priority           *WorkItemPriority `json:"priority,omitempty"`
-	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
-	Title              *string           `json:"title,omitempty"`
+	Description     *string `json:"description,omitempty"`
+	ExpectedVersion int64   `json:"expected_version"`
+
+	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
+	ParentWorkItemId *string           `json:"parent_work_item_id,omitempty"`
+	Priority         *WorkItemPriority `json:"priority,omitempty"`
+
+	// Progress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
+	Progress           *WorkItemUpdateRequestProgress `json:"progress,omitempty"`
+	ReferencedActorIds *[]Id                          `json:"referenced_actor_ids,omitempty"`
+
+	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
+	SessionRoomIds *[]Id   `json:"session_room_ids,omitempty"`
+	Title          *string `json:"title,omitempty"`
 }
+
+// WorkItemUpdateRequestProgress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
+type WorkItemUpdateRequestProgress string
 
 // WorkItemVersionRequest defines model for WorkItemVersionRequest.
 type WorkItemVersionRequest struct {
 	ExpectedVersion int64 `json:"expected_version"`
+}
+
+// WorkOverview defines model for WorkOverview.
+type WorkOverview struct {
+	LiveCenter []LiveWork       `json:"live_center"`
+	NeedsYou   []PersonalAction `json:"needs_you"`
+
+	// Revision Opaque content revision. Replace both collections together on refresh.
+	Revision   string    `json:"revision"`
+	SnapshotAt time.Time `json:"snapshot_at"`
 }
 
 // ActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -17105,6 +17569,12 @@ type UploadAgentSkillPackageParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ListTenantAutomationsParams defines parameters for ListTenantAutomations.
+type ListTenantAutomationsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // ApplyConfigurationImportParams defines parameters for ApplyConfigurationImport.
 type ApplyConfigurationImportParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
@@ -17175,6 +17645,19 @@ type ListRoomsParams struct {
 type ListSkillManifestsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetTokenUsageParams defines parameters for GetTokenUsage.
+type GetTokenUsageParams struct {
+	From           *time.Time `form:"from,omitempty" json:"from,omitempty"`
+	To             *time.Time `form:"to,omitempty" json:"to,omitempty"`
+	Timezone       *string    `form:"timezone,omitempty" json:"timezone,omitempty"`
+	ExecutionClass *string    `form:"execution_class,omitempty" json:"execution_class,omitempty"`
+	TaskKind       *string    `form:"task_kind,omitempty" json:"task_kind,omitempty"`
+	AgentId        *string    `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+	Model          *string    `form:"model,omitempty" json:"model,omitempty"`
+	Limit          *int       `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor         *string    `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // ListWorkItemsParams defines parameters for ListWorkItems.
@@ -17546,6 +18029,9 @@ type PutAgentSkillBindingJSONRequestBody = AgentSkillBindingPutRequest
 
 // UploadAgentSkillPackageMultipartRequestBody defines body for UploadAgentSkillPackage for multipart/form-data ContentType.
 type UploadAgentSkillPackageMultipartRequestBody = AgentSkillPackageUploadRequest
+
+// UpdateBackgroundModelJSONRequestBody defines body for UpdateBackgroundModel for application/json ContentType.
+type UpdateBackgroundModelJSONRequestBody = UpdateBackgroundModel
 
 // DismissConfigurationAutomationJSONRequestBody defines body for DismissConfigurationAutomation for application/json ContentType.
 type DismissConfigurationAutomationJSONRequestBody = ConfigurationDismissRequest
