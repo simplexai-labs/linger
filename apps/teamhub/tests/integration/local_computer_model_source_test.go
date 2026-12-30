@@ -26,6 +26,8 @@ type modelSourceComputers struct {
 	applied []nodeservicesinternal.ModelSourceApplyCommand
 	tested  []nodeservicesinternal.ByokTestRequest
 	status  nodeservicesinternal.ModelSourceStatus
+	// savedEndpoints and removedEndpoints list the endpoint IDs commands named.
+	savedEndpoints, removedEndpoints []string
 	// duringApply runs while the Computer switches, before TeamHub moves
 	// the Agents.
 	duringApply    func()
@@ -69,6 +71,20 @@ func (c *modelSourceComputers) ListLocalComputerByokModels(_ context.Context, _ 
 	}
 	window := 131072
 	return nodeservicesinternal.ByokModelList{Url: endpoint.BaseUrl + endpoint.Path + "/models", Models: []nodeservicesinternal.ByokModel{{Id: "vendor/model", ContextWindow: &window}}}, nil
+}
+
+func (c *modelSourceComputers) SaveLocalComputerByokEndpoint(_ context.Context, _ roomagent.ModelSourceTarget, endpointID string, _ nodeservicesinternal.ByokInput) (nodeservicesinternal.ModelSourceStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.savedEndpoints = append(c.savedEndpoints, endpointID)
+	return c.status, nil
+}
+
+func (c *modelSourceComputers) RemoveLocalComputerByokEndpoint(_ context.Context, _ roomagent.ModelSourceTarget, endpointID string) (nodeservicesinternal.ModelSourceStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.removedEndpoints = append(c.removedEndpoints, endpointID)
+	return c.status, nil
 }
 
 func (c *modelSourceComputers) appliedSnapshot() []nodeservicesinternal.ModelSourceApplyCommand {
@@ -502,5 +518,162 @@ func TestLocalComputerModelSourceByokReapplyClearsAnotherMeBackgroundFailures(t 
 	decode(t, body, &anotherMe)
 	if anotherMe.BackgroundFailure != nil {
 		t.Fatalf("Another Me still shows background failure after BYOK reapply: %+v", anotherMe.BackgroundFailure)
+	}
+}
+
+// TestLocalComputerByokEndpointsMoveOnlyTheirOwnAgents covers what needs
+// PostgreSQL when a Computer keeps several BYOK endpoints: saving one checks,
+// ends and moves only the work and Agents on it, removing one touches no Agent,
+// and selecting one moves every Pi Agent.
+func TestLocalComputerByokEndpointsMoveOnlyTheirOwnAgents(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	management := &runStoppingAgentManagement{recordingAgentManagement: &recordingAgentManagement{}}
+	const (
+		endpointID   = "0a1b2c3d"
+		defaultModel = "localmodels-byok/vendor/model"
+		oldModel     = "localmodels-byok-ep-" + endpointID + "/vendor/old"
+		newModel     = "localmodels-byok-ep-" + endpointID + "/vendor/new"
+	)
+	directPi, effort := true, "low"
+	reported := func(active, endpointModel string) nodeservicesinternal.ModelSourceStatus {
+		sourceModel, savedModel := defaultModel, defaultModel
+		if active == endpointID {
+			sourceModel = endpointModel
+		}
+		summary := nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true}
+		endpoints := []nodeservicesinternal.ByokEndpointStatus{{Id: "default", Active: active == "default", RuntimeModel: &savedModel, Endpoint: summary}}
+		if endpointModel != "" {
+			endpoints = append(endpoints, nodeservicesinternal.ByokEndpointStatus{
+				Id: endpointID, Active: active == endpointID, RuntimeModel: &endpointModel, ReasoningEffort: &effort, Endpoint: summary,
+			})
+		}
+		return nodeservicesinternal.ModelSourceStatus{
+			Mode: "byok", Runtime: "pi", RuntimeModel: sourceModel, DirectPi: &directPi, Byok: summary, ByokEndpoints: &endpoints,
+		}
+	}
+	computers := &modelSourceComputers{status: reported("default", oldModel)}
+	env, alice := newModelSourceEnv(t, management, computers)
+	bob := seedPeerHuman(t, env)
+	base := "/v0/tenants/" + acmeTenant + "/local-computers/" + fixtureComputerID + "/model-source"
+	endpointPath := base + "/byok-endpoints/" + endpointID
+
+	agents := map[string]tenantAgentUpdateView{}
+	for name, model := range map[string]string{"OnDefault": defaultModel, "OnEndpoint": oldModel, "BusyOnEndpoint": oldModel} {
+		status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": name, "instructions": "Keep work", "runtime": fixturePiRuntime(model)}, "byok-endpoint-create-"+name)
+		if status != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", name, status, body)
+		}
+		var created tenantAgentUpdateView
+		decode(t, body, &created)
+		agents[name] = created
+	}
+	for name, runID := range map[string]string{"OnDefault": "default-run", "BusyOnEndpoint": "endpoint-run"} {
+		roomID := "room_byok_" + runID
+		insertRuntimeRoomMembershipForAgent(t, env.pool, roomID, agents[name].Actor.ID)
+		ensured, err := agentruntimestate.New(env.pool).EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+			Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: agents[name].AgentManagementID, RoomID: roomID}, TargetResidency: "active",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES($1,$2,'running',clock_timestamp())`, runID, ensured.Context.ContextKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireModels := func(step string, want map[string]string) {
+		t.Helper()
+		for name, model := range want {
+			var got string
+			if err := env.pool.QueryRow(t.Context(), `SELECT runtime_model FROM agent_registrations WHERE actor_id=$1`, agents[name].Actor.ID).Scan(&got); err != nil || got != model {
+				t.Fatalf("%s: %s runs %q (%v), want %q", step, name, got, err, model)
+			}
+		}
+	}
+	runStatus := func(runID string) (got string) {
+		t.Helper()
+		if err := env.pool.QueryRow(t.Context(), `SELECT status FROM agent_local_runs WHERE run_id=$1`, runID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	save := map[string]any{"byok": map[string]any{
+		"base_url": "https://api.example.com", "path": "/v1", "endpoint": "/chat/completions", "protocol": "openai-chat",
+		"api_key": modelSourceTestAPIKey, "model_id": "vendor/new",
+	}}
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		status, _, body := env.request(bob, method, endpointPath, save, "")
+		if status != http.StatusForbidden || !containsJSONText(body, "MODEL_SOURCE_FORBIDDEN") {
+			t.Fatalf("member %s: %d %s", method, status, body)
+		}
+		status, _, body = env.request(alice, method, base+"/byok-endpoints/NOT-AN-ID", save, "")
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s with an invalid ID: %d %s", method, status, body)
+		}
+	}
+	status, _, body := env.request(alice, http.MethodPut, endpointPath, save, "")
+	if status != http.StatusConflict || !containsJSONText(body, `"reason":"BusyOnEndpoint"`) || containsJSONText(body, "OnDefault") || computers.savedEndpoints != nil {
+		t.Fatalf("save while its Agent works: %d %s saved=%v", status, body, computers.savedEndpoints)
+	}
+
+	computers.status = reported("default", newModel)
+	save["force_terminate"] = true
+	status, _, body = env.request(alice, http.MethodPut, endpointPath, save, "")
+	if status != http.StatusOK || !containsJSONText(body, `"updated_agent_count":2`) || !containsJSONText(body, `"terminated_run_count":1`) || containsJSONText(body, modelSourceTestAPIKey) {
+		t.Fatalf("forced save: %d %s", status, body)
+	}
+	requireModels("saved", map[string]string{"OnDefault": defaultModel, "OnEndpoint": newModel, "BusyOnEndpoint": newModel})
+	if got := runStatus("default-run") + "/" + runStatus("endpoint-run"); got != "running/canceled" {
+		t.Fatalf("runs after the save = %s, want running/canceled", got)
+	}
+
+	// Editing only the key keeps the effort someone chose for an Agent.
+	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_registrations SET runtime_reasoning_effort='high' WHERE actor_id=$1`, agents["OnEndpoint"].Actor.ID); err != nil {
+		t.Fatal(err)
+	}
+	delete(save, "force_terminate")
+	status, _, body = env.request(alice, http.MethodPut, endpointPath, save, "")
+	if status != http.StatusOK || !containsJSONText(body, `"updated_agent_count":0`) {
+		t.Fatalf("repeated save: %d %s", status, body)
+	}
+	if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND runtime_reasoning_effort='high'`, agents["OnEndpoint"].Actor.ID) != 1 {
+		t.Fatal("saving the same model reset an Agent's reasoning effort")
+	}
+
+	// A Computer that still lists the endpoint did not remove it.
+	status, _, body = env.request(alice, http.MethodDelete, endpointPath, nil, "")
+	if status != http.StatusBadGateway {
+		t.Fatalf("unconfirmed removal: %d %s", status, body)
+	}
+	computers.status = reported("default", "")
+	status, _, body = env.request(alice, http.MethodDelete, endpointPath, nil, "")
+	if status != http.StatusOK || containsJSONText(body, endpointID) || len(computers.removedEndpoints) != 2 {
+		t.Fatalf("removal: %d %s", status, body)
+	}
+	requireModels("removed", map[string]string{"OnEndpoint": newModel, "BusyOnEndpoint": newModel})
+
+	// Selecting a saved endpoint is a switch: it needs the Computer to report
+	// that endpoint as active, and it moves every Pi Agent.
+	computers.status = reported("default", newModel)
+	selectEndpoint := map[string]any{"mode": "byok", "byok_endpoint_id": endpointID, "force_terminate": true}
+	status, _, body = env.request(alice, http.MethodPost, base, selectEndpoint, "")
+	if status != http.StatusBadGateway {
+		t.Fatalf("switch that left another endpoint active: %d %s", status, body)
+	}
+	requireModels("failed switch", map[string]string{"OnDefault": defaultModel})
+	computers.status = reported(endpointID, newModel)
+	status, _, body = env.request(alice, http.MethodPost, base, selectEndpoint, "")
+	if status != http.StatusOK {
+		t.Fatalf("switch: %d %s", status, body)
+	}
+	requireModels("switched", map[string]string{"OnDefault": newModel, "OnEndpoint": newModel, "BusyOnEndpoint": newModel})
+	applied := computers.appliedSnapshot()
+	if last := applied[len(applied)-1]; last.ByokEndpointId == nil || *last.ByokEndpointId != endpointID || last.Byok != nil {
+		t.Fatalf("command sent to the Computer: %+v", last)
+	}
+	selectEndpoint["byok"] = save["byok"]
+	status, _, body = env.request(alice, http.MethodPost, base, selectEndpoint, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("switch naming two endpoints: %d %s", status, body)
 	}
 }

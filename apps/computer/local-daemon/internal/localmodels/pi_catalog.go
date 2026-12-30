@@ -105,7 +105,7 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 // and effective manual or probed concurrency) so coexisting BYOK entries in
 // local or subscription modes never inherit an unsupported reasoning level and
 // carry their configured or probed concurrency. In BYOK mode it also marks the
-// active BYOK model default and preserves loaded local models and the other
+// active BYOK model default and preserves loaded local models and every other
 // saved endpoint alongside it.
 // External subscription Runtimes (Codex, Claude, Antigravity) are never
 // modified.
@@ -123,7 +123,7 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
-					otherEndpoint := IsByokRuntimeModel(model.ID) && isHostedPiModel(model.ID) != isHostedPiModel(source.RuntimeModel)
+					otherEndpoint := IsByokRuntimeModel(model.ID) && slotOfModel(model.ID) != slotOfModel(source.RuntimeModel)
 					if idx == i || !otherEndpoint && !IsLocalRuntimeModel(model.ID) {
 						continue
 					}
@@ -164,11 +164,11 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 }
 
 // shapeEndpointModel gives a saved endpoint's model its display name and its
-// own limits, never those of the other endpoint.
+// own limits, never those of another endpoint.
 func shapeEndpointModel(model provider.RuntimeModel, source *OverlayState, endpoints []PiCapabilities) provider.RuntimeModel {
 	var caps PiCapabilities
 	for _, endpoint := range endpoints {
-		if endpoint.PiModel == model.ID || !isHostedPiModel(endpoint.PiModel) && !isHostedPiModel(model.ID) {
+		if piProviderOf(endpoint.PiModel) == piProviderOf(model.ID) {
 			caps = endpoint
 		}
 	}

@@ -67,6 +67,7 @@ import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
 } from "./use-agent-model-selection";
+import { useByokEndpointHosts } from "./use-byok-endpoint-hosts";
 
 type Runtime = NonNullable<TeamHubTenantAgentUpdateInput["runtime"]>;
 
@@ -131,6 +132,12 @@ export function EditAgentRuntimeDialog({
       (selection.runtimeType === "pi" || piAuthRequiredOnComputer),
     ),
   });
+  const byokHosts = useByokEndpointHosts(
+    client,
+    tenantId,
+    selection.computerId,
+    modelOptions,
+  );
   const piModelsState = classifyPiLocalModelsState(localModels.data);
   const localPiModels =
     selection.runtimeType === "pi"
@@ -382,6 +389,7 @@ export function EditAgentRuntimeDialog({
               const formatted = formatRuntimeModel(
                 { ...item, label: displayLabel },
                 t,
+                byokHosts.get(item.id),
               );
               return (
                 <SelectItem

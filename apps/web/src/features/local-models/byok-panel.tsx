@@ -16,7 +16,6 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { settingsCardClassName } from "@/features/settings/settings-ui";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -40,6 +39,7 @@ import { byokFailureCopy, byokProtocolLabels } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import { invalidateOfflineComputer } from "./local-models-queries";
 import type { ModelSourceSwitcher } from "./model-source-panel";
+import { RemoveConnectionDialog } from "./remove-connection-dialog";
 import {
   type ByokEndpointInput,
   type ByokInput,
@@ -128,8 +128,12 @@ export function ByokPanel({
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const saved = savedEndpoint(status, hosted);
-  const initialDraft = initialByokDraft(status, hosted);
+  // Set while editing one of several saved endpoints: saving it leaves the
+  // Computer's model source alone, and closing the form returns to the list.
+  const endpointId = draft?.endpointId;
+  const savedReference = endpointId ? { byok_endpoint_id: endpointId } : {};
+  const saved = savedEndpoint(status, hosted, endpointId);
+  const initialDraft = initialByokDraft(status, hosted, endpointId);
   const initialUrl = initialDraft.urlValue;
   const initialModelId = initialDraft.modelId;
   const hasSavedConfig = !initialDraft.editing;
@@ -215,7 +219,9 @@ export function ByokPanel({
           client,
           tenantId,
           computerId,
-          hosted ? { ...body, self_hosted: true } : body,
+          hosted
+            ? { ...body, self_hosted: true }
+            : { ...body, ...savedReference },
           controller.signal,
         );
       } catch (error) {
@@ -310,6 +316,10 @@ export function ByokPanel({
       });
       return;
     }
+    if (endpointId) {
+      switcher.saveEndpoint(endpointId, input);
+      return;
+    }
     const directPi = status.direct_pi === true;
     const legacyRuntime =
       !directPi &&
@@ -340,7 +350,7 @@ export function ByokPanel({
       return;
     }
     if (!input) return;
-    test.mutate({ byok: input });
+    test.mutate({ byok: input, ...savedReference });
   }
 
   function cancelEditing() {
@@ -366,8 +376,14 @@ export function ByokPanel({
   const urlHintId = `${ids}-url-hint`;
   const modelHintId = `${ids}-model-hint`;
 
-  // One endpoint per Computer, so its settings are the page: no summary to
-  // open, and Save appears once something changes.
+  const saving = hosted
+    ? Boolean(switcher.pending?.self_hosted)
+    : endpointId
+      ? switcher.pendingEndpointId === endpointId
+      : switcher.pending?.mode === "byok";
+
+  // The settings are the page: no summary to open, and Save appears once
+  // something changes.
   return (
     <form aria-label={t(hosted ? m.modeHosted : m.modeByok)} onSubmit={save}>
       <div className={settingsCardClassName}>
@@ -539,38 +555,17 @@ export function ByokPanel({
           </Button>
         ) : null}
         {confirmRemoval ? (
-          <ModalDialog
-            title={t(m.hostedRemove)}
+          <RemoveConnectionDialog
+            description={t(m.hostedRemoveHelp)}
+            disabled={disabled}
             onClose={() => setConfirmRemoval(false)}
-            size="md"
-            footer={
-              <>
-                <Button type="button" onClick={() => setConfirmRemoval(false)}>
-                  {t(commonMessages.cancel)}
-                </Button>
-                <Button
-                  type="button"
-                  data-voice-risk="never"
-                  tone="danger"
-                  disabled={disabled}
-                  onClick={() => {
-                    setConfirmRemoval(false);
-                    resetAll();
-                    switcher.request({
-                      mode: "byok",
-                      forget_self_hosted: true,
-                    });
-                  }}
-                >
-                  {t(m.hostedConfirmRemove)}
-                </Button>
-              </>
-            }
-          >
-            <p className="px-5 py-4 text-sm text-muted-foreground">
-              {t(m.hostedRemoveHelp)}
-            </p>
-          </ModalDialog>
+            onConfirm={() => {
+              setConfirmRemoval(false);
+              resetAll();
+              switcher.request({ mode: "byok", forget_self_hosted: true });
+            }}
+            title={t(m.hostedRemove)}
+          />
         ) : null}
         <Button
           disabled={disabled || (hosted ? !address : !complete)}
@@ -581,7 +576,7 @@ export function ByokPanel({
         >
           {t(m.byokTest)}
         </Button>
-        {dirty && hasSavedConfig ? (
+        {endpointId || (dirty && hasSavedConfig) ? (
           <Button
             disabled={disabled}
             onClick={cancelEditing}
@@ -594,31 +589,23 @@ export function ByokPanel({
         {dirty || !hasSavedConfig ? (
           <Button
             disabled={disabled || !complete}
-            loading={
-              hosted
-                ? Boolean(switcher.pending?.self_hosted)
-                : switcher.pending?.mode === "byok"
-            }
+            loading={saving}
             size="compact"
             tone="primary"
             type="submit"
           >
             {t(
-              active
+              active || endpointId
                 ? commonMessages.save
                 : hosted
                   ? m.hostedSave
                   : m.saveAndSwitch,
             )}
           </Button>
-        ) : !active ? (
+        ) : !active && !endpointId ? (
           <Button
             disabled={disabled || !complete}
-            loading={
-              hosted
-                ? Boolean(switcher.pending?.self_hosted)
-                : switcher.pending?.mode === "byok"
-            }
+            loading={saving}
             onClick={submitByok}
             size="compact"
             tone="primary"

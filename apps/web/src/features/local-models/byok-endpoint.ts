@@ -150,25 +150,38 @@ export interface ByokDraftState {
   audio?: boolean;
   apiKey: string;
   editing: boolean;
+  /** The saved BYOK endpoint being edited, on a Computer that keeps several. */
+  endpointId?: string;
   modelId: string;
   urlValue: string;
+}
+
+/** A fresh ID for a BYOK endpoint the person is adding. */
+export function newByokEndpointId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 export function savedEndpoint(
   status: ModelSourceStatus,
   hosted: boolean,
+  endpointId?: string,
 ): ModelSourceStatus["byok"] {
-  if (!hosted) return status.byok;
-  return (
-    status.self_hosted?.endpoint ?? { configured: false, key_saved: false }
-  );
+  const saved = hosted
+    ? status.self_hosted?.endpoint
+    : endpointId
+      ? status.byok_endpoints?.find(({ id }) => id === endpointId)?.endpoint
+      : status.byok;
+  return saved ?? { configured: false, key_saved: false };
 }
 
 export function initialByokDraft(
   status: ModelSourceStatus,
   hosted = false,
+  endpointId?: string,
 ): ByokDraftState {
-  const saved = savedEndpoint(status, hosted);
+  const saved = savedEndpoint(status, hosted, endpointId);
   const initialUrl = hosted ? (saved.base_url ?? "") : formatByokFullUrl(saved);
   const initialModelId = saved.model_id ?? "";
   const hasSavedConfig = Boolean(
@@ -176,6 +189,7 @@ export function initialByokDraft(
   );
   return {
     ...(hosted ? { audio: status.self_hosted?.audio ?? false } : {}),
+    ...(endpointId ? { endpointId } : {}),
     apiKey: "",
     editing: !hasSavedConfig,
     modelId: initialModelId,
@@ -189,7 +203,7 @@ export function isByokDraftDirty(
   hosted = false,
 ): boolean {
   if (!draft.editing) return false;
-  const baseline = initialByokDraft(status, hosted);
+  const baseline = initialByokDraft(status, hosted, draft.endpointId);
   return (
     draft.urlValue !== baseline.urlValue ||
     draft.modelId !== baseline.modelId ||

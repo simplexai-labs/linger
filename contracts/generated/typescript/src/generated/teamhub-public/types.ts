@@ -1067,6 +1067,29 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/byok-endpoints/{endpointId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        /** @description A saved BYOK endpoint, or a new ID the owner's client generated for one. */
+        endpointId: components["parameters"]["ByokEndpointId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    /** Add or replace one saved BYOK endpoint on an owned Local Computer without changing its model source. */
+    put: operations["saveLocalComputerByokEndpoint"];
+    post?: never;
+    /** Remove one saved BYOK endpoint from an owned Local Computer. Agents that run on it keep their model setting and cannot run until they use another model. */
+    delete: operations["removeLocalComputerByokEndpoint"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models": {
     parameters: {
       query?: never;
@@ -7130,6 +7153,19 @@ export interface components {
      * @enum {string}
      */
     ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
+    /** @description Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint. */
+    ByokEndpointId: string;
+    /** @description One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read is listed with an unconfigured summary and no runtime_model. */
+    ByokEndpointStatus: {
+      id: components["schemas"]["ByokEndpointId"];
+      /** @description Whether this endpoint is the Computer's model source. */
+      active: boolean;
+      /** @description The model an Agent selects to run on this endpoint. */
+      runtime_model?: string;
+      /** @description Present only on the endpoint a save returns, and only when its model needs a reasoning effort. */
+      reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      endpoint: components["schemas"]["ByokSummary"];
+    };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
     ModelSourceStatus: {
       self_hosted?: components["schemas"]["SelfHostedStatus"];
@@ -7141,7 +7177,10 @@ export interface components {
       gateway_url?: string;
       /** @description True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated. */
       direct_pi?: boolean;
+      /** @description The "default" endpoint, for clients that know only one. */
       byok: components["schemas"]["ByokSummary"];
+      /** @description Every saved BYOK endpoint, "default" first. Absent when none is saved or the Computer keeps only one. */
+      byok_endpoints?: components["schemas"]["ByokEndpointStatus"][];
     };
     /** @description Current model source state of one Local Computer as viewed from Settings. */
     ModelSourceView: {
@@ -7207,6 +7246,8 @@ export interface components {
       kit_audio?: boolean;
       local_model_id?: components["schemas"]["LocalModelId"];
       byok?: components["schemas"]["ByokInput"];
+      /** @description Switch to this saved endpoint. Send with mode byok in place of byok. */
+      byok_endpoint_id?: components["schemas"]["ByokEndpointId"];
       /** @description True ends running work on the Computer's Agents; absent means false. */
       force_terminate?: boolean;
     };
@@ -7262,10 +7303,18 @@ export interface components {
     PluginErrorResponse: {
       error: components["schemas"]["PluginError"];
     };
+    /** @description Owner request to add or replace one saved BYOK endpoint without changing the Computer's model source. When Agents that run on this endpoint have active Runs and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends those Runs. */
+    ByokEndpointSaveRequest: {
+      byok: components["schemas"]["ByokInput"];
+      /** @description True ends running work on the Agents that run on this endpoint; absent means false. */
+      force_terminate?: boolean;
+    };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {
       /** @description Discover a self-hosted endpoint from this Computer without saving it. */
       self_hosted?: boolean;
+      /** @description The saved endpoint whose key reuse_saved_key reuses; absent means "default". */
+      byok_endpoint_id?: components["schemas"]["ByokEndpointId"];
       base_url: string;
       path: components["schemas"]["ByokUrlPath"];
       endpoint: components["schemas"]["ByokUrlPath"];
@@ -7292,6 +7341,8 @@ export interface components {
     /** @description A BYOK endpoint to verify with one request from the Computer. */
     ByokTestRequest: {
       byok: components["schemas"]["ByokInput"];
+      /** @description The saved endpoint whose key reuse_saved_key reuses; absent means "default". */
+      byok_endpoint_id?: components["schemas"]["ByokEndpointId"];
     };
     /** @description Outcome of one request to an upstream BYOK endpoint from the Local Computer. */
     ByokTestResult: {
@@ -11435,6 +11486,8 @@ export interface components {
     Cursor: components["schemas"]["Cursor"];
     Limit: number;
     PluginId: components["schemas"]["PluginId"];
+    /** @description A saved BYOK endpoint, or a new ID the owner's client generated for one. */
+    ByokEndpointId: components["schemas"]["ByokEndpointId"];
     /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
     IdempotencyKey: components["schemas"]["IdempotencyKey"];
     /** @description Return only Room Events whose room_seq is strictly greater than this value. */
@@ -13291,6 +13344,76 @@ export interface operations {
       502: components["responses"]["PluginRefused"];
       503: components["responses"]["PluginRefused"];
       504: components["responses"]["PluginRefused"];
+    };
+  };
+  saveLocalComputerByokEndpoint: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        /** @description A saved BYOK endpoint, or a new ID the owner's client generated for one. */
+        endpointId: components["parameters"]["ByokEndpointId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ByokEndpointSaveRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated model source view. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSourceView"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["ModelSourceRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["ModelSourceRefused"];
+      502: components["responses"]["ModelSourceRefused"];
+      503: components["responses"]["ModelSourceRefused"];
+      504: components["responses"]["ModelSourceRefused"];
+    };
+  };
+  removeLocalComputerByokEndpoint: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+        /** @description A saved BYOK endpoint, or a new ID the owner's client generated for one. */
+        endpointId: components["parameters"]["ByokEndpointId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Updated model source view. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSourceView"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["ModelSourceRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["ModelSourceRefused"];
+      502: components["responses"]["ModelSourceRefused"];
+      503: components["responses"]["ModelSourceRefused"];
+      504: components["responses"]["ModelSourceRefused"];
     };
   };
   listLocalComputerByokModels: {

@@ -2666,6 +2666,272 @@ describe("Model source", () => {
     ]);
   });
 
+  describe("several BYOK endpoints", () => {
+    const endpointPath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/byok-endpoints/{endpointId}";
+    const second = {
+      active: false,
+      endpoint: {
+        ...byokStatus.byok,
+        base_url: "https://second.example.com",
+        model_id: "vendor/second",
+      },
+      id: "0a1b2c3d",
+      runtime_model: "localmodels-byok-ep-0a1b2c3d/vendor/second",
+    };
+    const several = {
+      ...byokStatus,
+      byok_endpoints: [
+        {
+          active: true,
+          endpoint: byokStatus.byok,
+          id: "default",
+          runtime_model: "localmodels-byok/vendor/model",
+        },
+        second,
+      ],
+      direct_pi: true,
+      runtime: "pi",
+      runtime_model: "localmodels-byok/vendor/model",
+    };
+    const answer = (status: object, counts: object = {}) =>
+      Response.json({
+        computer_id: "computer-lab",
+        online: true,
+        status,
+        viewer_is_owner: true,
+        ...counts,
+      });
+    const row = (name: string) => screen.findByRole("group", { name });
+
+    it("lists them and moves every Pi Agent only when asked to", async () => {
+      const fixture = setup([labView()]);
+      const { switches } = withSource(fixture, several);
+      const nowSecond = {
+        ...several,
+        byok_endpoints: several.byok_endpoints.map((item) => ({
+          ...item,
+          active: item.id === second.id,
+        })),
+        runtime_model: second.runtime_model,
+      };
+      fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+        switches.push(body);
+        return answer(nowSecond, { updated_agent_count: 2 });
+      });
+      await renderPage(fixture);
+
+      const first = await row("vendor/model · api.example.com");
+      expect(first).toHaveTextContent("In use");
+      expect(
+        within(first).queryByRole("button", { name: "Use for all Pi Agents" }),
+      ).not.toBeInTheDocument();
+      const other = await row("vendor/second · second.example.com");
+      expect(other).not.toHaveTextContent("In use");
+      fireEvent.click(
+        within(other).getByRole("button", { name: "Use for all Pi Agents" }),
+      );
+
+      expect(
+        await screen.findByText(
+          "Pi Agents now use BYOK · vendor/second. 2 Agents were moved.",
+        ),
+      ).toBeInTheDocument();
+      expect(switches).toEqual([
+        { byok_endpoint_id: second.id, mode: "byok", runtime: "pi" },
+      ]);
+      expect(await row("vendor/second · second.example.com")).toHaveTextContent(
+        "In use",
+      );
+    });
+
+    it("adds one without switching, then edits it with its own saved key", async () => {
+      const fixture = setup([labView()]);
+      const { listings, switches, tests } = withSource(fixture, several);
+      const saves: { body: unknown; id: string | undefined }[] = [];
+      fixture.runtime.server.on("PUT", endpointPath, ({ body, params }) => {
+        saves.push({ body, id: params.endpointId });
+        return answer(several, { updated_agent_count: 0 });
+      });
+      await renderPage(fixture);
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Add endpoint" }),
+      );
+      expect(screen.getByLabelText("Model")).toHaveValue("");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Add endpoint" }),
+      );
+      fireEvent.change(screen.getByLabelText("API URL"), {
+        target: { value: "https://third.example.com/v1/chat/completions" },
+      });
+      fireEvent.change(screen.getByLabelText("API key"), {
+        target: { value: "sk-third" },
+      });
+      fireEvent.change(screen.getByLabelText("Model"), {
+        target: { value: "vendor/third" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(
+        await screen.findByText("Model saved. Choose Pi in chat to use it."),
+      ).toBeInTheDocument();
+      expect(saves[0]).toEqual({
+        body: {
+          byok: {
+            api_key: "sk-third",
+            base_url: "https://third.example.com",
+            endpoint: "/chat/completions",
+            model_id: "vendor/third",
+            path: "/v1",
+            protocol: "openai-chat",
+          },
+        },
+        id: expect.stringMatching(/^[0-9a-f]{8}$/u),
+      });
+
+      const other = await row("vendor/second · second.example.com");
+      fireEvent.click(within(other).getByRole("button", { name: "Edit" }));
+      expect(screen.getByLabelText("API URL")).toHaveValue(
+        "https://second.example.com/v1/chat/completions",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Test" }));
+      expect(await screen.findByText("Connected")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "List models" }));
+      fireEvent.click(
+        await screen.findByRole("option", { name: "vendor/other" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(saves).toHaveLength(2));
+
+      const address = {
+        base_url: "https://second.example.com",
+        endpoint: "/chat/completions",
+        path: "/v1",
+        protocol: "openai-chat",
+        reuse_saved_key: true,
+      };
+      expect(tests).toEqual([
+        {
+          byok: { ...address, model_id: "vendor/second" },
+          byok_endpoint_id: second.id,
+        },
+      ]);
+      expect(listings).toEqual([{ ...address, byok_endpoint_id: second.id }]);
+      expect(saves[1]).toEqual({
+        body: { byok: { ...address, model_id: "vendor/other" } },
+        id: second.id,
+      });
+      expect(switches).toEqual([]);
+    });
+
+    it("asks before a save ends running tasks, and says it is a save", async () => {
+      const fixture = setup([labView()]);
+      withSource(fixture, several);
+      const saves: unknown[] = [];
+      fixture.runtime.server.on("PUT", endpointPath, ({ body }) => {
+        saves.push(body);
+        return saves.length === 1
+          ? Response.json(
+              {
+                error: {
+                  code: "AGENT_HAS_ACTIVE_RUNS",
+                  details: [{ field: "agent", reason: "Scout" }],
+                  message: "Busy",
+                  request_id: "test-busy",
+                },
+              },
+              { status: 409 },
+            )
+          : answer(several, {
+              terminated_run_count: 1,
+              updated_agent_count: 1,
+            });
+      });
+      await renderPage(fixture);
+
+      fireEvent.click(
+        within(await row("vendor/second · second.example.com")).getByRole(
+          "button",
+          { name: "Edit" },
+        ),
+      );
+      fireEvent.change(screen.getByLabelText("Model"), {
+        target: { value: "vendor/other" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("Scout is working on tasks");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Terminate tasks & Save" }),
+      );
+      expect(
+        await screen.findByText(
+          "Model saved. Choose Pi in chat to use it. 1 Agent was moved. 1 task was ended.",
+        ),
+      ).toBeInTheDocument();
+      expect(saves[1]).toMatchObject({ force_terminate: true });
+    });
+
+    it("removes one after confirmation and returns to the form after the last", async () => {
+      const fixture = setup([labView()]);
+      const only = { ...several, byok_endpoints: [second], mode: "local" };
+      withSource(fixture, only);
+      const removed: (string | undefined)[] = [];
+      fixture.runtime.server.on("DELETE", endpointPath, ({ params }) => {
+        removed.push(params.endpointId);
+        return answer(unconfigured);
+      });
+      await renderPage(fixture);
+
+      fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
+      fireEvent.click(
+        within(await row("vendor/second · second.example.com")).getByRole(
+          "button",
+          { name: "Remove" },
+        ),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Remove vendor/second?",
+      });
+      expect(removed).toEqual([]);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      expect(
+        await screen.findByText("Connection removed. No agents were switched."),
+      ).toBeInTheDocument();
+      expect(removed).toEqual([second.id]);
+      expect(await screen.findByRole("form", { name: "BYOK" })).toBeVisible();
+    });
+
+    it("lets the owner replace or remove an endpoint the Computer cannot read", async () => {
+      const fixture = setup([labView()]);
+      withSource(fixture, {
+        ...several,
+        byok_endpoints: [
+          several.byok_endpoints[0],
+          {
+            active: false,
+            endpoint: { configured: false, key_saved: false },
+            id: second.id,
+          },
+        ],
+      });
+      await renderPage(fixture);
+
+      const unreadable = await row("Unreadable endpoint");
+      expect(
+        within(unreadable).queryByRole("button", {
+          name: "Use for all Pi Agents",
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(unreadable).getByRole("button", { name: "Remove" }),
+      ).toBeEnabled();
+      fireEvent.click(within(unreadable).getByRole("button", { name: "Edit" }));
+      expect(screen.getByLabelText("API URL")).toHaveValue("");
+    });
+  });
+
   it("parses full BYOK URLs directly and rejects malformed addresses", async () => {
     const fixture = setup([labView()]);
     const { listings, switches, tests } = withSource(fixture, {
@@ -3806,7 +4072,7 @@ describe("Model source", () => {
       `The computer couldn't configure its BYOK profile: ${gatewayDetail}`,
     );
     expect(gatewayAlert).not.toHaveTextContent(
-      "The computer couldn't switch. Try again.",
+      "The computer couldn't make this change. Try again.",
     );
 
     fireEvent.click(submit);

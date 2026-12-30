@@ -1,4 +1,12 @@
 components:
+  parameters:
+    ByokEndpointId:
+      name: endpointId
+      in: path
+      required: true
+      description: A saved BYOK endpoint, or a new ID the owner's client generated for one.
+      schema:
+        $ref: "#/components/schemas/ByokEndpointId"
   responses:
     ModelSourceRefused:
       description: >-
@@ -39,6 +47,13 @@ components:
           ModelSourceRuntimePi,
           ModelSourceRuntimeAntigravity,
         ]
+    ByokEndpointId:
+      description: >-
+        Names one saved BYOK endpoint on a Local Computer. "default" is the
+        endpoint a Computer keeps when a request names none; the owner's client
+        generates any other ID, so a repeated save replaces the same endpoint.
+      type: string
+      pattern: "^(default|[0-9a-f]{8})$"
     ByokUrlPath:
       description: >-
         A path appended to a BYOK base URL: empty, or whole segments each led
@@ -93,6 +108,9 @@ components:
         self_hosted:
           description: Discover a self-hosted endpoint from this Computer without saving it.
           type: boolean
+        byok_endpoint_id:
+          description: The saved endpoint whose key reuse_saved_key reuses; absent means "default".
+          $ref: "#/components/schemas/ByokEndpointId"
         base_url:
           type: string
           minLength: 1
@@ -159,6 +177,25 @@ components:
       properties:
         byok:
           $ref: "#/components/schemas/ByokInput"
+        byok_endpoint_id:
+          description: The saved endpoint whose key reuse_saved_key reuses; absent means "default".
+          $ref: "#/components/schemas/ByokEndpointId"
+    ByokEndpointSaveRequest:
+      description: >-
+        Owner request to add or replace one saved BYOK endpoint without
+        changing the Computer's model source. When Agents that run on this
+        endpoint have active Runs and force_terminate is false, TeamHub refuses
+        with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends
+        those Runs.
+      type: object
+      additionalProperties: false
+      required: [byok]
+      properties:
+        byok:
+          $ref: "#/components/schemas/ByokInput"
+        force_terminate:
+          description: True ends running work on the Agents that run on this endpoint; absent means false.
+          type: boolean
     ByokSummary:
       description: >-
         Redacted BYOK configuration metadata reported by the Computer. path and
@@ -202,6 +239,31 @@ components:
           type: boolean
         endpoint:
           $ref: "#/components/schemas/ByokSummary"
+    ByokEndpointStatus:
+      description: >-
+        One saved BYOK endpoint, redacted. An endpoint whose saved file cannot
+        be read is listed with an unconfigured summary and no runtime_model.
+      type: object
+      additionalProperties: false
+      required: [id, active, endpoint]
+      properties:
+        id:
+          $ref: "#/components/schemas/ByokEndpointId"
+        active:
+          description: Whether this endpoint is the Computer's model source.
+          type: boolean
+        runtime_model:
+          description: The model an Agent selects to run on this endpoint.
+          type: string
+          minLength: 1
+          maxLength: 256
+        reasoning_effort:
+          description: >-
+            Present only on the endpoint a save returns, and only when its model
+            needs a reasoning effort.
+          $ref: "./domain.yaml#/components/schemas/AgentReasoningEffort"
+        endpoint:
+          $ref: "#/components/schemas/ByokSummary"
     ModelSourceStatus:
       description: Active model source and redacted BYOK metadata on one Local Computer.
       type: object
@@ -233,7 +295,16 @@ components:
             subscription Runtimes isolated.
           type: boolean
         byok:
+          description: The "default" endpoint, for clients that know only one.
           $ref: "#/components/schemas/ByokSummary"
+        byok_endpoints:
+          description: >-
+            Every saved BYOK endpoint, "default" first. Absent when none is
+            saved or the Computer keeps only one.
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/ByokEndpointStatus"
     ByokTestResult:
       description: Outcome of one request to an upstream BYOK endpoint from the Local Computer.
       type: object
@@ -280,6 +351,9 @@ components:
           $ref: "./local-models.yaml#/components/schemas/LocalModelId"
         byok:
           $ref: "#/components/schemas/ByokInput"
+        byok_endpoint_id:
+          description: Switch to this saved endpoint. Send with mode byok in place of byok.
+          $ref: "#/components/schemas/ByokEndpointId"
     ModelSourceSwitchRequest:
       description: >-
         Owner request to switch a Computer between local models, native
@@ -308,6 +382,9 @@ components:
           $ref: "./local-models.yaml#/components/schemas/LocalModelId"
         byok:
           $ref: "#/components/schemas/ByokInput"
+        byok_endpoint_id:
+          description: Switch to this saved endpoint. Send with mode byok in place of byok.
+          $ref: "#/components/schemas/ByokEndpointId"
         force_terminate:
           description: True ends running work on the Computer's Agents; absent means false.
           type: boolean

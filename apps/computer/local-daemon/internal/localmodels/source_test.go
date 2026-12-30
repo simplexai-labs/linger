@@ -215,7 +215,7 @@ func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testi
 		t.Fatalf("initial Status = %+v, %v", initial, err)
 	}
 
-	testRes, err := ms.TestByok(t.Context(), wire.ByokConfigInput{
+	testRes, err := ms.TestByok(t.Context(), "", wire.ByokConfigInput{
 		BaseURL:  upstream.URL,
 		Path:     "/v1",
 		Endpoint: "/responses",
@@ -227,7 +227,7 @@ func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testi
 		t.Fatalf("TestByok = %+v, %v", testRes, err)
 	}
 
-	listRes, err := ms.ListByokModels(t.Context(), wire.ByokConfigInput{
+	listRes, err := ms.ListByokModels(t.Context(), "", wire.ByokConfigInput{
 		BaseURL:  upstream.URL,
 		Path:     "/v1",
 		Endpoint: "/responses",
@@ -936,7 +936,7 @@ func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.
 	}
 }
 
-func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
+func TestRemoveProxyByokPiProvidersClearsDanglingDefaultSettings(t *testing.T) {
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
@@ -965,8 +965,8 @@ func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := RemoveProxyByokPiProvider(stateDir); err != nil {
-		t.Fatalf("RemoveProxyByokPiProvider: %v", err)
+	if err := RemoveProxyByokPiProviders(stateDir); err != nil {
+		t.Fatalf("RemoveProxyByokPiProviders: %v", err)
 	}
 	if providers := readManagedPiModels(piDir); len(providers) != 0 {
 		t.Fatalf("expected proxy BYOK provider removed, got %+v", providers)
@@ -1754,7 +1754,7 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 
 	// TestByok discards capability fields, so it must send only 1 chat request
 	// and never send a second billed response_format probe (nor /props).
-	res, err := ms.TestByok(t.Context(), input)
+	res, err := ms.TestByok(t.Context(), "", input)
 	if err != nil || !res.Ok || res.ModelID != "gpt-4o" || res.ContextWindow != 128000 {
 		t.Fatalf("TestByok = (%+v, %v), want ok gpt-4o 128000", res, err)
 	}

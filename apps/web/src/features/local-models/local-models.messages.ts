@@ -187,7 +187,6 @@ export const localModelsMessages = defineMessages("localModels", {
   usedByAgents: "Agents that use it will need another model.",
   // Where the Agents of a Computer get their model.
   hostedRemove: "Remove connection",
-  hostedConfirmRemove: "Remove",
   hostedRemoveHelp:
     "Remove the saved server and key from this computer? Agents using this server will need another model. The server will keep running.",
   hostedRemoved: "Connection removed. No agents were switched.",
@@ -237,9 +236,25 @@ export const localModelsMessages = defineMessages("localModels", {
     "Some Pi Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
   terminateDescriptionSomeAll:
     "Some Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
+  terminateDescriptionEndpoint: {
+    one: "{names} is working on tasks on {computer} with this endpoint. Saving it now ends them for good; to keep them, save later.",
+    other:
+      "{names} are working on tasks on {computer} with this endpoint. Saving it now ends them for good; to keep them, save later.",
+  },
   terminateConfirm: "Terminate tasks & Switch",
+  terminateConfirmSave: "Terminate tasks & Save",
   modelSource: "Model source",
   inUse: "In use",
+  byokEndpoints: "Endpoints",
+  byokEndpointsHint:
+    "Pick an endpoint's model for any Pi Agent, or use one endpoint for all of them.",
+  byokAddEndpoint: "Add endpoint",
+  byokUseForAll: "Use for all Pi Agents",
+  byokEndpointUnreadable: "Unreadable endpoint",
+  byokEndpointUnreadableHint:
+    "This computer can't read its settings. Edit it to enter them again, or remove it.",
+  byokRemoveHelp:
+    "Removes the address and key from this computer. Agents that use this endpoint will need another model.",
   byokUrl: "API URL",
   byokUrlInvalid: "Enter a full http(s) URL without query parameters.",
   byokShowSuggestions: "Show {label} suggestions",
@@ -541,7 +556,7 @@ export const localModelsMessages = defineMessages("localModels", {
   sourceByokUpstreamRejected: "The endpoint rejected the test request.",
   sourceNoRoom:
     "There isn't enough free memory on the computer to start that model. Close memory-heavy apps or stop another model, recheck memory, and try again.",
-  sourceSwitchFailed: "The computer couldn't switch. Try again.",
+  sourceSwitchFailed: "The computer couldn't make this change. Try again.",
   sourceForbidden:
     "Only the person who connected this computer can change its models.",
   sourceUnavailable:

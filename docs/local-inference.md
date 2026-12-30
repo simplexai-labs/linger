@@ -46,6 +46,13 @@ OpenAI Responses and Anthropic Messages. Refresh to list models or type the
 model ID. Choose **Test** to check the endpoint. The computer stores your
 key in a private file.
 
+You can save several endpoints. After the first one, **Settings › Models ›
+BYOK** lists them. Choose **Add endpoint** to save another, then pick its model
+for a Pi agent in the agent's settings. Each agent uses the endpoint of the
+model you picked. **Use for all Pi Agents** moves every Pi agent on the
+computer to one endpoint. Removing an endpoint deletes its address and key;
+agents that used it need another model.
+
 ### Reuse a running local model server
 
 The **Local model** setup option checks which models Linger can manage on
@@ -64,12 +71,10 @@ to connect to it.
    continuing.
 
 On an existing installation, open **Settings › Models › BYOK**. If no
-endpoint is saved yet, enter the same details and click **Test**. If an
-endpoint is already saved, the panel opens on a summary card instead of the
-form: click **Edit** to change it (the web app labels these fields **API URL**
-and **Model**), then **Test** and **Save**. **Test** on the card re-tests the
-saved endpoint. Choose **Save & Switch to BYOK** to use the endpoint, or
-**Save** if BYOK is already active.
+endpoint is saved yet, enter the same details (the web app labels these fields
+**API URL** and **Model**), click **Test**, then **Save & Switch to BYOK**. If
+an endpoint is already saved, choose **Add endpoint**, or **Edit** to change a
+saved one, then **Test** and **Save**.
 
 ## Web search
 

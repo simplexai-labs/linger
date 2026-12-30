@@ -280,6 +280,94 @@ describe("Agent Management model-source routes", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it("forwards every command that names a saved BYOK endpoint", async () => {
+    const fn = vi.fn(async (command: LocalModelSourceCommand) => {
+      if (command.action === "test") {
+        return {
+          testResult: {
+            ok: true,
+            protocol: "anthropic" as const,
+            url: "https://api.example.com/v1/messages",
+            model_id: "m",
+            context_window: 1,
+          },
+        };
+      }
+      return command.action === "models"
+        ? {
+            modelList: { url: "https://api.example.com/v1/models", models: [] },
+          }
+        : { status: sampleStatus };
+    });
+    const app = buildTestApp(fn);
+    const address = {
+      base_url: "https://api.example.com",
+      path: "/v1",
+      endpoint: "/messages",
+      protocol: "anthropic",
+      reuse_saved_key: true,
+    } as const;
+    const byok = { ...address, model_id: "m" };
+    const send = (method: string, path: string, body?: unknown) =>
+      app.request(`${basePath}${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : {
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+      });
+    const byokEndpointId = "0a1b2c3d";
+    const reference = { byok_endpoint_id: byokEndpointId };
+    const cases = [
+      [
+        () => send("PUT", `/byok-endpoints/${byokEndpointId}`, byok),
+        { action: "save_byok_endpoint", byok },
+      ],
+      [
+        () => send("DELETE", `/byok-endpoints/${byokEndpointId}`),
+        { action: "remove_byok_endpoint" },
+      ],
+      [
+        () => send("POST", "", { mode: "byok", ...reference }),
+        { action: "apply" },
+      ],
+      [
+        () => send("POST", "/test", { byok, ...reference }),
+        { action: "test", byok },
+      ],
+      [
+        () => send("POST", "/models", { ...address, ...reference }),
+        { action: "models", byok: address },
+      ],
+    ] as const;
+    for (const [index, [request, command]] of cases.entries()) {
+      expect((await request()).status).toBe(200);
+      expect(fn.mock.calls[index]?.[0]).toMatchObject({
+        ...command,
+        byokEndpointId,
+      });
+    }
+
+    fn.mockClear();
+    for (const request of [
+      () => send("PUT", "/byok-endpoints/NOT-AN-ID", byok),
+      () => send("DELETE", "/byok-endpoints/..%2Fbyok"),
+      () => send("POST", "", { mode: "byok", byok, ...reference }),
+      () => send("POST", "", { mode: "local", ...reference }),
+      () =>
+        send("POST", "/models", {
+          ...address,
+          ...reference,
+          self_hosted: true,
+        }),
+    ]) {
+      expect((await request()).status).toBe(400);
+    }
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it("maps invalid input, offline computer, and upstream rejection without leaking secrets", async () => {
     const fn = vi.fn(async () => {
       throw new LocalModelSourceError(

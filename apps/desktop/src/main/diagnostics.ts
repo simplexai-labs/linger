@@ -51,7 +51,6 @@ export interface DiagnosticsFile {
 // since Windows paths are.
 const EXCLUDED_NAMES = new Set([
   "api-key",
-  "byok.json",
   "self-hosted.json",
   "gateway.json",
   "caller.key",
@@ -66,10 +65,14 @@ const EXCLUDED_NAMES = new Set([
   "cookies-journal",
 ]);
 
+// Each saved BYOK endpoint keeps its key in a file of its own.
+const BYOK_ENDPOINT_FILE = /^byok(?:-[0-9a-f]{8})?\.json$/;
+
 export const excludedFromDiagnostics = (file: string): boolean => {
   const name = path.win32.basename(file).toLowerCase();
   return (
     EXCLUDED_NAMES.has(name) ||
+    BYOK_ENDPOINT_FILE.test(name) ||
     // .env, services.env, compose.env, native.env, .env.local…
     name.startsWith(".env") ||
     name.endsWith(".env") ||
@@ -259,6 +262,13 @@ const localmodelsSecretValues = async (home: string): Promise<string[]> => {
     }),
   );
   const state = path.join(home, "runtime", "localmodels", "state");
+  const byokEndpoints = await listFiles(
+    state,
+    0,
+    (file) => BYOK_ENDPOINT_FILE.test(path.basename(file)),
+    new Set(),
+    homeReal,
+  );
   const connections = await listFiles(
     path.join(state, "remote-kits"),
     0,
@@ -267,7 +277,7 @@ const localmodelsSecretValues = async (home: string): Promise<string[]> => {
     homeReal,
   );
   for (const file of [
-    path.join(state, "byok.json"),
+    ...byokEndpoints,
     path.join(state, "self-hosted.json"),
     ...connections,
   ]) {

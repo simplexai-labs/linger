@@ -221,6 +221,54 @@ describe("Runner Gateway model source", () => {
     }
   });
 
+  it.each(["0.83.0", "0.84.0", "dev"])(
+    "names a saved BYOK endpoint only to a Computer that keeps several: %s",
+    async (version) => {
+      const { gateway, sent, connection } = await connect(version);
+      const pending = gateway.modelSource({
+        ...target,
+        action: "remove_byok_endpoint",
+        byokEndpointId: "0a1b2c3d",
+      });
+      if (version === "0.83.0") {
+        await expect(pending).rejects.toBeInstanceOf(
+          LocalComputerCapabilityError,
+        );
+        expect(sent.some(isModelSourceCommand)).toBe(false);
+        return;
+      }
+      const welcome = sent.find((frame) => frame.type === "runner.welcome");
+      expect(
+        welcome && "service_features" in welcome
+          ? welcome.service_features
+          : [],
+      ).toContain("multiple_byok_endpoints");
+      await vi.waitFor(() =>
+        expect(sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = sent.find(isModelSourceCommand);
+      if (!request) throw new Error("Missing model source command");
+      expect(request).toMatchObject({
+        action: "remove_byok_endpoint",
+        byok_endpoint_id: "0a1b2c3d",
+      });
+      await connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "remove_byok_endpoint",
+      });
+      await expect(pending).resolves.toEqual({});
+    },
+  );
+
   it("advertises byok_concurrency in runner.welcome and gates byok.concurrency at 0.77.0", async () => {
     const legacy = await connect("0.76.0");
     const legacyWelcome = legacy.sent.find(

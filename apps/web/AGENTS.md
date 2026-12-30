@@ -293,7 +293,12 @@ activity` past the recent block limit rather than pinning permanently; only
   shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint
-  refusals. A switch
+  refusals. Once a Computer reports `byok_endpoints`, the BYOK tab lists the
+  saved endpoints (`byok-endpoint-list.tsx`) and opens the same form to add or
+  edit one: Save changes only that endpoint and the Agents on it, and `Use for
+  all Pi Agents` is the switch. Pi model pickers name a BYOK model's host when
+  there are several endpoints, read from the owner-only model source and never
+  from the shared catalog. A switch or save
   refused with `AGENT_HAS_ACTIVE_RUNS` retries with `force_terminate` only
   after the owner confirms. The Local model
   tab is one Computer's model library as TeamHub last stored it. On

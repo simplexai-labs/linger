@@ -70,6 +70,7 @@ import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
 } from "./members/use-agent-model-selection";
+import { useByokEndpointHosts } from "./members/use-byok-endpoint-hosts";
 
 const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   claude: "Claude Code",
@@ -212,6 +213,12 @@ export function QuickCreateLocalAgentDialog({
           )),
     ),
   });
+  const byokHosts = useByokEndpointHosts(
+    client,
+    tenantId,
+    selectedComputerId,
+    modelOptions,
+  );
   const piModelsState = classifyPiLocalModelsState(localModels.data);
   const localPiModels =
     !setupOpen && selectedRuntime?.type === "pi"
@@ -539,6 +546,7 @@ export function QuickCreateLocalAgentDialog({
                           }
                         : model,
                       t,
+                      byokHosts.get(model.id),
                     );
                     const localModel = localPiModels?.get(
                       normalizeLocalPiModel(model.id),

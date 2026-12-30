@@ -185,7 +185,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		if err != nil {
 			return emitModelSourceError(stdout, err)
 		}
-		res, err := controller.TestByok(ctx, *input)
+		res, err := controller.TestByok(ctx, "", *input)
 		if err != nil {
 			return emitModelSourceError(stdout, err)
 		}
@@ -206,7 +206,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		if err != nil {
 			return emitModelSourceError(stdout, err)
 		}
-		list, err := controller.ListByokModels(ctx, *input)
+		list, err := controller.ListByokModels(ctx, "", *input)
 		if err != nil {
 			return emitModelSourceError(stdout, err)
 		}

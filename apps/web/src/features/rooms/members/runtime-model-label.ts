@@ -24,8 +24,14 @@ export function independentKitModel(selector?: string) {
 // Linger Model Runtime gives an imported model file the id "local-<name>".
 // The source line already says where a model runs, so names leave it out.
 const IMPORTED_MODEL_PREFIX_RE = /^local-(?=.)/i;
-// The Computer gives each self-hosted server its own suffixed provider.
-const SELF_HOSTED_RE = /^localmodels-byok-[^/]+\/(.+)$/i;
+// The Computer gives each BYOK endpoint after the default one, and each
+// self-hosted server, its own suffixed provider.
+const ADDITIONAL_BYOK_RE = /^localmodels-byok-ep-[0-9a-f]{8}\//i;
+/** Whether the model comes from a saved BYOK endpoint other than the default. */
+export function isAdditionalByokModel(selector: string) {
+  return ADDITIONAL_BYOK_RE.test(selector);
+}
+const SELF_HOSTED_RE = /^localmodels-byok-(?!ep-)[^/]+\/(.+)$/i;
 function selfHostedModel(selector: string) {
   return (
     independentKitModel(selector)?.replace(IMPORTED_MODEL_PREFIX_RE, "") ??
@@ -41,7 +47,7 @@ export function localModelSource(selector: string, t: Translate) {
       : agentRuntimeMessages.localModelSource,
   );
 }
-const BYOK_RE = /^localmodels-byok\/(.+)$/i;
+const BYOK_RE = /^localmodels-byok(?:-ep-[0-9a-f]{8})?\/(.+)$/i;
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
   /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok(?:-[^/]+)?)\//i;
@@ -290,17 +296,21 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
  * Formats a Runtime model entry into a structured display record so triggers
  * and option rows render clean human names, quiet Default/quant pills, and a
  * second line that names the source or a disambiguating raw identifier.
+ * `byokHost` names a BYOK model's endpoint, which its selector does not.
  */
 export function formatRuntimeModel(
   model: RuntimeModelInput,
   t: Translate,
+  byokHost?: string,
 ): FormattedRuntimeModel {
   const formatted = formatModel(model, t);
   const byok = BYOK_RE.exec(formatted.rawId)?.[1];
   return byok
     ? {
         ...formatted,
-        subtitle: `${t(agentRuntimeMessages.byokSource)} · ${byok}`,
+        subtitle: [t(agentRuntimeMessages.byokSource), byok, byokHost]
+          .filter(Boolean)
+          .join(" · "),
       }
     : formatted;
 }

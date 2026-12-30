@@ -13,6 +13,8 @@ export type ModelSourceSwitchRequest = Schemas["ModelSourceSwitchRequest"];
 export type ByokInput = Schemas["ByokInput"];
 export type ByokTestRequest = Schemas["ByokTestRequest"];
 export type ByokEndpointInput = Schemas["ByokEndpointInput"];
+export type ByokEndpointStatus = Schemas["ByokEndpointStatus"];
+export type ByokEndpointSaveRequest = Schemas["ByokEndpointSaveRequest"];
 
 const modelSourcePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source";
@@ -20,6 +22,8 @@ const modelSourceTestPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/test";
 const modelSourceModelsPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models";
+const byokEndpointPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/byok-endpoints/{endpointId}";
 
 export function tenantModelSourceQueryKey(tenantId: string) {
   return ["teamhub", tenantId, "model-source"] as const;
@@ -68,6 +72,48 @@ export function switchModelSource(
       params: { path: { computerId, tenantId } },
     }),
   );
+}
+
+/**
+ * Saves one BYOK endpoint without switching the Computer to it, then moves the
+ * Agents that already use it to its model.
+ */
+export function saveByokEndpoint(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+  endpointId: string,
+  body: ByokEndpointSaveRequest,
+) {
+  return teamHubData(
+    client.api.PUT(byokEndpointPath, {
+      body,
+      params: { path: { computerId, endpointId, tenantId } },
+    }),
+  );
+}
+
+/** Deletes one saved BYOK endpoint and its key from the Computer. */
+export function removeByokEndpoint(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+  endpointId: string,
+) {
+  return teamHubData(
+    client.api.DELETE(byokEndpointPath, {
+      params: { path: { computerId, endpointId, tenantId } },
+    }),
+  );
+}
+
+/** Where a saved endpoint is, or undefined when the Computer cannot read it. */
+export function byokEndpointHost({ endpoint }: ByokEndpointStatus) {
+  try {
+    return new URL(endpoint.base_url ?? "").host;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Sends one request to a BYOK endpoint's address from the Computer, without saving it. */

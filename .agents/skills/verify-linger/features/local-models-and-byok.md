@@ -47,6 +47,7 @@ Computer version floors enforced by Agent Service (`apps/node-services/src/agent
 - `>= 0.73.0`: `local_voice_tts` (local TTS, requires `localmodels >= 0.1.0.dev102`); `>= 0.74.0`: `local_tts_stream` (PCM16 streaming TTS).
 - `>= 0.75.0`: `download_source` (`GET/PUT .../local-models/download-source` and `POST .../redetect`).
 - `>= 0.76.0`: `local_models_engine_upgrade` & `local_models_kit_update` (also negotiated via `runner.welcome` `service_features`; see [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md)).
+- `>= 0.84.0`: several BYOK endpoints (`byok_endpoints`, `PUT/DELETE .../model-source/byok-endpoints/{endpointId}`).
 
 ## Cross-platform matrix (Linux, macOS, Windows)
 
@@ -98,6 +99,7 @@ Computer version floors enforced by Agent Service (`apps/node-services/src/agent
 | `MOD-BYOK-05`  | BYOK         | Saved Connection Card persistence across reload (`Test`/`Edit`/`Switch`), same-origin `Keep saved` (`reuse_saved_key: true`), cross-origin refusal, tab draft & `Discard unsaved changes?`                                                                                  | Partial  | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `byok-draft-and-spotlight.test.tsx`                                                               |
 | `MOD-BYOK-06`  | BYOK         | Real BYOK Room turn (requested vs returned model ID) & secrecy audit (`0600` `byok.json`, zero key leaks in API/logs/diagnostics zip)                                                                                                                                       | Partial  | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-local-client.mjs --audit-host`                                                            |
 | `MOD-BYOK-07`  | BYOK         | Switch back BYOK -> Local model via inline `Use` on Local model row (Pi Agents return to local; BYOK card keeps `Switch`)                                                                                                                                                   | Partial  | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                                                                                    |
+| `MOD-BYOK-08`  | BYOK         | Several endpoints: add, edit and remove one from the list, one Agent per endpoint, `Use for all Pi Agents`, same-model endpoints told apart by host in the picker                                                                                                           | Partial  | Required  | Required    | Required    | -                                                                                                                                 |
 | `MOD-VOICE-01` | Voice        | `Models › Voice` tab & `Available › Speech-to-text / Text-to-speech` active catalog, retired-model filtering, `LINGER_LOCAL_SPEECH=off` `503` gating                                                                                                                        | Required | Required  | Required    | Required    | `models-setup.spec.ts`, `voice.spec.ts`, `verify-models-setup-live.mjs`                                                           |
 | `MOD-VOICE-02` | Voice        | `Review model license` (`Agree & download`) opt-in modal for `sensevoice-small` & `moss-tts-nano-100m` vs direct download for `qwen3-asr-0.6b` & `kokoro-v1.0-int8`                                                                                                         | Partial  | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `local-models-voice-tab.test.tsx`                                                                 |
 | `MOD-VOICE-03` | Voice        | STT model download, cancel, `Use` activation (`voice-settings` + `configure` + `load`), and `Remove from Computer` (`Delete speech-to-text model?`)                                                                                                                         | Partial  | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                                                                                    |
@@ -268,7 +270,7 @@ Computer version floors enforced by Agent Service (`apps/node-services/src/agent
 - **Procedure:** Follow [Quit, reopen resume and uninstall teardown](#quit-reopen-resume-and-uninstall-teardown) and [Sleep, wake and quit](#sleep-wake-and-quit) (`verify-sleep-quit.mjs` phases `baseline,crash-mid-run,relaunch,service-kill`).
 - **Expected:** Explicit Quit cleanly stops engines and Speech/TTS sidecars and writes `resume-models.json`; Reopen restores the active model cleanly with zero duplicate listeners or orphan processes.
 
-### BYOK (`MOD-BYOK-01` .. `MOD-BYOK-07`)
+### BYOK (`MOD-BYOK-01` .. `MOD-BYOK-08`)
 
 #### `MOD-BYOK-01` — 3-field direct-Pi form, URL validation & SSRF refusal
 
@@ -304,7 +306,13 @@ Computer version floors enforced by Agent Service (`apps/node-services/src/agent
 #### `MOD-BYOK-07` — Switch back BYOK -> Local model
 
 - **Procedure:** Open `Local model` tab and click inline `Use` on a `loaded` or `idle` local model row. Return to `BYOK` tab afterward.
-- **Expected:** The local model row no longer offers `Use`, Pi Agents move back to local Pi model, and BYOK Saved Connection Card retains its saved config with an inline `Switch` button for one-click return.
+- **Expected:** The local model row no longer offers `Use`, Pi Agents move back to local Pi model, and the saved endpoint stays in the BYOK list with `Use for all Pi Agents` for one-click return (on Computers before `0.84.0`, the form keeps its config with `Switch`).
+
+#### `MOD-BYOK-08` — Several BYOK endpoints
+
+- **Selectors / APIs:** `BYOK` tab -> `Endpoints` list (one `role="group"` per endpoint named `<model> · <host>`), `Add endpoint`, `Edit`, `Remove`, `Use for all Pi Agents`; `PUT/DELETE .../model-source/byok-endpoints/{endpointId}`. Requires Computer `>= 0.84.0`.
+- **Procedure:** Save a second endpoint on another address with its own key. Give two Pi Agents one endpoint each and send each a Room prompt. Edit the second endpoint's model, then remove it.
+- **Expected:** Adding an endpoint moves no Agent and leaves `In use` where it was. Each prompt reaches only its own endpoint with that endpoint's key. Editing moves only the Agent on that endpoint. Removing deletes `<stateDir>/byok-<id>.json` and its Pi provider, and that Agent's next Run fails with a missing-model reason instead of reaching the other endpoint.
 
 ### Voice STT & TTS models (`MOD-VOICE-01` .. `MOD-VOICE-06`)
 

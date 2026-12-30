@@ -1347,6 +1347,21 @@ manual concurrency, an existing `probed_slots` value from 1 to 32 remains
 effective when reusing saved credentials. An explicit save without a
 concurrency limit returns to automatic scheduling. No new slot probes run.
 
+**Several BYOK endpoints.** `byok_endpoints.go` owns the saved endpoints. The
+`default` one keeps `byok.json` and the Pi provider `localmodels-byok`, which
+older releases read. Every other endpoint has an eight-hex ID, its own private
+`byok-<id>.json` and the Pi provider `localmodels-byok-ep-<id>`, so a selector
+alone decides which address and key serve a Run. A Computer keeps up to 32.
+Saving or removing one never changes the model source, unless it is the
+source itself: saving the active endpoint keeps it active with the new model,
+and removing it leaves the Computer without a default model until the owner
+switches, while Agents on the other endpoints keep running. `model-source.json` records an active additional endpoint as mode
+`byok_endpoint`, so an older Computer ignores it instead of replacing it with
+`byok.json`. An endpoint whose file cannot be read stays listed as
+unconfigured, so the owner can save it again or remove it. Computer 0.84.0
+reports `byok_endpoints` only to an Agent Service that advertises
+`multiple_byok_endpoints`.
+
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.
 - **BYOK mode**: unified on Linger's bundled Pi (`runtime: "pi"`; legacy

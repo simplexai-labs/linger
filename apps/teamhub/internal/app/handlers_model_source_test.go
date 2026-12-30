@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentregistry"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -89,21 +90,22 @@ func TestModelSourceRefusalCodesMapRoomErrors(t *testing.T) {
 	}
 }
 
-func TestModelSourceSwitchOnlyRuntimeScopesByokAndLocalToPi(t *testing.T) {
-	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeByok, true); got != "pi" {
-		t.Fatalf("direct-Pi byok scope = %q, want pi", got)
-	}
-	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeLocal, true); got != "pi" {
-		t.Fatalf("direct-Pi local scope = %q, want pi", got)
-	}
-	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeSubscription, true); got != "" {
-		t.Fatalf("direct-Pi subscription scope = %q, want empty", got)
-	}
-	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeByok, false); got != "" {
-		t.Fatalf("legacy byok scope = %q, want empty", got)
-	}
-	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeLocal, false); got != "" {
-		t.Fatalf("legacy local scope = %q, want empty", got)
+func TestModelSourceSwitchScopeLimitsByokAndLocalToPi(t *testing.T) {
+	pi := agentregistry.ModelSourceScope{RuntimeType: "pi"}
+	for _, tc := range []struct {
+		mode     httpapi.ModelSourceMode
+		directPi bool
+		want     agentregistry.ModelSourceScope
+	}{
+		{httpapi.ModelSourceModeByok, true, pi},
+		{httpapi.ModelSourceModeLocal, true, pi},
+		{httpapi.ModelSourceModeSubscription, true, agentregistry.ModelSourceScope{}},
+		{httpapi.ModelSourceModeByok, false, agentregistry.ModelSourceScope{}},
+		{httpapi.ModelSourceModeLocal, false, agentregistry.ModelSourceScope{}},
+	} {
+		if got := modelSourceSwitchScope(tc.mode, tc.directPi); got != tc.want {
+			t.Fatalf("scope of %s with directPi=%v = %+v, want %+v", tc.mode, tc.directPi, got, tc.want)
+		}
 	}
 
 	claude := httpapi.ModelSourceRuntimeClaude

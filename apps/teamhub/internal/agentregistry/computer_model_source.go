@@ -10,24 +10,39 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
-// matchesModelSourceSwitchScope reports whether an Agent should participate in
-// a model-source switch. When onlyRuntimeType is "pi" (direct-Pi BYOK/local),
-// legacy BYOK Agents still parked on claude/codex with a localmodels-byok
-// sentinel model are also included so upgrading users can migrate them without
-// disturbing native subscription Agents.
-func matchesModelSourceSwitchScope(onlyRuntimeType, runtimeType, runtimeModel string) bool {
-	if onlyRuntimeType == "" || runtimeType == onlyRuntimeType {
-		return true
-	}
-	if onlyRuntimeType == "pi" {
-		return isLegacyByokSentinelModel(runtimeModel)
-	}
-	return false
+// ModelSourceScope limits a model-source change to some of the owner's Agents
+// on a Computer. The zero value covers all of them.
+type ModelSourceScope struct {
+	// RuntimeType covers the Agents on that Runtime. "pi" (direct-Pi
+	// BYOK/local) also covers legacy BYOK Agents still parked on claude/codex
+	// with a localmodels-byok sentinel model, so upgrading users can migrate
+	// them without disturbing native subscription Agents.
+	RuntimeType string
+	// ModelProvider further limits the change to Agents whose model comes from
+	// that Pi provider, such as one saved BYOK endpoint. Such a change leaves
+	// the reasoning effort of an Agent that keeps its model alone.
+	ModelProvider string
 }
+
+func (s ModelSourceScope) covers(runtimeType, runtimeModel string) bool {
+	legacyByok := isLegacyByokSentinelModel(runtimeModel)
+	if s.RuntimeType != "" && runtimeType != s.RuntimeType && (s.RuntimeType != "pi" || !legacyByok) {
+		return false
+	}
+	provider, _, _ := strings.Cut(strings.TrimSpace(runtimeModel), "/")
+	if legacyByok {
+		provider = legacyByokSentinel
+	}
+	return s.ModelProvider == "" || provider == s.ModelProvider
+}
+
+// legacyByokSentinel is also the Pi provider of the default BYOK endpoint,
+// which is the one those Agents used.
+const legacyByokSentinel = "localmodels-byok"
 
 func isLegacyByokSentinelModel(model string) bool {
 	trimmed := strings.TrimSpace(model)
-	return trimmed == "localmodels-byok" || strings.HasSuffix(trimmed, "/localmodels-byok")
+	return trimmed == legacyByokSentinel || strings.HasSuffix(trimmed, "/"+legacyByokSentinel)
 }
 
 // LegacyLocalAgentPiModel is the pre-direct-Pi sentinel model ID stored on
@@ -72,14 +87,13 @@ type BusyComputerAgent struct {
 
 // ComputerRuntimeSwitch moves active Agents the owner placed on one Computer
 // to the Runtime and model the Computer serves after a model-source switch.
-// When OnlyRuntimeType is non-empty (e.g. "pi" for BYOK and local model
-// switches), only Agents already on that Runtime are inspected or updated;
-// Agents on other Runtimes (Codex, Claude, Antigravity) stay untouched.
+// Only Agents in Scope are inspected or updated, so a BYOK or local model
+// switch leaves Agents on other Runtimes (Codex, Claude, Antigravity) alone.
 // TerminateWork ends running work on targeted Agents; without it an Agent with
 // running work stays where it is.
 type ComputerRuntimeSwitch struct {
 	TenantID, OwnerActorID, ComputerID  string
-	OnlyRuntimeType                     string
+	Scope                               ModelSourceScope
 	RuntimeType, Model, ReasoningEffort string
 	TerminateWork                       bool
 }
@@ -94,9 +108,9 @@ type ComputerRuntimeSwitchResult struct {
 }
 
 // BusyComputerAgents lists the owner's Agents on a Computer that hold running
-// work, so a switch can be refused before the Computer changes. When
-// onlyRuntimeType is non-empty, only Agents on that Runtime are checked.
-func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID, onlyRuntimeType string) ([]BusyComputerAgent, error) {
+// work, so a switch can be refused before the Computer changes. Only Agents in
+// scope are checked.
+func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID string, scope ModelSourceScope) ([]BusyComputerAgent, error) {
 	placements, err := s.queries.ListAgentRunnerPlacementsOnComputer(ctx, computerID)
 	if err != nil {
 		return nil, err
@@ -106,7 +120,7 @@ func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID
 		if placement.TenantID != tenantID || placement.CreatedByActorID != ownerActorID {
 			continue
 		}
-		if !matchesModelSourceSwitchScope(onlyRuntimeType, placement.LocalRuntimeType, placement.RuntimeModel) {
+		if !scope.covers(placement.LocalRuntimeType, placement.RuntimeModel) {
 			continue
 		}
 		pending, err := s.queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: tenantID, AgentActorID: placement.ActorID})
@@ -217,7 +231,7 @@ func (s *Service) TerminateComputerModelWork(ctx context.Context, tenantID, owne
 // SwitchComputerRuntime applies a model-source switch to the targeted Agents on
 // the Computer in one transaction: each keeps its Computer and workspace grant,
 // and a new Runtime type starts a new Runtime Assignment. An Agent that is
-// outside OnlyRuntimeType, already runs the target, or still has running work
+// outside Scope, already runs the target, or still has running work
 // is left alone; the Computer has already switched, so the others move
 // regardless.
 func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRuntimeSwitch) (ComputerRuntimeSwitchResult, error) {
@@ -246,7 +260,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 		if placement.TenantID != input.TenantID || placement.CreatedByActorID != input.OwnerActorID {
 			continue
 		}
-		if !matchesModelSourceSwitchScope(input.OnlyRuntimeType, placement.LocalRuntimeType, placement.RuntimeModel) {
+		if !input.Scope.covers(placement.LocalRuntimeType, placement.RuntimeModel) {
 			continue
 		}
 		// The locks the Agent update takes, in its order.
@@ -263,7 +277,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 		if row.Status != "active" || row.ComputerID.String != input.ComputerID {
 			continue
 		}
-		if !matchesModelSourceSwitchScope(input.OnlyRuntimeType, row.LocalRuntimeType.String, row.RuntimeModel) {
+		if !input.Scope.covers(row.LocalRuntimeType.String, row.RuntimeModel) {
 			continue
 		}
 		if input.TerminateWork {
@@ -286,7 +300,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 			continue
 		}
 		if row.LocalRuntimeType.String == input.RuntimeType && row.RuntimeModel == input.Model &&
-			row.RuntimeReasoningEffort.String == input.ReasoningEffort {
+			(input.Scope.ModelProvider != "" || row.RuntimeReasoningEffort.String == input.ReasoningEffort) {
 			// Re-applying the same BYOK runtime, model, and effort (for example
 			// after fixing an API key or endpoint URL) clears stale Another Me
 			// background failures without bumping ConfigurationRevision.

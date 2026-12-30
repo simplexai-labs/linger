@@ -149,13 +149,15 @@ func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
 	}
 }
 
-// Agents may stay on either saved endpoint, so switching the default between
-// them must keep both on offer, each with its own limits.
-func TestBothSavedEndpointsStayInThePiCatalog(t *testing.T) {
+// Agents may stay on any saved endpoint, so switching the default between
+// them must keep all of them on offer, each with its own limits.
+func TestSavedEndpointsStayInThePiCatalog(t *testing.T) {
 	state := t.TempDir()
 	byok := ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", ModelID: "vendor/cloud", APIKey: "a", Concurrency: 6}
-	hosted := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "served", APIKey: "b", Concurrency: 2, selfHosted: true}
-	for _, creds := range []ByokCredentials{byok, hosted} {
+	hosted := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "served", APIKey: "b", Concurrency: 2, slot: selfHostedSlot}
+	extra := byok
+	extra.APIKey, extra.Concurrency, extra.slot = "c", 3, "aaaaaaaa"
+	for _, creds := range []ByokCredentials{byok, hosted, extra} {
 		if err := SaveByokCredentials(state, creds); err != nil {
 			t.Fatal(err)
 		}
@@ -166,6 +168,7 @@ func TestBothSavedEndpointsStayInThePiCatalog(t *testing.T) {
 		{ID: "vendor-login/model", Label: "Signed in", AllowedReasoningEffort: efforts},
 		{ID: byok.selector(), Label: byok.selector(), AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high", IsDefault: true},
 		{ID: hosted.selector(), Label: hosted.selector(), AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high", IsDefault: true},
+		{ID: extra.selector(), Label: extra.selector(), AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high", IsDefault: true},
 		{ID: testPiModel, Label: "Local", AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high"},
 	}
 	for _, tc := range []struct {
@@ -173,8 +176,9 @@ func TestBothSavedEndpointsStayInThePiCatalog(t *testing.T) {
 		source *OverlayState
 		want   []string
 	}{
-		{"BYOK", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: byok.selector(), ModelLabel: byok.ModelID}, []string{byok.selector(), hosted.selector(), testPiModel}},
-		{"self-hosted", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: hosted.selector(), ModelLabel: hosted.ModelID, HostedEndpoint: true}, []string{hosted.selector(), byok.selector(), testPiModel}},
+		{"BYOK", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: byok.selector(), ModelLabel: byok.ModelID}, []string{byok.selector(), hosted.selector(), extra.selector(), testPiModel}},
+		{"self-hosted", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: hosted.selector(), ModelLabel: hosted.ModelID}, []string{hosted.selector(), byok.selector(), extra.selector(), testPiModel}},
+		{"another BYOK endpoint", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: extra.selector(), ModelLabel: extra.ModelID}, []string{extra.selector(), byok.selector(), hosted.selector(), testPiModel}},
 		{"local", &OverlayState{Mode: "local", Runtime: "pi", RuntimeModel: testPiModel}, modelIDs(provider.RuntimeDiagnostic{Models: listed})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,6 +191,8 @@ func TestBothSavedEndpointsStayInThePiCatalog(t *testing.T) {
 				switch model.ID {
 				case hosted.selector():
 					creds = hosted
+				case extra.selector():
+					creds = extra
 				case byok.selector():
 				default:
 					continue

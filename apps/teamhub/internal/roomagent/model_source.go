@@ -41,6 +41,8 @@ type ModelSourceManagement interface {
 	ApplyLocalComputerModelSource(ctx context.Context, target ModelSourceTarget, command nodeservicesinternal.ModelSourceApplyCommand) (nodeservicesinternal.ModelSourceStatus, error)
 	TestLocalComputerByok(ctx context.Context, target ModelSourceTarget, request nodeservicesinternal.ByokTestRequest) (nodeservicesinternal.ByokTestResult, error)
 	ListLocalComputerByokModels(ctx context.Context, target ModelSourceTarget, endpoint nodeservicesinternal.ByokEndpointInput) (nodeservicesinternal.ByokModelList, error)
+	SaveLocalComputerByokEndpoint(ctx context.Context, target ModelSourceTarget, endpointID string, input nodeservicesinternal.ByokInput) (nodeservicesinternal.ModelSourceStatus, error)
+	RemoveLocalComputerByokEndpoint(ctx context.Context, target ModelSourceTarget, endpointID string) (nodeservicesinternal.ModelSourceStatus, error)
 }
 
 // LocalComputerModelSource reads the Computer's active model source.
@@ -114,6 +116,41 @@ func (g *HTTPGateway) ListLocalComputerByokModels(ctx context.Context, target Mo
 		return *response.JSON200, nil
 	}
 	return nodeservicesinternal.ByokModelList{}, modelSourceGatewayError(response.StatusCode(),
+		firstError(response.JSON400, response.JSON409, response.JSON502, response.JSON503))
+}
+
+// SaveLocalComputerByokEndpoint checks and saves one BYOK endpoint on the
+// Computer without changing which source it uses.
+func (g *HTTPGateway) SaveLocalComputerByokEndpoint(ctx context.Context, target ModelSourceTarget, endpointID string, input nodeservicesinternal.ByokInput) (nodeservicesinternal.ModelSourceStatus, error) {
+	if !validModelSourceTarget(target) {
+		return nodeservicesinternal.ModelSourceStatus{}, ErrLocalComputerNotFound
+	}
+	response, err := g.modelSourceClient.SaveLocalComputerByokEndpointWithResponse(ctx, target.TenantID, target.OwnerActorID, target.ComputerID, endpointID, input)
+	if err != nil {
+		// The transport error can wrap the request but never its body.
+		return nodeservicesinternal.ModelSourceStatus{}, fmt.Errorf("BYOK endpoint save: %w", err)
+	}
+	if response.StatusCode() == http.StatusOK && response.JSON200 != nil {
+		return *response.JSON200, nil
+	}
+	return nodeservicesinternal.ModelSourceStatus{}, modelSourceGatewayError(response.StatusCode(),
+		firstError(response.JSON400, response.JSON409, response.JSON502, response.JSON503))
+}
+
+// RemoveLocalComputerByokEndpoint deletes one saved BYOK endpoint and its key
+// from the Computer.
+func (g *HTTPGateway) RemoveLocalComputerByokEndpoint(ctx context.Context, target ModelSourceTarget, endpointID string) (nodeservicesinternal.ModelSourceStatus, error) {
+	if !validModelSourceTarget(target) {
+		return nodeservicesinternal.ModelSourceStatus{}, ErrLocalComputerNotFound
+	}
+	response, err := g.modelSourceClient.RemoveLocalComputerByokEndpointWithResponse(ctx, target.TenantID, target.OwnerActorID, target.ComputerID, endpointID)
+	if err != nil {
+		return nodeservicesinternal.ModelSourceStatus{}, fmt.Errorf("BYOK endpoint removal: %w", err)
+	}
+	if response.StatusCode() == http.StatusOK && response.JSON200 != nil {
+		return *response.JSON200, nil
+	}
+	return nodeservicesinternal.ModelSourceStatus{}, modelSourceGatewayError(response.StatusCode(),
 		firstError(response.JSON400, response.JSON409, response.JSON502, response.JSON503))
 }
 

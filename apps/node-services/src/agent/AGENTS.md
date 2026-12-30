@@ -252,6 +252,11 @@ request. The Live route must not retry it again, with or without tools.
   Send self-hosted discovery and apply requests only to Computer 0.83.0
   or later. Advertise `self_hosted_models` to these Computers so they can
   include a separate redacted connection summary in model-source status.
+  A command that names a saved BYOK endpoint (`byok_endpoint_id`, and the
+  actions that save or remove one) goes only to Computer 0.84.0 or later
+  (`FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION`), whose welcome also names
+  the `multiple_byok_endpoints` service feature. The Computer stores the
+  endpoints; Agent Service keeps no copy.
 - One-click managed Runtime setup (`execute` `runtime_setup` in
   `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) and
   `execute` `model_source` with `runtime: "antigravity"` go only to

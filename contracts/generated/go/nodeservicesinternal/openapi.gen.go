@@ -2830,10 +2830,16 @@ type BrowserPairingStateState string
 // BrowserProfile A Chrome profile directory name inside the user's Chrome data directory.
 type BrowserProfile = string
 
+// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+type ByokEndpointId = string
+
 // ByokEndpointInput A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service.
 type ByokEndpointInput struct {
 	ApiKey  *string `json:"api_key,omitempty"`
 	BaseUrl string  `json:"base_url"`
+
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint ByokUrlPath `json:"endpoint"`
@@ -2847,6 +2853,22 @@ type ByokEndpointInput struct {
 
 	// SelfHosted Discover a self-hosted endpoint from this Computer without saving it.
 	SelfHosted *bool `json:"self_hosted,omitempty"`
+}
+
+// ByokEndpointStatus One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read is listed with an unconfigured summary and no runtime_model.
+type ByokEndpointStatus struct {
+	// Active Whether this endpoint is the Computer's model source.
+	Active bool `json:"active"`
+
+	// Endpoint Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
+	Endpoint ByokSummary `json:"endpoint"`
+
+	// Id Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	Id              ByokEndpointId        `json:"id"`
+	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
+
+	// RuntimeModel The model an Agent selects to run on this endpoint.
+	RuntimeModel *string `json:"runtime_model,omitempty"`
 }
 
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
@@ -2912,6 +2934,9 @@ type ByokSummary struct {
 type ByokTestRequest struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok ByokInput `json:"byok"`
+
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
 }
 
 // ByokTestResult Outcome of one request to an upstream BYOK endpoint from the Local Computer.
@@ -4260,6 +4285,9 @@ type ModelSourceApplyCommand struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok *ByokInput `json:"byok,omitempty"`
 
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
+
 	// ForgetSelfHosted Remove the saved connection without reassigning Agents. Send alone with mode byok.
 	ForgetSelfHosted *bool `json:"forget_self_hosted,omitempty"`
 
@@ -4289,6 +4317,9 @@ type ModelSourceRuntime string
 type ModelSourceStatus struct {
 	// Byok Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
 	Byok ByokSummary `json:"byok"`
+
+	// ByokEndpoints Every saved BYOK endpoint, "default" first. Absent when none is saved or the Computer keeps only one.
+	ByokEndpoints *[]ByokEndpointStatus `json:"byok_endpoints,omitempty"`
 
 	// DirectPi True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
 	DirectPi   *bool   `json:"direct_pi,omitempty"`
@@ -5238,6 +5269,9 @@ type SynthesizeLocalComputerTtsJSONRequestBody = LocalTtsSynthesizeCommand
 
 // ApplyLocalComputerModelSourceJSONRequestBody defines body for ApplyLocalComputerModelSource for application/json ContentType.
 type ApplyLocalComputerModelSourceJSONRequestBody = ModelSourceApplyCommand
+
+// SaveLocalComputerByokEndpointJSONRequestBody defines body for SaveLocalComputerByokEndpoint for application/json ContentType.
+type SaveLocalComputerByokEndpointJSONRequestBody = ByokInput
 
 // ListLocalComputerByokModelsJSONRequestBody defines body for ListLocalComputerByokModels for application/json ContentType.
 type ListLocalComputerByokModelsJSONRequestBody = ByokEndpointInput
@@ -6365,6 +6399,14 @@ type ClientInterface interface {
 
 	ApplyLocalComputerModelSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ApplyLocalComputerModelSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RemoveLocalComputerByokEndpoint request
+	RemoveLocalComputerByokEndpoint(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SaveLocalComputerByokEndpointWithBody request with any body
+	SaveLocalComputerByokEndpointWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SaveLocalComputerByokEndpoint(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, body SaveLocalComputerByokEndpointJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListLocalComputerByokModelsWithBody request with any body
 	ListLocalComputerByokModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -7482,6 +7524,42 @@ func (c *Client) ApplyLocalComputerModelSourceWithBody(ctx context.Context, tena
 
 func (c *Client) ApplyLocalComputerModelSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ApplyLocalComputerModelSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApplyLocalComputerModelSourceRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RemoveLocalComputerByokEndpoint(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveLocalComputerByokEndpointRequest(c.Server, tenantId, ownerActorId, computerId, endpointId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SaveLocalComputerByokEndpointWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveLocalComputerByokEndpointRequestWithBody(c.Server, tenantId, ownerActorId, computerId, endpointId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SaveLocalComputerByokEndpoint(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, body SaveLocalComputerByokEndpointJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveLocalComputerByokEndpointRequest(c.Server, tenantId, ownerActorId, computerId, endpointId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -10293,6 +10371,129 @@ func NewApplyLocalComputerModelSourceRequestWithBody(server string, tenantId Ten
 	return req, nil
 }
 
+// NewRemoveLocalComputerByokEndpointRequest generates requests for RemoveLocalComputerByokEndpoint
+func NewRemoveLocalComputerByokEndpointRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "endpointId", endpointId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/model-source/byok-endpoints/%s", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSaveLocalComputerByokEndpointRequest calls the generic SaveLocalComputerByokEndpoint builder with application/json body
+func NewSaveLocalComputerByokEndpointRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, body SaveLocalComputerByokEndpointJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSaveLocalComputerByokEndpointRequestWithBody(server, tenantId, ownerActorId, computerId, endpointId, "application/json", bodyReader)
+}
+
+// NewSaveLocalComputerByokEndpointRequestWithBody generates requests for SaveLocalComputerByokEndpoint with any type of body
+func NewSaveLocalComputerByokEndpointRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "endpointId", endpointId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/model-source/byok-endpoints/%s", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListLocalComputerByokModelsRequest calls the generic ListLocalComputerByokModels builder with application/json body
 func NewListLocalComputerByokModelsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ListLocalComputerByokModelsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -11007,6 +11208,14 @@ type ClientWithResponsesInterface interface {
 	ApplyLocalComputerModelSourceWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApplyLocalComputerModelSourceResponse, error)
 
 	ApplyLocalComputerModelSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ApplyLocalComputerModelSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*ApplyLocalComputerModelSourceResponse, error)
+
+	// RemoveLocalComputerByokEndpointWithResponse request
+	RemoveLocalComputerByokEndpointWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, reqEditors ...RequestEditorFn) (*RemoveLocalComputerByokEndpointResponse, error)
+
+	// SaveLocalComputerByokEndpointWithBodyWithResponse request with any body
+	SaveLocalComputerByokEndpointWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveLocalComputerByokEndpointResponse, error)
+
+	SaveLocalComputerByokEndpointWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, body SaveLocalComputerByokEndpointJSONRequestBody, reqEditors ...RequestEditorFn) (*SaveLocalComputerByokEndpointResponse, error)
 
 	// ListLocalComputerByokModelsWithBodyWithResponse request with any body
 	ListLocalComputerByokModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ListLocalComputerByokModelsResponse, error)
@@ -12911,6 +13120,78 @@ func (r ApplyLocalComputerModelSourceResponse) ContentType() string {
 	return ""
 }
 
+type RemoveLocalComputerByokEndpointResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ModelSourceStatus
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveLocalComputerByokEndpointResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveLocalComputerByokEndpointResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RemoveLocalComputerByokEndpointResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SaveLocalComputerByokEndpointResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ModelSourceStatus
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r SaveLocalComputerByokEndpointResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SaveLocalComputerByokEndpointResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SaveLocalComputerByokEndpointResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListLocalComputerByokModelsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -13973,6 +14254,32 @@ func (c *ClientWithResponses) ApplyLocalComputerModelSourceWithResponse(ctx cont
 		return nil, err
 	}
 	return ParseApplyLocalComputerModelSourceResponse(rsp)
+}
+
+// RemoveLocalComputerByokEndpointWithResponse request returning *RemoveLocalComputerByokEndpointResponse
+func (c *ClientWithResponses) RemoveLocalComputerByokEndpointWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, reqEditors ...RequestEditorFn) (*RemoveLocalComputerByokEndpointResponse, error) {
+	rsp, err := c.RemoveLocalComputerByokEndpoint(ctx, tenantId, ownerActorId, computerId, endpointId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveLocalComputerByokEndpointResponse(rsp)
+}
+
+// SaveLocalComputerByokEndpointWithBodyWithResponse request with arbitrary body returning *SaveLocalComputerByokEndpointResponse
+func (c *ClientWithResponses) SaveLocalComputerByokEndpointWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveLocalComputerByokEndpointResponse, error) {
+	rsp, err := c.SaveLocalComputerByokEndpointWithBody(ctx, tenantId, ownerActorId, computerId, endpointId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveLocalComputerByokEndpointResponse(rsp)
+}
+
+func (c *ClientWithResponses) SaveLocalComputerByokEndpointWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, endpointId ByokEndpointId, body SaveLocalComputerByokEndpointJSONRequestBody, reqEditors ...RequestEditorFn) (*SaveLocalComputerByokEndpointResponse, error) {
+	rsp, err := c.SaveLocalComputerByokEndpoint(ctx, tenantId, ownerActorId, computerId, endpointId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveLocalComputerByokEndpointResponse(rsp)
 }
 
 // ListLocalComputerByokModelsWithBodyWithResponse request with arbitrary body returning *ListLocalComputerByokModelsResponse
@@ -16945,6 +17252,142 @@ func ParseApplyLocalComputerModelSourceResponse(rsp *http.Response) (*ApplyLocal
 	}
 
 	response := &ApplyLocalComputerModelSourceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ModelSourceStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRemoveLocalComputerByokEndpointResponse parses an HTTP response from a RemoveLocalComputerByokEndpointWithResponse call
+func ParseRemoveLocalComputerByokEndpointResponse(rsp *http.Response) (*RemoveLocalComputerByokEndpointResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveLocalComputerByokEndpointResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ModelSourceStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSaveLocalComputerByokEndpointResponse parses an HTTP response from a SaveLocalComputerByokEndpointWithResponse call
+func ParseSaveLocalComputerByokEndpointResponse(rsp *http.Response) (*SaveLocalComputerByokEndpointResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SaveLocalComputerByokEndpointResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

@@ -73,6 +73,7 @@ describe("excludedFromDiagnostics", () => {
     "/home/me/.linger/instances/desktop/.env.local",
     "/home/me/.linger/instances/desktop/postgres-password",
     "/home/me/.linger/runtime/localmodels/state/byok.json",
+    "/home/me/.linger/runtime/localmodels/state/byok-0a1b2c3d.json",
     "/home/me/.linger/runtime/localmodels/state/self-hosted.json",
     "/home/me/.linger/runtime/localmodels/state/byok-credentials.json",
     "/home/me/.linger/runtime/localmodels/state/library/models/model.key",
@@ -324,6 +325,10 @@ describe("collectDiagnostics", () => {
       JSON.stringify({ api_key: "byok-secret-never-bundle" }),
     );
     write(
+      path.join(localmodels, "state", "byok-0a1b2c3d.json"),
+      JSON.stringify({ api_key: "second-endpoint-never-bundle" }),
+    );
+    write(
       path.join(localmodels, "state", "self-hosted.json"),
       JSON.stringify({ api_key: "hosted-never-bundle" }),
     );
@@ -408,6 +413,7 @@ describe("collectDiagnostics", () => {
         "Bearer server-log-secret",
         "Upstream rejected custom key byok-secret-never-bundle",
         "Rejected hosted-never-bundle and kit-never-bundle",
+        "Rejected second-endpoint-never-bundle",
         "CUDA out of memory",
         "",
       ].join("\n"),
@@ -489,6 +495,7 @@ describe("collectDiagnostics", () => {
     expect(joined).not.toContain("lm-secret-token");
     expect(joined).not.toContain("lm-inline-secret");
     expect(joined).not.toContain("byok-secret-never-bundle");
+    expect(joined).not.toContain("second-endpoint-never-bundle");
     expect(joined).not.toContain("hosted-never-bundle");
     expect(joined).not.toContain("kit-never-bundle");
     expect(joined).not.toContain("byok-cred-never-bundle");

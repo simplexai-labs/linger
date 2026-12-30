@@ -144,7 +144,12 @@ import {
   type ModelEntry,
   type ModelStatus,
 } from "./local-models-rules";
-import { type ByokDraftState, isByokDraftDirty } from "./byok-endpoint";
+import {
+  type ByokDraftState,
+  initialByokDraft,
+  isByokDraftDirty,
+} from "./byok-endpoint";
+import { ByokEndpointList } from "./byok-endpoint-list";
 import { ByokPanel } from "./byok-panel";
 import {
   ModelSourceTabs,
@@ -570,7 +575,8 @@ function ComputerModels({
     computerName,
     tenantId,
   });
-  const switching = switcher.pending !== undefined;
+  const switching =
+    switcher.pending !== undefined || switcher.pendingEndpointId !== undefined;
   // Never share an unsaved key across the two endpoint forms.
   const byokDraftKey = status
     ? [status.mode, switcher.saveRevision].join(":")
@@ -587,6 +593,14 @@ function ComputerModels({
       (current?.self_hosted &&
         isByokDraftDirty(current.self_hosted, status, true))),
   );
+  // Until an endpoint is saved, or on a Computer that keeps only one, the BYOK
+  // tab is the form itself.
+  const listedEndpoints =
+    shownTab === "byok" &&
+    status?.byok_endpoints?.length &&
+    !current?.byok?.endpointId
+      ? status.byok_endpoints
+      : undefined;
   const byokNavigationBlocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       hasUnsavedByokChanges &&
@@ -875,7 +889,7 @@ function ComputerModels({
               </FormFeedback>
             </div>
           ) : null}
-          {switching ? (
+          {switcher.pending ? (
             <p className="mt-4 text-sm text-muted-foreground" role="status">
               {t(m.switchingComputer, { computer: computerName })}
             </p>
@@ -893,23 +907,39 @@ function ComputerModels({
                   />
                 </Notice>
               ) : null}
-              <ByokPanel
-                computerId={computerId}
-                disabled={switching || offline}
-                draft={current?.[shownTab]}
-                hosted={hosted}
-                key={shownTab + byokDraftKey}
-                onDraftChange={(next) =>
-                  setDrafts({
-                    ...current,
-                    key: byokDraftKey,
-                    [shownTab]: next ?? undefined,
-                  })
-                }
-                status={status}
-                switcher={switcher}
-                tenantId={tenantId}
-              />
+              {listedEndpoints ? (
+                <ByokEndpointList
+                  disabled={switching || offline}
+                  endpoints={listedEndpoints}
+                  onEdit={(endpointId) => {
+                    switcher.clearFeedback();
+                    setDrafts({
+                      ...current,
+                      byok: initialByokDraft(status, false, endpointId),
+                      key: byokDraftKey,
+                    });
+                  }}
+                  switcher={switcher}
+                />
+              ) : (
+                <ByokPanel
+                  computerId={computerId}
+                  disabled={switching || offline}
+                  draft={current?.[shownTab]}
+                  hosted={hosted}
+                  key={shownTab + byokDraftKey}
+                  onDraftChange={(next) =>
+                    setDrafts({
+                      ...current,
+                      key: byokDraftKey,
+                      [shownTab]: next ?? undefined,
+                    })
+                  }
+                  status={status}
+                  switcher={switcher}
+                  tenantId={tenantId}
+                />
+              )}
             </>
           ) : view ? (
             <Library

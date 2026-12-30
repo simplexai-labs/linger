@@ -42,6 +42,7 @@ import type {
   ComputerPermissionStatus,
   LocalModel,
   LocalModelsSnapshot,
+  ModelSourceAction,
   ModelSourceStatus,
   RuntimeSetupStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
@@ -242,6 +243,9 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
 export const FIRST_SELF_HOSTED_COMPUTER_VERSION = "0.83.0";
+// The first release that decodes `byok_endpoint_id` and the actions
+// "save_byok_endpoint" and "remove_byok_endpoint" on `execute:model_source`.
+export const FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION = "0.84.0";
 
 // The first release that decodes `stream_deltas` and
 // `expected_session_instance_id` on `execute:model_invoke`, emits
@@ -728,11 +732,13 @@ export interface LocalModelSourceCommand {
   readonly tenantId: string;
   readonly ownerActorId: string;
   readonly computerId: string;
-  readonly action: "status" | "test" | "models" | "apply";
+  readonly action: ModelSourceAction;
   readonly mode?: "local" | "subscription" | "byok";
   readonly runtime?: LocalRuntimeType;
   readonly localModelId?: string;
   readonly byok?: ByokConfigInput;
+  /** Names one saved BYOK endpoint; without it a command means the default one. */
+  readonly byokEndpointId?: string;
   readonly selfHosted?: ByokConfigInput;
   readonly forgetSelfHosted?: boolean;
   readonly kitAudio?: boolean;

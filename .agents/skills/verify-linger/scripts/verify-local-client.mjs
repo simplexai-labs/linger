@@ -43,7 +43,6 @@ const DEFAULT_MAX_CANARY_FILE_BYTES = 32 * 1024 * 1024;
 // Mirrors apps/desktop/src/main/diagnostics.ts excludedFromDiagnostics.
 const FORBIDDEN_DIAGNOSTIC_NAMES = new Set([
   "api-key",
-  "byok.json",
   "self-hosted.json",
   "gateway.json",
   "caller.key",
@@ -121,6 +120,7 @@ export function isForbiddenDiagnosticEntry(entryName) {
   const name = path.win32.basename(trimmed).toLowerCase();
   return (
     FORBIDDEN_DIAGNOSTIC_NAMES.has(name) ||
+    /^byok(?:-[0-9a-f]{8})?\.json$/.test(name) ||
     name.startsWith(".env") ||
     name.endsWith(".env") ||
     name.endsWith(".input.json") ||

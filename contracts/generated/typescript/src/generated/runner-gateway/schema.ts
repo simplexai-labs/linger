@@ -353,6 +353,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_engine_upgrade",
         "local_models_inactive",
         "self_hosted_models",
+        "multiple_byok_endpoints",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -2111,7 +2112,17 @@ export const runnerGatewayEnvelopeSchema = {
           type: "boolean",
         },
         byok: {
+          description: 'The "default" endpoint.',
           $ref: "#/$defs/ByokSummary",
+        },
+        byok_endpoints: {
+          description:
+            'Every saved endpoint, "default" first; sent only to an Agent Service that declares multiple_byok_endpoints.',
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/ByokEndpointStatus",
+          },
         },
       },
     },
@@ -2191,6 +2202,50 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    ByokEndpointId: {
+      description:
+        'Names one saved BYOK endpoint; "default" is the one a command without an ID means.',
+      type: "string",
+      pattern: "^(default|[0-9a-f]{8})$",
+    },
+    ByokEndpointStatus: {
+      description:
+        "One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its model needs one.",
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "active", "endpoint"],
+      properties: {
+        id: {
+          $ref: "#/$defs/ByokEndpointId",
+        },
+        active: {
+          type: "boolean",
+        },
+        runtime_model: {
+          type: "string",
+          minLength: 1,
+          maxLength: 256,
+        },
+        reasoning_effort: {
+          $ref: "#/$defs/ReasoningEffort",
+        },
+        endpoint: {
+          $ref: "#/$defs/ByokSummary",
+        },
+      },
+    },
+    ModelSourceAction: {
+      description:
+        "save_byok_endpoint and remove_byok_endpoint are sent only to a Computer that decodes multiple BYOK endpoints.",
+      enum: [
+        "status",
+        "test",
+        "models",
+        "apply",
+        "save_byok_endpoint",
+        "remove_byok_endpoint",
+      ],
+    },
     CapabilityModelSource: {
       type: "object",
       unevaluatedProperties: false,
@@ -2209,7 +2264,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "model_source",
             },
             action: {
-              enum: ["status", "test", "models", "apply"],
+              $ref: "#/$defs/ModelSourceAction",
             },
             mode: {
               enum: ["local", "subscription", "byok"],
@@ -2231,6 +2286,11 @@ export const runnerGatewayEnvelopeSchema = {
             },
             byok: {
               $ref: "#/$defs/ByokConfigInput",
+            },
+            byok_endpoint_id: {
+              description:
+                'The saved endpoint the action concerns; test and models reuse its key, and apply without byok switches to it. Absent means "default".',
+              $ref: "#/$defs/ByokEndpointId",
             },
           },
         },
@@ -2254,7 +2314,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "model_source",
             },
             action: {
-              enum: ["status", "test", "models", "apply"],
+              $ref: "#/$defs/ModelSourceAction",
             },
             outcome: {
               const: "succeeded",
@@ -2290,7 +2350,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "model_source",
             },
             action: {
-              enum: ["status", "test", "models", "apply"],
+              $ref: "#/$defs/ModelSourceAction",
             },
             error: {
               $ref: "#/$defs/AgentRunnerError",

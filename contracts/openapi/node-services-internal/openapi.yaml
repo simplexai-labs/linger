@@ -659,6 +659,66 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/byok-endpoints/{endpointId}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "../components/model-source.yaml#/components/parameters/ByokEndpointId"
+    put:
+      summary: Add or replace one saved BYOK endpoint on an owned Local Computer
+      operationId: saveLocalComputerByokEndpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/model-source.yaml#/components/schemas/ByokInput
+      responses:
+        "200":
+          description: Updated model source status without secret API keys.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/model-source.yaml#/components/schemas/ModelSourceStatus
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+    delete:
+      summary: Remove one saved BYOK endpoint from an owned Local Computer
+      operationId: removeLocalComputerByokEndpoint
+      responses:
+        "200":
+          description: Updated model source status without secret API keys.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/model-source.yaml#/components/schemas/ModelSourceStatus
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: "#/components/parameters/TenantId"

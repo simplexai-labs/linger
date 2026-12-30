@@ -58,7 +58,7 @@ describe("local-models-copy model source failures", () => {
         },
         translate,
       ),
-    ).toBe("The computer couldn't switch. Try again.");
+    ).toBe("The computer couldn't make this change. Try again.");
     expect(
       modelSourceFailureCopy(
         {

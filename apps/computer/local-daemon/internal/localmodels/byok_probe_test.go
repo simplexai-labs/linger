@@ -196,7 +196,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 		{"openai-responses", "/responses", "sk-good", "zeta", 262144, []string{"none", "high"}},
 		{"anthropic", "/messages", "sk-ant", "vendor/zeta", defaultByokContextWindow, nil},
 	} {
-		ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 			BaseURL: srv.URL, Path: "/v1", Endpoint: tc.endpoint, Protocol: tc.protocol, APIKey: tc.key, ModelID: tc.model,
 		}, true, true)
 		if err != nil {
@@ -250,7 +250,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	}
 
 	// Auth failure -> BYOK_AUTH_FAILED without leaking key.
-	badAuthEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	badAuthEp, _ := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: "sk-wrong-secret", ModelID: "alpha",
 	}, true, true)
 	_, err := ProbeByokUpstream(t.Context(), srv.Client(), badAuthEp)
@@ -260,7 +260,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	}
 
 	// 404 -> BYOK_NOT_FOUND.
-	missingEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	missingEp, _ := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL: srv.URL, Path: "/v1", Endpoint: "/missing", Protocol: "openai-chat", APIKey: "sk-good", ModelID: "alpha",
 	}, true, true)
 	_, err = ProbeByokUpstream(t.Context(), srv.Client(), missingEp)
@@ -269,7 +269,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	}
 
 	// ListByokModels returns sorted models with context windows.
-	listEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	listEp, _ := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: "sk-good",
 	}, true, false)
 	list, err := ListByokModels(t.Context(), srv.Client(), listEp)
@@ -457,7 +457,7 @@ func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			ep, err := ResolveByokEndpoint(t.TempDir(), &wire.ByokConfigInput{
+			ep, err := ResolveByokEndpoint(t.TempDir(), defaultByokSlot, &wire.ByokConfigInput{
 				BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: tc.apiKey, ModelID: "alpha",
 			}, true, true)
 			if err != nil {
@@ -538,7 +538,7 @@ func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) 
 		t.Fatal(err)
 	}
 	reuse := true
-	_, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	_, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:       "https://attacker.example",
 		Path:          "/v1",
 		Endpoint:      "/chat/completions",
@@ -551,7 +551,7 @@ func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) 
 		t.Fatalf("cross-origin reuse_saved_key err = %v, want BYOK_INVALID_CONFIG", err)
 	}
 
-	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:       "https://api.example.com",
 		Path:          "/v1",
 		Endpoint:      "/chat/completions",
@@ -573,7 +573,7 @@ func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) 
 func TestByokKeyIsOptionalOnEveryHost(t *testing.T) {
 	for _, baseURL := range []string{"http://192.168.1.50:8080", "https://models.example.com"} {
 		input := wire.ByokConfigInput{BaseURL: baseURL, Path: "/v1", Protocol: "openai-chat", Endpoint: "/chat/completions", ModelID: "demo"}
-		if ep, err := ResolveByokEndpoint(t.TempDir(), &input, true, true); err != nil || ep.APIKey != "" {
+		if ep, err := ResolveByokEndpoint(t.TempDir(), defaultByokSlot, &input, true, true); err != nil || ep.APIKey != "" {
 			t.Fatalf("%s without a key: %v", baseURL, err)
 		}
 	}
@@ -638,7 +638,7 @@ func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := wire.ByokConfigInput{BaseURL: saved.BaseURL, Path: saved.Path, Protocol: saved.Protocol,
 				Endpoint: saved.Endpoint, ModelID: saved.ModelID, APIKey: tc.key}
-			ep, err := ResolveByokEndpoint(dir, &input, true, true)
+			ep, err := ResolveByokEndpoint(dir, defaultByokSlot, &input, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -685,7 +685,7 @@ func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 
 	stateDir := t.TempDir()
 	explicit := uint64(32768)
-	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:       srv.URL,
 		Path:          "/v1",
 		Endpoint:      "/chat/completions",
@@ -710,7 +710,7 @@ func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := ResolveByokEndpoint(stateDir, nil, false, true)
+	saved, err := ResolveByokEndpoint(stateDir, defaultByokSlot, nil, false, true)
 	if err != nil || !saved.ExplicitContextWindow || !slices.Equal(saved.SupportedEfforts, creds.SupportedEfforts) {
 		t.Fatalf("saved model metadata did not round trip, error %v", err)
 	}
@@ -893,7 +893,7 @@ func TestByokCredentialsProtectLegacyPermissionsAndRecoverFromCorruptFile(t *tes
 	if err := os.WriteFile(byokPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:  "https://api.openai.com",
 		Path:     "/v1",
 		Endpoint: "/chat/completions",
@@ -1023,7 +1023,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 	u64 := func(v uint64) *uint64 { return &v }
 
 	for _, bad := range []uint64{0, 33, 100} {
-		_, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		_, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 			BaseURL:     "http://127.0.0.1:8080",
 			Path:        "/v1",
 			Endpoint:    "/chat/completions",
@@ -1038,7 +1038,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 		}
 	}
 
-	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:     "http://127.0.0.1:8080",
 		Path:        "/v1",
 		Endpoint:    "/chat/completions",
@@ -1080,13 +1080,13 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 		t.Fatalf("ByokSummary.Concurrency = %v, want 4", summary.Concurrency)
 	}
 
-	reused, err := ResolveByokEndpoint(stateDir, nil, false, true)
+	reused, err := ResolveByokEndpoint(stateDir, defaultByokSlot, nil, false, true)
 	if err != nil || reused.legacySlots != 6 {
 		t.Fatalf("reselecting a saved endpoint lost its capacity: %v", err)
 	}
 
 	// Omitting Concurrency resets it back to auto (0).
-	clearedEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+	clearedEp, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 		BaseURL:  "http://127.0.0.1:8080",
 		Path:     "/v1",
 		Endpoint: "/chat/completions",
@@ -1376,7 +1376,7 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			defer srv.Close()
 
 			stateDir := t.TempDir()
-			ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			ep, err := ResolveByokEndpoint(stateDir, defaultByokSlot, &wire.ByokConfigInput{
 				BaseURL:  srv.URL,
 				Path:     "/v1",
 				Endpoint: tc.endpoint,

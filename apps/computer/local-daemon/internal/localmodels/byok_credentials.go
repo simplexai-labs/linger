@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,10 +25,10 @@ const (
 	maxByokConcurrency       = uint64(32)
 )
 
-// ByokCredentials holds validated BYOK endpoint settings persisted in
-// <state_dir>/byok.json with owner-only permissions.
+// ByokCredentials holds validated settings of one saved endpoint, persisted in
+// its own file under <state_dir> with owner-only permissions.
 type ByokCredentials struct {
-	selfHosted            bool
+	slot                  endpointSlot
 	Schema                string   `json:"schema"`
 	Protocol              string   `json:"protocol"`
 	BaseURL               string   `json:"base_url"`
@@ -73,21 +72,16 @@ func (c ByokCredentials) ModelsURL() string {
 	return c.BaseURL + c.Path + "/models"
 }
 
-// LoadByokCredentials reads only the saved BYOK account, regardless of the active source.
+// LoadByokCredentials reads the default BYOK endpoint, regardless of the active source.
 func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
-	return loadEndpointCredentials(stateDir, false)
-}
-
-// EndpointCredentials returns the credentials for the selected Pi endpoint.
-func (s *OverlayState) EndpointCredentials(stateDir string) (*ByokCredentials, error) {
-	return loadEndpointCredentials(stateDir, s != nil && s.HostedEndpoint)
+	return loadEndpointCredentials(stateDir, defaultByokSlot)
 }
 
 // EndpointCapabilities describes each saved endpoint, active or not.
 func EndpointCapabilities(stateDir string) []PiCapabilities {
 	var endpoints []PiCapabilities
-	for _, hosted := range []bool{false, true} {
-		if creds, _ := loadEndpointCredentials(stateDir, hosted); creds != nil {
+	for _, slot := range append(byokSlots(stateDir), selfHostedSlot) {
+		if creds, _ := loadEndpointCredentials(stateDir, slot); creds != nil {
 			endpoints = append(endpoints, creds.PiCapabilities())
 		}
 	}
@@ -95,26 +89,23 @@ func EndpointCapabilities(stateDir string) []PiCapabilities {
 }
 
 func (c ByokCredentials) providerID() string {
-	if c.selfHosted {
+	switch c.slot {
+	case defaultByokSlot:
+		return byokPiProviderID
+	case selfHostedSlot:
 		return endpointProvider(byokPiProviderID+"-", c.BaseURL, c.ModelID)
+	default:
+		return byokPiProviderID + "-ep-" + string(c.slot)
 	}
-	return byokPiProviderID
 }
 
 func (c ByokCredentials) selector() string { return c.providerID() + "/" + c.ModelID }
 
-func credentialsPath(stateDir string, hosted bool) string {
-	if hosted {
-		return filepath.Join(stateDir, selfHostedStateFileName)
-	}
-	return filepath.Join(stateDir, byokCredentialsFileName)
-}
-
-func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, error) {
+func loadEndpointCredentials(stateDir string, slot endpointSlot) (*ByokCredentials, error) {
 	if stateDir == "" {
 		return nil, nil
 	}
-	path := credentialsPath(stateDir, hosted)
+	path := slot.credentialsPath(stateDir)
 
 	cacheGen := byokCredentialsCache.snapshotGen()
 	info, statErr := os.Lstat(path)
@@ -226,7 +217,7 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 	}
 
 	creds := &ByokCredentials{
-		selfHosted:            hosted,
+		slot:                  slot,
 		Schema:                byokCredentialsSchema,
 		Protocol:              doc.Protocol,
 		BaseURL:               baseURL,
@@ -260,7 +251,7 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 }
 
 // SaveByokCredentials atomically persists BYOK credentials with owner-only
-// permissions in the selected source's private file.
+// permissions in the endpoint's private file.
 func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	if stateDir == "" {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
@@ -270,7 +261,7 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
 
 	creds.KeySaved = creds.APIKey != ""
-	path := credentialsPath(stateDir, creds.selfHosted)
+	path := creds.slot.credentialsPath(stateDir)
 	err := writePrivateJSON(path, creds)
 	byokCredentialsCache.invalidate(path)
 	if err != nil {

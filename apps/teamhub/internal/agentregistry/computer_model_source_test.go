@@ -2,27 +2,36 @@ package agentregistry
 
 import "testing"
 
-func TestMatchesModelSourceSwitchScopeIncludesLegacyByokAgents(t *testing.T) {
+func TestModelSourceScopeCoversLegacyByokAgents(t *testing.T) {
+	pi := ModelSourceScope{RuntimeType: "pi"}
+	byDefault := ModelSourceScope{RuntimeType: "pi", ModelProvider: "localmodels-byok"}
+	endpoint := ModelSourceScope{RuntimeType: "pi", ModelProvider: "localmodels-byok-ep-0a1b2c3d"}
 	tests := []struct {
-		name            string
-		onlyRuntimeType string
-		runtimeType     string
-		runtimeModel    string
-		want            bool
+		name         string
+		scope        ModelSourceScope
+		runtimeType  string
+		runtimeModel string
+		want         bool
 	}{
-		{"unscoped matches any runtime", "", "codex", "gpt-5.4", true},
-		{"pi scope matches pi agent", "pi", "pi", "localmodels-lib-qwen/Qwen", true},
-		{"pi scope skips codex subscription", "pi", "codex", "gpt-5.4", false},
-		{"pi scope skips claude subscription", "pi", "claude", "claude-sonnet-4-6", false},
-		{"pi scope includes legacy claude BYOK sentinel", "pi", "claude", "localmodels-byok", true},
-		{"pi scope includes legacy codex BYOK sentinel", "pi", "codex", "localmodels-byok", true},
-		{"pi scope includes legacy slash BYOK sentinel", "pi", "claude", "localmodels/localmodels-byok", true},
+		{"unscoped matches any runtime", ModelSourceScope{}, "codex", "gpt-5.4", true},
+		{"pi scope matches pi agent", pi, "pi", "localmodels-lib-qwen/Qwen", true},
+		{"pi scope skips codex subscription", pi, "codex", "gpt-5.4", false},
+		{"pi scope skips claude subscription", pi, "claude", "claude-sonnet-4-6", false},
+		{"pi scope includes legacy claude BYOK sentinel", pi, "claude", "localmodels-byok", true},
+		{"pi scope includes legacy codex BYOK sentinel", pi, "codex", "localmodels-byok", true},
+		{"pi scope includes legacy slash BYOK sentinel", pi, "claude", "localmodels/localmodels-byok", true},
+		{"endpoint scope matches its own agents", endpoint, "pi", "localmodels-byok-ep-0a1b2c3d/vendor/model", true},
+		{"endpoint scope skips the default endpoint", endpoint, "pi", "localmodels-byok/vendor/model", false},
+		{"endpoint scope skips another endpoint", endpoint, "pi", "localmodels-byok-ep-ffffffff/vendor/model", false},
+		{"endpoint scope skips a legacy sentinel", endpoint, "claude", "localmodels-byok", false},
+		{"default endpoint scope matches its own agents", byDefault, "pi", "localmodels-byok/vendor/model", true},
+		{"default endpoint scope includes a legacy sentinel", byDefault, "claude", "localmodels/localmodels-byok", true},
+		{"default endpoint scope skips a local model", byDefault, "pi", "localmodels-lib-qwen/Qwen", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := matchesModelSourceSwitchScope(tc.onlyRuntimeType, tc.runtimeType, tc.runtimeModel); got != tc.want {
-				t.Fatalf("matchesModelSourceSwitchScope(%q, %q, %q) = %v, want %v",
-					tc.onlyRuntimeType, tc.runtimeType, tc.runtimeModel, got, tc.want)
+			if got := tc.scope.covers(tc.runtimeType, tc.runtimeModel); got != tc.want {
+				t.Fatalf("%+v covers (%q, %q) = %v, want %v", tc.scope, tc.runtimeType, tc.runtimeModel, got, tc.want)
 			}
 		})
 	}

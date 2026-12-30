@@ -196,16 +196,16 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 	}, nil
 }
 
-// ResolveByokEndpoint validates incoming BYOK input, falling back to saved
-// credentials when omitted.
-func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireInput, requireModel bool) (ByokEndpoint, error) {
-	saved, err := LoadByokCredentials(stateDir)
+// ResolveByokEndpoint validates incoming BYOK input, falling back to the
+// credentials saved in slot when omitted.
+func ResolveByokEndpoint(stateDir string, slot endpointSlot, input *wire.ByokConfigInput, requireInput, requireModel bool) (ByokEndpoint, error) {
+	saved, err := loadEndpointCredentials(stateDir, slot)
 	if err != nil {
 		if input == nil || (input.ReuseSavedKey != nil && *input.ReuseSavedKey) {
 			return ByokEndpoint{}, err
 		}
 		// Explicit fresh BYOK input without key reuse must be able to recover
-		// and overwrite a corrupt or unreadable legacy byok.json file.
+		// and overwrite a corrupt or unreadable credentials file.
 		saved = nil
 	}
 	return resolveEndpoint(input, requireInput, requireModel, saved)
