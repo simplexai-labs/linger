@@ -703,12 +703,25 @@ describe("desktop release workflow and action YAML sanity", () => {
     );
 
     const workflow = parseYaml(workflowRaw) as {
+      on?: {
+        workflow_dispatch?: {
+          inputs?: Record<
+            string,
+            { type?: string; options?: string[]; default?: unknown }
+          >;
+        };
+      };
       jobs: Record<
         string,
         {
           needs?: string[] | string;
+          outputs?: Record<string, string>;
           "runs-on"?: string;
-          steps?: Array<{ run?: string; with?: Record<string, unknown> }>;
+          steps?: Array<{
+            if?: string;
+            run?: string;
+            with?: Record<string, unknown>;
+          }>;
         }
       >;
     };
@@ -722,7 +735,21 @@ describe("desktop release workflow and action YAML sanity", () => {
       };
     };
 
-    expect(workflow.jobs["macos-smoke"]?.["runs-on"]).toBe("macos-15");
+    const macosRunnerInput =
+      workflow.on?.workflow_dispatch?.inputs?.macos_runner;
+    expect(macosRunnerInput?.type).toBe("choice");
+    expect(macosRunnerInput?.options).toEqual(["auto", "macos-15"]);
+    expect(macosRunnerInput?.default).toBe("auto");
+    expect(workflow.jobs.prepare?.outputs?.macos_runner).toBe(
+      "${{ steps.version.outputs.macos_runner }}",
+    );
+
+    const expectedMacosRunsOn =
+      '${{ github.repository == \'simplexai-labs/linger\' && needs.prepare.outputs.macos_runner != \'macos-15\' && fromJSON(\'["self-hosted", "macOS", "ARM64", "macos-m5"]\') || fromJSON(\'["macos-15"]\') }}';
+    expect(workflow.jobs["build-macos-window-share"]?.["runs-on"]).toBe(
+      expectedMacosRunsOn,
+    );
+    expect(workflow.jobs["macos-smoke"]?.["runs-on"]).toBe(expectedMacosRunsOn);
     expect(workflow.jobs["linux-smoke"]?.["runs-on"]).toBe("ubuntu-24.04");
     expect(workflow.jobs["windows-smoke"]?.["runs-on"]).toBe("windows-2022");
     expect(workflow.jobs.release?.needs).toEqual([

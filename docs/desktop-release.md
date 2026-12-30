@@ -142,7 +142,9 @@ Before `release` publishes anything, three deterministic, credential-free
 packaged smoke jobs verify every target (and also run on `publish=false` manual
 runs):
 
-- **`macos-smoke` (`macos-15`, needs `prepare` and `build`)**: downloads
+- **`macos-smoke` (self-hosted Apple Silicon `macos-m5` runner on
+  `simplexai-labs/linger` by default, or `macos-15` fallback; needs `prepare`
+  and `build`)**: downloads
   `Linger-<version>-macos-arm64.app.tar.gz`,
   `Linger-<version>-macos-arm64.dmg`, and `macos-arm64.sha256`; checks both
   digests with `shasum -a 256 -c`; and unpacks `Linger.app` and runs
