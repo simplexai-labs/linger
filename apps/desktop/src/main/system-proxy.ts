@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -15,6 +16,9 @@ import {
 const SONIOX_URL = "wss://stt-rt.soniox.com/transcribe-websocket";
 // A PAC, WPAD, or login-shell lookup can take seconds; startup never waits longer.
 const RESOLVE_TIMEOUT_MS = 1_500;
+// Node.js gives up on each address of a host after 250 ms, which is too short
+// for a distant server when the other address family has no route.
+const CONNECT_ATTEMPT_TIMEOUT_MS = 10_000;
 
 const CHROMIUM_PROXY_SCHEMES: Readonly<Record<string, string>> = {
   "http:": "http:",
@@ -250,6 +254,8 @@ export async function openDaemonProxy(
     ),
   ]);
 
+  // proxy-chain has no option for this, so it applies to the whole process.
+  net.setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_TIMEOUT_MS);
   const { RequestError, Server } = await import("proxy-chain");
   const password = randomBytes(24).toString("hex");
   const server = new Server({

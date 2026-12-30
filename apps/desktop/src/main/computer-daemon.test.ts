@@ -19,7 +19,12 @@ import * as fsPromises from "node:fs/promises";
 import * as childProcess from "node:child_process";
 import { createServer, request, type Server } from "node:http";
 import { createRequire } from "node:module";
-import { createServer as createTCPServer, type AddressInfo } from "node:net";
+import {
+  createServer as createTCPServer,
+  getDefaultAutoSelectFamilyAttemptTimeout,
+  setDefaultAutoSelectFamilyAttemptTimeout,
+  type AddressInfo,
+} from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -1787,6 +1792,18 @@ describe("ComputerDaemonModule system proxy", () => {
     } finally {
       relay.close?.();
       socks.close();
+    }
+  });
+
+  it("waits for a distant server longer than Node.js does by default", async () => {
+    const before = getDefaultAutoSelectFamilyAttemptTimeout();
+    setDefaultAutoSelectFamilyAttemptTimeout(250);
+    const relay = await openDaemonProxy({}, async () => "DIRECT", []);
+    try {
+      expect(getDefaultAutoSelectFamilyAttemptTimeout()).toBe(10_000);
+    } finally {
+      relay.close?.();
+      setDefaultAutoSelectFamilyAttemptTimeout(before);
     }
   });
 
