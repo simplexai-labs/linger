@@ -17,12 +17,11 @@ import {
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import * as childProcess from "node:child_process";
-import { createServer, request, type Server } from "node:http";
+import http, { createServer, request, type Server } from "node:http";
 import { createRequire } from "node:module";
-import {
+import net, {
   createServer as createTCPServer,
   getDefaultAutoSelectFamilyAttemptTimeout,
-  setDefaultAutoSelectFamilyAttemptTimeout,
   type AddressInfo,
 } from "node:net";
 import os from "node:os";
@@ -1795,15 +1794,32 @@ describe("ComputerDaemonModule system proxy", () => {
     }
   });
 
-  it("waits for a distant server longer than Node.js does by default", async () => {
-    const before = getDefaultAutoSelectFamilyAttemptTimeout();
-    setDefaultAutoSelectFamilyAttemptTimeout(250);
+  it("gives only its own direct connections ten seconds per address", async () => {
+    const target = createServer((_req, res) => res.writeHead(204).end());
+    const port = await listen(target);
+    const processDefault = getDefaultAutoSelectFamilyAttemptTimeout();
+    const connect = vi.spyOn(net, "createConnection");
+    const send = vi.spyOn(http, "request");
     const relay = await openDaemonProxy({}, async () => "DIRECT", []);
     try {
-      expect(getDefaultAutoSelectFamilyAttemptTimeout()).toBe(10_000);
+      const proxy = new URL(relay.env.LINGER_RUNTIME_HTTPS_PROXY!);
+      expect(await proxyRequest(proxy, `127.0.0.1:${port}`)).toBe(200);
+      expect(await proxyRequest(proxy, `http://127.0.0.1:${port}/`)).toBe(204);
+      const patient = expect.objectContaining({
+        autoSelectFamilyAttemptTimeout: 10_000,
+      });
+      expect(connect).toHaveBeenCalledWith(patient, expect.any(Function));
+      expect(send).toHaveBeenCalledWith(
+        `http://127.0.0.1:${port}/`,
+        patient,
+        expect.any(Function),
+      );
+      expect(getDefaultAutoSelectFamilyAttemptTimeout()).toBe(processDefault);
     } finally {
+      connect.mockRestore();
+      send.mockRestore();
       relay.close?.();
-      setDefaultAutoSelectFamilyAttemptTimeout(before);
+      target.close();
     }
   });
 

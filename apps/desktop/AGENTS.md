@@ -691,7 +691,9 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   The first DIRECT, HTTP(S) or SOCKS route wins. The pinned proxy-chain patch
   removes IPv6 URL brackets at the socket boundary. SOCKS4 resolves HTTP
   and CONNECT names locally to IPv4 and rejects IPv6 literals. SOCKS5
-  resolves names upstream. A rejected, unsupported or timed-out (1.5 s)
+  resolves names upstream. The patch also gives each address of a directly
+  reached host 10 s to answer, for these connections only, because Node.js
+  gives up after 250 ms. A rejected, unsupported or timed-out (1.5 s)
   lookup fails that request without silently going direct.
   TLS stays end to end. Existing tunnels keep their route. An existing
   `HTTP_PROXY` is preserved. `NO_PROXY` keeps user entries, loopback and

@@ -26,6 +26,31 @@ diff --git a/dist/chain_socks.js b/dist/chain_socks.js
 +        }
          const client = await SocksClient.createConnection({
              proxy,
+diff --git a/dist/direct.js b/dist/direct.js
+--- a/dist/direct.js
++++ b/dist/direct.js
+@@ -25,6 +25,9 @@
+         localAddress: handlerOpts.localAddress,
+         family: handlerOpts.ipFamily,
+         lookup: handlerOpts.dnsLookup,
++        // Node.js gives up on each address of a host after 250 ms. A distant
++        // server needs longer when the other address family has no route.
++        autoSelectFamilyAttemptTimeout: 10_000,
+     };
+     if (options.host[0] === '[') {
+         options.host = options.host.slice(1, -1);
+diff --git a/dist/forward.js b/dist/forward.js
+--- a/dist/forward.js
++++ b/dist/forward.js
+@@ -33,6 +33,8 @@
+         localAddress: handlerOpts.localAddress,
+         family: handlerOpts.ipFamily,
+         lookup: handlerOpts.dnsLookup,
++        // See direct.js.
++        autoSelectFamilyAttemptTimeout: 10_000,
+     };
+     // In case of proxy the path needs to be an absolute URL
+     if (proxy) {
 diff --git a/dist/forward_socks.js b/dist/forward_socks.js
 --- a/dist/forward_socks.js
 +++ b/dist/forward_socks.js
