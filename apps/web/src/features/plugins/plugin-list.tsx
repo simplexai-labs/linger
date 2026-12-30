@@ -5,7 +5,7 @@ import {
   Search01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { Fragment, type MouseEvent, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
@@ -25,10 +25,6 @@ const capabilityOrder = ["runtime", "connector", "skill", "channel"] as const;
 const filters = ["all", ...capabilityOrder] as const;
 
 export type PluginFilter = "all" | TeamHubPluginCapability;
-
-export function blurPointerClick(event: MouseEvent<HTMLElement>) {
-  if (event.detail > 0) event.currentTarget.blur();
-}
 
 export interface Crumb {
   readonly label: string;
@@ -50,7 +46,6 @@ export function Breadcrumbs({
         <Fragment key={search}>
           <Link
             className="max-w-52 shrink-0 truncate text-muted-foreground hover:text-foreground"
-            onClick={blurPointerClick}
             replace={replace}
             to={{ search }}
           >
@@ -204,8 +199,7 @@ export function TileGroups<T>({
           ) : null}
           <ul
             aria-label={title}
-            className="grid grid-cols-1 gap-6 gap-y-2 sm:grid-cols-2"
-            data-plugin-group={key}
+            className="grid grid-cols-1 gap-6 gap-y-2 @2xl:grid-cols-2"
           >
             {items.map(renderTile)}
           </ul>

@@ -163,8 +163,8 @@ activity` past the recent block limit rather than pinning permanently; only
   inventory separate from catalog browsing. Add supports a public GitHub
   marketplace or the native ZIP picker. A search on the Marketplaces page covers
   every source and names each repository. Marketplace refresh and removal change
-  only subscriptions and cached catalogs. Show the catalog's own
-  name. The official badge beside it follows the built-in repository, never
+  only subscriptions and cached catalogs. Show the catalog's own name with its
+  repository. The official badge beside it follows the built-in repository, never
   catalog text, and explains itself on hover. Show the icon the catalog publishes,
   or one for the first capability. Display the actual repository before
   installation, keep equal IDs from different sources distinct, and require
@@ -241,7 +241,7 @@ activity` past the recent block limit rather than pinning permanently; only
   directly to replace them. Empty fields and checks preserve stored values
   without sending them. Saving enables the plugin. Removing one saved value
   requires separate confirmation and must never activate a disabled plugin.
-  Keep the enable switch on the plugin row only.
+  Keep the enable switch on the plugin's row and page, never in setup.
   Following a link never changes authorization. For a CLI with no input
   fields, show its login instruction when it requests authentication.
   Owner changes carry the reviewed fingerprint. The setup dialog keeps the one

@@ -41,7 +41,6 @@ import {
 } from "./marketplace";
 import { PluginIcon } from "./plugin-icon";
 import {
-  blurPointerClick,
   Breadcrumbs,
   CategoryDropdown,
   groupByCapability,
@@ -159,7 +158,6 @@ function CatalogRow({
       aria-description={desc}
       aria-label={plugin.name}
       className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={blurPointerClick}
       to={{ search: detailSearch }}
     >
       {body}
@@ -167,7 +165,8 @@ function CatalogRow({
   ) : canReview ? (
     <button
       aria-label={plugin.name}
-      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl py-3 pl-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 text-left enabled:cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      disabled={disabled}
       onClick={onReview}
       type="button"
     >
@@ -205,7 +204,6 @@ function CatalogRow({
         ) : canInstall ? (
           <Button
             aria-label={t(m.installAction, { name: plugin.name })}
-            data-catalog-install={plugin.id}
             disabled={disabled}
             onClick={onReview}
             size="compact"
@@ -322,23 +320,19 @@ function MarketplaceEntryRow({
   const isOfficial = repo === defaultMarketplace;
   const title = marketDisplayName(source, repo);
   const countText = catalog
-    ? t(m.count, { count: catalog.plugins.length })
+    ? `${t(m.count, { count: catalog.plugins.length })} · ${repo}`
     : undefined;
   const failure = failed
     ? t(catalog ? m.offlineCache : m.noCatalog)
     : undefined;
   return (
-    <li
-      className="group/row flex min-h-14 items-center gap-3 pr-4 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none"
-      data-marketplace-row={repo}
-    >
+    <li className="group/row flex min-h-14 items-center gap-3 pr-4 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none">
       <Link
         aria-description={[isOfficial && t(m.official), countText, failure]
           .filter(Boolean)
           .join(" · ")}
         aria-label={title}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2.5 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={blurPointerClick}
         to={{ search }}
       >
         {isOfficial ? (
@@ -356,7 +350,7 @@ function MarketplaceEntryRow({
             {isOfficial ? <OfficialMark /> : null}
           </span>
           {countText ? (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+            <span className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {countText}
             </span>
           ) : null}
@@ -373,7 +367,6 @@ function MarketplaceEntryRow({
           <Button
             aria-label={t(m.removeMarket)}
             className="text-muted-foreground hover:text-app-danger"
-            data-marketplace-remove={repo}
             data-voice-risk="never"
             disabled={market.mutation.isPending}
             onClick={() => market.show({ kind: "remove", repo })}

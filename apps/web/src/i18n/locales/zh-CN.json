@@ -4965,7 +4965,6 @@
     "channel": "渠道",
     "openChannels": "打开渠道",
     "enablePluginToPair": "启用插件后即可配对",
-    "enableButton": "启用",
     "authorize": "登录",
     "connect": "连接",
     "connectProgress": "连接 ({connected}/{total})",

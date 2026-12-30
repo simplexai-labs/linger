@@ -305,13 +305,13 @@ describe("PluginsPage", () => {
     expect(
       await screen.findByRole("img", { name: "Official marketplace" }),
     ).toBeVisible();
+    // A catalog picks its own name, so every row names its repository.
     expect(
-      screen
-        .getByRole("img", { name: "Official marketplace" })
-        .closest("li")
-        ?.getAttribute("data-marketplace-row"),
-    ).toBe("simplexai-labs/linger-plugins");
-    fireEvent.click(screen.getByRole("link", { name: "My catalog" }));
+      screen.getByRole("img", { name: "Official marketplace" }).closest("li"),
+    ).toHaveTextContent("simplexai-labs/linger-plugins");
+    const custom = screen.getByRole("link", { name: "My catalog" });
+    expect(custom).toHaveTextContent(repo);
+    fireEvent.click(custom);
     await screen.findByText("Example");
     fireEvent.change(screen.getByRole("searchbox"), {
       target: { value: "missing" },
@@ -1932,7 +1932,7 @@ describe("PluginsPage", () => {
     ).toBeVisible();
   });
 
-  it("renders a frameless 2-column capability grid without collapse and searches every marketplace", async () => {
+  it("groups every installed plugin by capability and searches every marketplace", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =
       await fixture.client.listTenantLocalComputers("tenant-northstar");
@@ -2016,13 +2016,11 @@ describe("PluginsPage", () => {
 
     renderPlugins(fixture);
 
-    // All 7 plugins visible without Show all collapse, rendered in sm:grid-cols-2 lists.
     expect(await screen.findByText("Plugin 7")).toBeVisible();
-    const gridLists = document.querySelectorAll("ul[data-plugin-group]");
-    expect(gridLists).toHaveLength(2);
-    for (const list of gridLists) {
-      expect(list).toHaveClass("grid", "sm:grid-cols-2");
-    }
+    const inGroup = (name: string) =>
+      within(screen.getByRole("list", { name })).getAllByRole("listitem");
+    expect(inGroup("Skill")).toHaveLength(4);
+    expect(inGroup("MCP")).toHaveLength(3);
 
     // A search without installed matches continues in every marketplace.
     const search = screen.getByRole("searchbox", { name: "Search plugins" });
@@ -2177,7 +2175,9 @@ describe("PluginsPage", () => {
         "Refresh failed. Showing the last saved catalog.",
       ),
     ).toBeVisible();
-    expect(within(official).getByText("2 plugins")).toBeVisible();
+    expect(
+      within(official).getByText("2 plugins · simplexai-labs/linger-plugins"),
+    ).toBeVisible();
 
     fireEvent.change(
       screen.getByRole("searchbox", { name: "Search plugins" }),
@@ -2214,11 +2214,13 @@ describe("PluginsPage", () => {
         within(catalogRow("acme/tools", "obsidian")).getByLabelText("Loading…"),
       ).toBeInTheDocument(),
     );
-    expect(
-      within(
-        catalogRow("simplexai-labs/linger-plugins", "obsidian"),
-      ).queryByLabelText("Loading…"),
-    ).toBeNull();
+    const other = within(
+      catalogRow("simplexai-labs/linger-plugins", "obsidian"),
+    );
+    expect(other.queryByLabelText("Loading…")).toBeNull();
+    // A review cannot open until the running request ends.
+    for (const button of other.getAllByRole("button", { hidden: true }))
+      expect(button).toBeDisabled();
   });
 });
 
@@ -2502,13 +2504,30 @@ it("keeps the parts that need no program usable before an install", async () => 
     name: "Notes",
     capabilities: ["connector", "skill"],
   };
+  const docs: TeamHubLocalComputerPlugin = {
+    ...mail,
+    id: "docs",
+    name: "Docs",
+    enabled: true,
+    status: "ready",
+    connectors: [
+      {
+        id: "docs",
+        name: "Docs",
+        transport: "http",
+        status: "authentication_required",
+        authorization: "required",
+        tool_count: 0,
+      },
+    ],
+  };
   fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
     items: [
       {
         ...items[0]!,
         status: "online",
         allow_unverified_plugins: false,
-        local_plugins: [mail, notes],
+        local_plugins: [mail, notes, docs],
       },
     ],
   }));
@@ -2539,6 +2558,13 @@ it("keeps the parts that need no program usable before an install", async () => 
   fireEvent.click(within(row).getByRole("button", { name: "Set up" }));
   expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // A pending sign-in hides neither the missing program nor the switch.
+  const signInRow = within(
+    screen.getByRole("link", { name: "Docs" }).closest("li")!,
+  );
+  expect(signInRow.getByRole("button", { name: "Connect" })).toBeEnabled();
+  expect(signInRow.getByRole("button", { name: "Configure" })).toBeEnabled();
+  expect(signInRow.getByRole("switch", { name: "Enable Docs" })).toBeChecked();
   // The Skill runs nothing, so neither the missing program nor the execution
   // policy holds it back.
   fireEvent.click(screen.getByRole("switch", { name: "Enable Notes" }));

@@ -81,7 +81,6 @@ export const pluginsMessages = defineMessages("plugins", {
   channel: "Channel",
   openChannels: "Open Channels",
   enablePluginToPair: "Enable plugin to pair",
-  enableButton: "Enable",
   authorize: "Sign in",
   connect: "Connect",
   connectProgress: "Connect ({connected}/{total})",

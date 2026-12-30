@@ -34,7 +34,6 @@ export function UnverifiedPolicyBanner({
         </p>
       </div>
       <Button
-        data-plugins-allow-unverified=""
         disabled={disabled}
         onClick={onReview}
         size="compact"
@@ -71,7 +70,6 @@ export function UnverifiedConfirmDialog({
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            data-plugins-confirm-unverified=""
             data-voice-risk="never"
             disabled={disabled}
             loading={loading}
@@ -86,7 +84,7 @@ export function UnverifiedConfirmDialog({
       size="sm"
       title={t(m.allowUnverifiedTitle)}
     >
-      <div className="space-y-3 px-5 py-3" data-plugins-unverified-dialog="">
+      <div className="space-y-3 px-5 py-3">
         <p className="break-words text-sm leading-5 text-muted-foreground">
           {t(m.allowUnverifiedRiskBody)}
         </p>

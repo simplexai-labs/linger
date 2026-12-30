@@ -61,7 +61,6 @@ import {
 } from "./marketplace";
 import { MarketplacesView, MarketplaceView } from "./marketplace-views";
 import {
-  blurPointerClick,
   Breadcrumbs,
   CategoryDropdown,
   groupByCapability,
@@ -333,7 +332,6 @@ export function PluginsPage() {
           <div>
             <Link
               className={buttonClassName({ size: "compact", tone: "subtle" })}
-              onClick={blurPointerClick}
               to={`/t/${tenantId}/settings/computers`}
             >
               {t(pluginsMessages.openComputers)}
@@ -619,7 +617,6 @@ export function PluginsPage() {
           <div className="mt-3 flex justify-center">
             <Link
               className={buttonClassName({ size: "compact", tone: "subtle" })}
-              onClick={blurPointerClick}
               to={{ search: marketsSearch }}
             >
               <Icon icon={GridViewIcon} size={14} />
@@ -678,7 +675,6 @@ export function PluginsPage() {
           <div className="mt-3 flex justify-center">
             <Link
               className={buttonClassName({ size: "compact", tone: "subtle" })}
-              onClick={blurPointerClick}
               state={{ search: search.trim() }}
               to={{ search: marketsSearch }}
             >
@@ -732,7 +728,6 @@ export function PluginsPage() {
             {hasMarket ? (
               <Link
                 className={buttonClassName({ size: "compact", tone: "subtle" })}
-                onClick={blurPointerClick}
                 to={{ search: marketsSearch }}
               >
                 <Icon icon={GridViewIcon} size={14} />

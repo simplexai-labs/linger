@@ -26,7 +26,6 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { PluginIcon } from "./plugin-icon";
-import { blurPointerClick } from "./plugin-list";
 import {
   canDisconnect,
   connectorAction,
@@ -175,103 +174,16 @@ export function PluginRow({
   const subtitle = statusText ?? desc ?? pluginCategory(plugin, t);
 
   const capabilities = resolvePluginCapabilities(plugin);
-  const canSwitch = capabilities.length > 0;
-  const enableSwitch = (
-    <input
-      aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
-      checked={plugin.enabled}
-      className="agent-connector-switch"
-      disabled={disabled || !canSwitch}
-      onChange={(event) => onToggle(event.target.checked)}
-      role="switch"
-      type="checkbox"
-    />
-  );
-
-  let rightControl = enableSwitch;
-  if (plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED") {
-    rightControl = (
-      <Button
-        disabled={disabled}
-        onClick={() => onRetryCredentials(plugin)}
-        size="compact"
-        tone="secondary"
-      >
-        {t(commonMessages.retry)}
-      </Button>
-    );
-  } else if (multiConnectorNeedsAuth) {
-    const progressLabel = t(pluginsMessages.connectProgress, {
-      connected: connectedConnectors,
-      total: connectors.length,
-    });
-    rightControl = disabled ? (
-      <Button disabled size="compact" tone="secondary">
-        {progressLabel}
-      </Button>
-    ) : (
-      <Link
-        className={buttonClassName({ size: "compact", tone: "secondary" })}
-        onClick={blurPointerClick}
-        to={{ search }}
-      >
-        {progressLabel}
-      </Link>
-    );
-  } else if (connector && action) {
-    rightControl = (
-      <Button
-        disabled={disabled}
-        onClick={() => onAuthorize(connector.id)}
-        size="compact"
-        tone="secondary"
-      >
-        {t(action)}
-      </Button>
-    );
-  } else if (setup && !usableWithoutInstall(plugin)) {
-    rightControl = (
-      <Button
-        disabled={disabled}
-        onClick={onConfigure}
-        size="compact"
-        tone="secondary"
-      >
-        {t(
-          plugin.enabled
-            ? computersMessages.acpConfigure
-            : computersMessages.setUp,
-        )}
-      </Button>
-    );
-  } else if (setup && usableWithoutInstall(plugin)) {
-    rightControl = (
-      <>
-        <Button
-          disabled={disabled}
-          onClick={onConfigure}
-          size="compact"
-          tone="secondary"
-        >
-          {t(
-            plugin.enabled
-              ? computersMessages.acpConfigure
-              : computersMessages.setUp,
-          )}
-        </Button>
-        {enableSwitch}
-      </>
-    );
-  }
+  const progressLabel = t(pluginsMessages.connectProgress, {
+    connected: connectedConnectors,
+    total: connectors.length,
+  });
 
   return (
-    <li
-      className="group/row flex items-center gap-x-3 rounded-xl pr-4 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none"
-      data-plugin-row={plugin.id}
-    >
+    <li className="group/row flex flex-wrap items-center gap-x-3 rounded-xl pr-4 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none">
       <Hint
         align="start"
-        className="flex-1"
+        className="flex-1 basis-48"
         floating
         fullWidth
         placement="bottom"
@@ -281,7 +193,6 @@ export function PluginRow({
           aria-description={subtitle}
           aria-label={plugin.name}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={blurPointerClick}
           to={{ search }}
         >
           <PluginIcon capabilities={capabilities} iconSvg={plugin.icon_svg} />
@@ -306,7 +217,7 @@ export function PluginRow({
           </span>
         </Link>
       </Hint>
-      <div className="flex shrink-0 items-center gap-2 py-3">
+      <div className="ml-auto flex shrink-0 items-center gap-2 py-3">
         {onUpdate ? (
           <Button
             disabled={disabled}
@@ -317,7 +228,72 @@ export function PluginRow({
             {t(pluginsMessages.update)}
           </Button>
         ) : null}
-        {rightControl}
+        {multiConnectorNeedsAuth ? (
+          disabled ? (
+            <Button disabled size="compact" tone="secondary">
+              {progressLabel}
+            </Button>
+          ) : (
+            <Link
+              className={buttonClassName({
+                size: "compact",
+                tone: "secondary",
+              })}
+              to={{ search }}
+            >
+              {progressLabel}
+            </Link>
+          )
+        ) : connector && action ? (
+          <Button
+            disabled={disabled}
+            onClick={() => onAuthorize(connector.id)}
+            size="compact"
+            tone="secondary"
+          >
+            {t(action)}
+          </Button>
+        ) : null}
+        {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
+          <Button
+            disabled={disabled}
+            onClick={() => onRetryCredentials(plugin)}
+            size="compact"
+            tone="secondary"
+          >
+            {t(commonMessages.retry)}
+          </Button>
+        ) : (
+          <>
+            {setup ? (
+              <Button
+                disabled={disabled}
+                onClick={onConfigure}
+                size="compact"
+                tone="secondary"
+              >
+                {t(
+                  plugin.enabled
+                    ? computersMessages.acpConfigure
+                    : computersMessages.setUp,
+                )}
+              </Button>
+            ) : null}
+            {!setup || usableWithoutInstall(plugin) ? (
+              <input
+                aria-label={t(pluginsMessages.enableAria, {
+                  name: plugin.name,
+                })}
+                checked={plugin.enabled}
+                className="agent-connector-switch"
+                disabled={disabled || !capabilities.length}
+                onChange={(event) => onToggle(event.target.checked)}
+                role="switch"
+                type="checkbox"
+              />
+            ) : null}
+          </>
+        )}
       </div>
     </li>
   );
@@ -468,7 +444,6 @@ export function PluginDetails({
               {online && canPairChannel(plugin, channel) ? (
                 <Link
                   className="text-sm underline-offset-4 hover:underline"
-                  onClick={blurPointerClick}
                   to={`../channels?${new URLSearchParams({
                     open: `plugin.${plugin.id}.${channel.id}`,
                     computer: searchParams.get("computer") ?? computerId,
@@ -489,19 +464,9 @@ export function PluginDetails({
                   )}
                 </span>
               ) : (
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xs text-muted-foreground">
-                    {t(pluginsMessages.enablePluginToPair)}
-                  </span>
-                  <Button
-                    disabled={disabled}
-                    onClick={() => handleEnableRequest(true)}
-                    size="compact"
-                    tone="subtle"
-                  >
-                    {t(pluginsMessages.enableButton)}
-                  </Button>
-                </div>
+                <span className="text-xs text-muted-foreground">
+                  {t(pluginsMessages.enablePluginToPair)}
+                </span>
               )}
             </SettingRow>
           ))}
