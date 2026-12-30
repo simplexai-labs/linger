@@ -2373,6 +2373,8 @@ it("shows why a plugin or connector is unavailable", async () => {
   fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
   const row = await screen.findByRole("link", { name: "Mixed" });
   expect(row).toHaveAccessibleDescription("Needs attention");
+  // Buttons wrap below the name instead of squeezing it.
+  expect(row.closest("li")!.firstElementChild).toHaveClass("basis-48");
   fireEvent.click(row);
   expect(await screen.findByText("Skill reason")).toBeVisible();
   expect(screen.getByText("Tools discovered")).toBeVisible();

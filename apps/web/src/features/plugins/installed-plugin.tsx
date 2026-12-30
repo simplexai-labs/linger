@@ -192,7 +192,8 @@ export function PluginRow({
         <Link
           aria-description={subtitle}
           aria-label={plugin.name}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          // Hint renders no wrapper without a text, so the link needs this width too.
+          className="flex min-w-0 flex-1 basis-48 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           to={{ search }}
         >
           <PluginIcon capabilities={capabilities} iconSvg={plugin.icon_svg} />
