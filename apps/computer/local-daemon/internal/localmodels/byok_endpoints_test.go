@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -121,7 +122,8 @@ func TestEachByokEndpointServesItsOwnSelector(t *testing.T) {
 	}
 	for _, slot := range []endpointSlot{defaultByokSlot, endpointA, endpointB} {
 		info, err := os.Stat(slot.credentialsPath(state))
-		if err != nil || info.Mode().Perm() != 0o600 {
+		// Windows reports no Unix permission bits; the file's ACL is not checked here.
+		if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Errorf("credentials of %s: %v, %v, want an owner-only file", slot.byokEndpointID(), info, err)
 		}
 	}
