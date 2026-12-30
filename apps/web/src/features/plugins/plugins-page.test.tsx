@@ -722,10 +722,11 @@ describe("PluginsPage", () => {
       "Unlock the credential store",
     );
     fireEvent.click(screen.getByRole("link", { name: "Notes" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
-    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByRole("switch")).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByRole("switch", { name: "Enable Notes" });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
     await waitFor(() =>
       expect(screen.queryAllByText("Credentials unavailable")).toHaveLength(0),

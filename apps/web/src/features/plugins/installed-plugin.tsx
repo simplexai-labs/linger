@@ -353,6 +353,9 @@ export function PluginDetails({
     ],
   ];
 
+  // A locked store reports the plugin as off, whatever the owner chose.
+  const locked = plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED";
+
   function handleEnableRequest(enabled: boolean) {
     if (enabled && blocked) {
       onToggle(true);
@@ -392,7 +395,7 @@ export function PluginDetails({
           ) : null}
         </div>
         <div className="flex items-center gap-2.5">
-          {capabilities.length > 0 ? (
+          {capabilities.length > 0 && !locked ? (
             <input
               aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
               checked={plugin.enabled}
@@ -403,7 +406,7 @@ export function PluginDetails({
               type="checkbox"
             />
           ) : null}
-          {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
+          {locked ? (
             <Button
               disabled={disabled}
               onClick={() => onRetryCredentials(plugin)}
