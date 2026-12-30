@@ -30,6 +30,8 @@ describe("Runtime failure messages", () => {
   );
 
   it.each([
+    ["quota_exhausted", m.failureQuota],
+    ["unknown", m.failureUnclassified],
     ["byok_authentication_failed", m.failureByokAuthenticationFailed],
     ["model_unavailable", m.failureModelUnavailable],
     ["model_not_offered", m.failureModelNotOffered],

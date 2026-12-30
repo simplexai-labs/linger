@@ -135,6 +135,8 @@ var mobileRoutes = []struct {
 	{"DELETE", "/v0/rooms/:/messages/:/reactions/:"},
 	{"POST", "/v0/rooms/:/messages/:/thread"},
 	{"POST", "/v0/rooms/:/messages/:/forward"},
+	{"GET", "/v0/rooms/:/runs/:/recovery"},
+	{"POST", "/v0/rooms/:/runs/:/recovery"},
 	{"POST", "/v0/rooms/:/runs/:/redeliver-unconfirmed-inputs"},
 	// Room management: rename, member removal, participation, room documents, collaboration protocol.
 	{"PATCH", "/v0/rooms/:"},

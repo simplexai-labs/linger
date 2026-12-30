@@ -799,12 +799,12 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           continue;
         }
         // An older TeamHub rejects newly added failure codes with HTTP 400.
-        // Downgrade byok_authentication_failed to authentication_required once
-        // and retry (preserving detail) so rolling upgrades keep settling
-        // failed Runs.
+        // Retry the legacy classification once without newer metadata.
         if (
           body?.terminal.type === "failed" &&
-          body.terminal.failure?.code === "byok_authentication_failed" &&
+          (body.terminal.failure?.code === "byok_authentication_failed" ||
+            body.terminal.failure?.code === "quota_exhausted" ||
+            body.terminal.failure?.code === "unknown") &&
           error instanceof TeamHubRuntimeStateError &&
           error.status === 400
         ) {
@@ -814,13 +814,19 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
             code: body.terminal.failure.code,
             error,
           });
+          const { recovery: _recovery, ...legacy } = body.terminal.failure;
           body = {
             ...body,
             terminal: {
               ...body.terminal,
               failure: {
-                ...body.terminal.failure,
-                code: "authentication_required",
+                ...legacy,
+                code:
+                  legacy.code === "quota_exhausted"
+                    ? "rate_limited"
+                    : legacy.code === "unknown"
+                      ? "execution_failed"
+                      : "authentication_required",
               },
             },
           };

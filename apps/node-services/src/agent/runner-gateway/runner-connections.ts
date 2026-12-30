@@ -614,6 +614,7 @@ export class RunnerConnections {
               "local_model_unavailable",
               "model_gateway_unavailable",
               "byok_authentication_failed",
+              "codex_quota_recovery",
               "local_models_external_holders",
               "local_models_storage",
               "runtime_failure_detail",

@@ -42,6 +42,7 @@ import {
   presentTeamHubMessageAttachments,
   TeamHubRuntimeProvider,
 } from "@/features/teamhub/teamhub-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import * as markdown from "./message-markdown";
 import * as previewLoader from "../files/artifact-preview-loader";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -3310,6 +3311,121 @@ describe("Room Message timeline cards", () => {
     expect(
       screen.queryByText("Queued, waiting to run"),
     ).not.toBeInTheDocument();
+  });
+
+  const recoveryPath = "/v0/rooms/{roomId}/runs/{runId}/recovery";
+  const recovery = {
+    completed_tools: 1,
+    safety: "execution_outcome_unknown",
+    account_switch: "unsupported",
+    recovery_guidance: "check_codex_login",
+  } as const;
+  const paused = {
+    state: "paused",
+    revision: 1,
+    can_resume: true,
+    reason: "quota_exhausted",
+    recovery,
+  };
+  function renderRecovery(
+    runtime: ReturnType<typeof createTestTeamHubRuntime>,
+  ) {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <AgentTerminalRunNotices
+              runStatuses={[runStatus({ status: "aborted" })]}
+              runtimePresentationEventsByRunStatusId={{
+                "run-status-1": [
+                  {
+                    ...runtimeTerminalStatusRecord("2", "failed"),
+                    event: {
+                      type: "status.changed",
+                      status: "stopped",
+                      outcome: "failed",
+                      failure: {
+                        code: "quota_exhausted",
+                        runtime_type: "codex",
+                        recovery,
+                      },
+                    },
+                  },
+                ],
+              }}
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([403, 404, 500, 0])(
+    "distinguishes recovery read errors (%i)",
+    async (status) => {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on("GET", recoveryPath, () => {
+        if (!status) throw new TypeError("offline");
+        return teamHubErrorResponse(status, "TEST_ERROR");
+      });
+      renderRecovery(runtime);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        status === 404 || status === 403
+          ? /Only the agent owner/
+          : /Recovery could not be confirmed/,
+      );
+    },
+  );
+
+  it("waits for the receipt before showing a paused card", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", recoveryPath, () => ({
+      ...paused,
+      state: "stopped",
+      can_resume: false,
+      revision: 2,
+    }));
+    renderRecovery(runtime);
+    expect(
+      screen.queryByText(/Codex subscription limit reached/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Check login" }),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText(/Recovery stopped/)).toBeVisible();
+  });
+
+  it("requires an external action check and uses the shared recovery revision", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", recoveryPath, () => paused);
+    const post = vi.fn();
+    runtime.server.on("POST", recoveryPath, ({ body }) => {
+      post(body);
+      return { ...paused, state: "resumed", revision: 2, can_resume: false };
+    });
+    renderRecovery(runtime);
+    expect(await screen.findByText("Reset time unknown")).toBeVisible();
+    expect(
+      screen.getByText(/A tool may still have taken effect/),
+    ).toBeVisible();
+    const resume = await screen.findByRole("button", { name: "Resume" });
+    expect(resume).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Check login" }));
+    expect(screen.getByText(/codex logout/)).toBeVisible();
+    expect(screen.getByText(/CC Switch/)).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Codex sign-in guide" }),
+    ).toHaveAttribute("href", "https://developers.openai.com/codex/auth/");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(resume);
+    expect(
+      await screen.findByText("Resumed from the saved session."),
+    ).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith({
+      action: "resume",
+      expected_revision: 1,
+      confirmed_effects: true,
+    });
   });
 
   it("keeps an unconfirmed follow-up visible in the timeline after success without Stop or spinner", () => {

@@ -263,6 +263,15 @@ type AgentRegistration struct {
 	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
+type AgentRunRecovery struct {
+	RunID             string `json:"run_id"`
+	SessionRevision   int64  `json:"session_revision"`
+	InputSequence     int64  `json:"input_sequence"`
+	Revision          int64  `json:"revision"`
+	State             string `json:"state"`
+	ContinuationRunID string `json:"continuation_run_id"`
+}
+
 type AgentRuntimeInput struct {
 	ContextKey      string             `json:"context_key"`
 	InputID         string             `json:"input_id"`

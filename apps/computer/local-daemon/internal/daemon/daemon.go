@@ -272,6 +272,7 @@ type Daemon struct {
 	// byokAuthenticationFailed holds whether the current Agent Service declared
 	// serviceFeatureByokAuthenticationFailed in its welcome.
 	byokAuthenticationFailed atomic.Bool
+	codexRecovery            atomic.Bool
 	// runtimeFailureDetail holds whether the current Agent Service declared
 	// serviceFeatureRuntimeFailureDetail in its welcome.
 	runtimeFailureDetail atomic.Bool

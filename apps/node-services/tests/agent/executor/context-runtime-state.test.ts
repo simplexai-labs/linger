@@ -1853,6 +1853,44 @@ describe("TeamHub Context Runtime state", () => {
     }
   });
 
+  it("settles a quota pause once on an older TeamHub without leaking recovery fields", async () => {
+    const finishRun = vi
+      .fn<TeamHubRuntimeStateClient["finishRun"]>()
+      .mockRejectedValueOnce(
+        new TeamHubRuntimeStateError(
+          400,
+          "unknown failure code",
+          "INVALID_REQUEST",
+        ),
+      )
+      .mockResolvedValue({ run: terminalRun("failed") });
+    const { state } = await terminalFixture({ finishRun });
+    try {
+      await state.finishLocalRun("run-1", {
+        type: "failed",
+        error: "Runtime execution failed",
+        failure: {
+          code: "quota_exhausted",
+          runtime_type: "codex",
+          recovery: {
+            completed_tools: 1,
+            safety: "review_required",
+            recovery_guidance: "check_codex_login",
+            account_switch: "unsupported",
+          },
+        },
+      });
+      expect(finishRun).toHaveBeenCalledTimes(2);
+      expect(finishRun.mock.calls[1]?.[0].terminal).toEqual({
+        type: "failed",
+        error: "Runtime execution failed",
+        failure: { code: "rate_limited", runtime_type: "codex" },
+      });
+    } finally {
+      await state.close();
+    }
+  });
+
   it("downgrades byok_authentication_failed to authentication_required while preserving detail when an older TeamHub rejects it with HTTP 400", async () => {
     const detail =
       '401: {"type":"authentication_error","message":"missing or wrong API key"}';

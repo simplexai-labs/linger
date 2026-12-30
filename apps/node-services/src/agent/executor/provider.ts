@@ -1,3 +1,4 @@
+import type { RuntimeExecutionFailure as GatewayFailure } from "@linger/wire-contracts/runner-gateway/types";
 import type { RunKind, RunPriority } from "../../model-tasks.js";
 import { redactSensitiveText } from "../../sensitive-text.js";
 import type { RuntimeHistoryOptions, RuntimeHistoryPage } from "./history.js";
@@ -506,12 +507,15 @@ export interface ProviderSteerAck {
 
 /** Public classified failure and optional redacted single-line detail for Activity. */
 export interface RuntimeExecutionFailure {
+  recovery?: GatewayFailure["recovery"];
   code:
     | "session_not_found"
     | "protocol_incompatible"
     | "authentication_required"
     | "byok_authentication_failed"
     | "network_error"
+    | "quota_exhausted"
+    | "unknown"
     | "rate_limited"
     | "model_unavailable"
     | "model_not_offered"

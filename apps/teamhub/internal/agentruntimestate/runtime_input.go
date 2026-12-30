@@ -115,33 +115,37 @@ func (s *Service) SubmitTrustedTurn(ctx context.Context, input SubmitTrustedTurn
 		if err != nil {
 			return SubmitTrustedTurnResult{}, err
 		}
-		if _, err := queries.CreateAgentLocalRun(ctx, store.CreateAgentLocalRunParams{
-			RunID: runID, ContextKey: input.ContextKey,
-		}); err != nil {
-			return SubmitTrustedTurnResult{}, err
-		}
-		selectionJSON, _ := canonicalJSON(map[string]any{"selected": "trusted", "effective": "enqueue"})
-		var lastSequence int64
-		for index, accepted := range input.Inputs {
-			sequence, err := insertRuntimeInput(ctx, queries, input.ContextKey, accepted, "handled", selectionJSON, "", runID, "")
-			if err != nil {
-				return SubmitTrustedTurnResult{}, err
-			}
-			lastSequence = max(lastSequence, sequence)
-			if err := insertRunInput(ctx, queries, runID, input.ContextKey, accepted.InputID, "initial", int64(index)); err != nil {
-				return SubmitTrustedTurnResult{}, err
-			}
-		}
-		if err := projectQueuedRun(ctx, queries, input.ContextKey, runID, authority.memberRooms); err != nil {
-			return SubmitTrustedTurnResult{}, err
-		}
-		advanced, err := activateContextForInput(ctx, queries, contextRow, lastSequence)
+		return enqueueTrustedTurn(ctx, queries, contextRow, authority, input, runID)
+	})
+	return result, err
+}
+
+func enqueueTrustedTurn(ctx context.Context, queries *store.Queries, contextRow contextRecord, authority inboxAuthority, input SubmitTrustedTurnInput, runID string) (SubmitTrustedTurnResult, error) {
+	if _, err := queries.CreateAgentLocalRun(ctx, store.CreateAgentLocalRunParams{
+		RunID: runID, ContextKey: input.ContextKey,
+	}); err != nil {
+		return SubmitTrustedTurnResult{}, err
+	}
+	selectionJSON, _ := canonicalJSON(map[string]any{"selected": "trusted", "effective": "enqueue"})
+	var lastSequence int64
+	for index, accepted := range input.Inputs {
+		sequence, err := insertRuntimeInput(ctx, queries, input.ContextKey, accepted, "handled", selectionJSON, "", runID, "")
 		if err != nil {
 			return SubmitTrustedTurnResult{}, err
 		}
-		return SubmitTrustedTurnResult{RunID: runID, Created: true, Context: advanced}, nil
-	})
-	return result, err
+		lastSequence = max(lastSequence, sequence)
+		if err := insertRunInput(ctx, queries, runID, input.ContextKey, accepted.InputID, "initial", int64(index)); err != nil {
+			return SubmitTrustedTurnResult{}, err
+		}
+	}
+	if err := projectQueuedRun(ctx, queries, input.ContextKey, runID, authority.memberRooms); err != nil {
+		return SubmitTrustedTurnResult{}, err
+	}
+	advanced, err := activateContextForInput(ctx, queries, contextRow, lastSequence)
+	if err != nil {
+		return SubmitTrustedTurnResult{}, err
+	}
+	return SubmitTrustedTurnResult{RunID: runID, Created: true, Context: advanced}, nil
 }
 
 // activateContextForInput makes the Context active for the inputs this

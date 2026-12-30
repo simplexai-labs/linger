@@ -253,6 +253,9 @@ func (s *Service) RedeliverUnconfirmedRunInputs(ctx context.Context, runID strin
 		if run.Status == "queued" || run.Status == "running" {
 			return 0, nil
 		}
+		if failure, _ := terminalRuntimeFailure(run.Terminal); failure != nil && failure.Code == "quota_exhausted" {
+			return 0, nil
+		}
 		inputIDs, err := queries.ListUnconfirmedAgentRuntimeRunInputs(ctx, runID)
 		if err != nil {
 			return 0, err

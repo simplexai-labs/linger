@@ -198,8 +198,8 @@ type pairingCode struct {
 	ExpiresAt string   `json:"expires_at"`
 }
 
-func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
-	allowParallelIntegrationTest(t)
+func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string, pairingCode, []byte, noise.DHKey) {
+	t.Helper()
 	settings := config.ForTest()
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
@@ -273,7 +273,13 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	if status, body, _ := phone.do(http.MethodGet, processes, nil); status != http.StatusNotFound || !strings.Contains(string(body), "LOCAL_COMPUTER_NOT_FOUND") {
 		t.Fatalf("approved phone process lookup = %d %s", status, body)
 	}
-	status, body, _ = phone.do(http.MethodGet, "/v0/me", nil)
+	return env, alice, phone, phoneID, code, hostKey, static
+}
+
+func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice, phone, phoneID, code, hostKey, static := newPairedPhone(t)
+	status, body, _ := phone.do(http.MethodGet, "/v0/me", nil)
 	if status != 200 || !strings.Contains(string(body), "alice@example.com") {
 		t.Fatalf("phone /v0/me = %d %s", status, body)
 	}

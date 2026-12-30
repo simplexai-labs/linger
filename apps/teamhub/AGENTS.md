@@ -171,6 +171,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 ## Important Conventions
 
+- A [Codex quota pause](../../docs/codex-recovery.md) leaves its Local Run
+  terminal. `agentruntimestate` owns the checkpoint receipt and locks the
+  Context for sponsor decisions. Desktop and paired phones share the same
+  Room recovery resource. Never requeue the paused Run or resend its inputs.
+
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,

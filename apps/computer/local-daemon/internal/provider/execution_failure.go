@@ -16,10 +16,11 @@ const maxFailureDetailRunes = 500
 // RuntimeExecutionFailure carries the structured public failure classification
 // and an optional redacted, single-line diagnostic detail for Activity display.
 type RuntimeExecutionFailure struct {
-	Code           string `json:"code"`
-	RuntimeType    string `json:"runtime_type"`
-	RuntimeVersion string `json:"runtime_version,omitempty"`
-	Detail         string `json:"detail,omitempty"`
+	Recovery       *native.CodexRecovery `json:"recovery,omitempty"`
+	Code           string                `json:"code"`
+	RuntimeType    string                `json:"runtime_type"`
+	RuntimeVersion string                `json:"runtime_version,omitempty"`
+	Detail         string                `json:"detail,omitempty"`
 }
 
 // A CLI reports its version as a whole line, and every CLI decorates it
@@ -43,6 +44,19 @@ func ClassifyExecutionFailure(runtimeType, version, status, failureCode string, 
 	}
 	if failure.Code == "" {
 		failure.Code = diagnosticFailureCode(diagnostics)
+	}
+	if failure.Code == "quota_exhausted" {
+		if runtimeType != "codex" {
+			failure.Code = "rate_limited"
+		} else {
+			failure.Recovery = diagnostics.Recovery
+			if failure.Recovery == nil {
+				failure.Recovery = &native.CodexRecovery{Safety: "execution_outcome_unknown", Guidance: "check_codex_login", AccountSwitch: "unsupported"}
+			}
+		}
+	}
+	if runtimeType == "codex" && failure.Code == "execution_failed" && diagnostics.Code == "other" {
+		failure.Code = "unknown"
 	}
 	if match := executionVersionPattern.FindStringSubmatch(version); len(match) == 2 && len(match[1]) <= 80 {
 		failure.RuntimeVersion = match[1]

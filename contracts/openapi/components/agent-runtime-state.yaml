@@ -1243,6 +1243,18 @@ components:
             Optional public queue label for queued, or the full provider-visible reasoning summary
             title for thinking. Omit for working and waiting_background; raw reasoning is never
             allowed.
+    CodexRecovery:
+      type: object
+      additionalProperties: false
+      required: [completed_tools, safety, recovery_guidance, account_switch]
+      properties:
+        reset_at: { type: string, format: date-time }
+        retry_after_seconds: { type: integer, minimum: 0, maximum: 2147483647 }
+        completed_tools: { type: integer, minimum: 0 }
+        safety:
+          { type: string, enum: [review_required, execution_outcome_unknown] }
+        recovery_guidance: { type: string, enum: [check_codex_login] }
+        account_switch: { type: string, enum: [unsupported] }
     AgentRuntimeExecutionFailure:
       type: object
       additionalProperties: false
@@ -1294,7 +1306,11 @@ components:
         unclassified means no structured signal identified the cause.
         runtime_type is present when the failure belongs to a selected Runtime; it is
         absent for failures the Agent Service or TeamHub observes without one.
+        quota_exhausted is a confirmed Codex usage limit. Missing reset and retry
+        values are unknown. A bare 429 is rate_limited.
       properties:
+        recovery:
+          $ref: "#/components/schemas/CodexRecovery"
         code:
           type: string
           enum:
@@ -1305,6 +1321,8 @@ components:
               byok_authentication_failed,
               network_error,
               rate_limited,
+              quota_exhausted,
+              unknown,
               model_unavailable,
               model_not_offered,
               local_model_unavailable,
