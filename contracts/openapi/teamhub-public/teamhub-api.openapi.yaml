@@ -1119,6 +1119,27 @@ paths:
           $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
         '504':
           $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/processes:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerProcesses
+      summary: Read a process resource snapshot from one owned Computer.
+      responses:
+        '200':
+          description: Authorized process usage and navigation targets.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/process-resources.yaml#/components/schemas/ComputerProcessView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics:
     parameters:
       - $ref: '#/components/parameters/TenantId'

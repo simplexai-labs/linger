@@ -137,7 +137,7 @@ func startClientWith(ctx context.Context, run func(context.Context, *exec.Cmd, t
 		writeSlot: make(chan struct{}, 1), done: make(chan struct{}), exited: make(chan struct{}), stop: stop}
 	go c.read()
 	go func() {
-		err := run(processCtx, cmd, time.Second)
+		err := run(process.WithSharedService(processCtx), cmd, time.Second)
 		c.mu.Lock()
 		c.err = err
 		c.mu.Unlock()

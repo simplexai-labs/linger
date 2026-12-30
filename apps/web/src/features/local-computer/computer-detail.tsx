@@ -254,10 +254,25 @@ export function ComputerDetail({
         />
       ) : null}
 
-      {/* Offline, only the models link stays: Chrome and app grants need the Computer. */}
+      {/* Resource samples, Chrome and app grants require an online Computer. */}
       {localModelsHref || !offline ? (
         <SettingsSection title={t(computersMessages.systemSection)}>
           <SettingsCard className="divide-inset overflow-hidden">
+            {online ? (
+              <Link
+                className="flex min-h-14 items-center justify-between gap-4 px-4 py-3 text-sm font-medium hover:bg-muted/45"
+                to={{
+                  search: `?resources=${encodeURIComponent(computer.computer_id)}`,
+                }}
+              >
+                {t(computersMessages.resources)}
+                <Icon
+                  className="text-muted-foreground/45"
+                  icon={ArrowRight01Icon}
+                  size={15}
+                />
+              </Link>
+            ) : null}
             {localModelsHref ? (
               <Link
                 className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"

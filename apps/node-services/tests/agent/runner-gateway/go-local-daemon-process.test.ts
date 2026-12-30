@@ -1319,6 +1319,17 @@ processTest(
       done: false,
       value: { type: "run.started", turn_id: "turn-go-canary" },
     });
+    const readProcesses = () =>
+      gateway.readProcesses({ tenantId, ownerActorId, computerId });
+    const live = await readProcesses();
+    const provider = live.processes.find(
+      (row) =>
+        row.category === "attributed" &&
+        row.runs?.[0]?.operation_id === steerable.operationId,
+    );
+    expect(provider?.runs).toEqual([
+      { run_id: "run-go-canary-steer", operation_id: steerable.operationId },
+    ]);
     // Session checkpoint changes must not mutate the retained start. Drop the
     // real WebSocket while the native process waits, and submit input offline.
     initialCodexSession.session.threadId = "checkpoint-after-start";
@@ -1345,6 +1356,12 @@ processTest(
     });
     expect(steerAck).toEqual({ turnId: "turn-go-canary" });
     const steeredResult = await within(steerable.result, "steered terminal");
+    const completed = await readProcesses();
+    expect(
+      completed.processes.some((row) =>
+        row.runs?.some((ref) => ref.operation_id === steerable.operationId),
+      ),
+    ).toBe(false);
     expect(steeredResult).toMatchObject({
       type: "run",
       final_response: "done",

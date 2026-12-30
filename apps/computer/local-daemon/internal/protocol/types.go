@@ -135,6 +135,7 @@ const (
 	CommandCapabilityLocalTtsStream           = wire.TypeExecute + ":" + wire.KindLocalTtsStream
 	CommandCapabilityModelSource              = wire.TypeExecute + ":" + wire.KindModelSource
 	CommandCapabilityDownloadSource           = wire.TypeExecute + ":" + wire.KindDownloadSource
+	CommandCapabilityProcessResources         = wire.TypeExecute + ":" + wire.KindProcessResources
 	CommandCapabilityLocalModelsStaticMetrics = wire.TypeExecute + ":" + wire.KindLocalModelsStaticMetrics
 	CommandCapabilityRuntimeSetup             = wire.TypeExecute + ":" + wire.KindRuntimeSetup
 	CommandSessionCompact                     = wire.TypeExecute + ":" + wire.KindSessionCompact
@@ -192,6 +193,8 @@ const (
 	EventCapabilityModelSourceFailed                 = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeFailed
 	EventCapabilityDownloadSourceSucceeded           = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityDownloadSourceFailed              = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeFailed
+	EventCapabilityProcessResourcesSucceeded         = wire.TypeExecuted + ":" + wire.KindProcessResources + ":" + wire.OutcomeSucceeded
+	EventCapabilityProcessResourcesFailed            = wire.TypeExecuted + ":" + wire.KindProcessResources + ":" + wire.OutcomeFailed
 	EventCapabilityLocalModelsStaticMetricsSucceeded = wire.TypeExecuted + ":" + wire.KindLocalModelsStaticMetrics + ":" + wire.OutcomeSucceeded
 	EventCapabilityLocalModelsStaticMetricsFailed    = wire.TypeExecuted + ":" + wire.KindLocalModelsStaticMetrics + ":" + wire.OutcomeFailed
 	EventCapabilityRuntimeSetupSucceeded             = wire.TypeExecuted + ":" + wire.KindRuntimeSetup + ":" + wire.OutcomeSucceeded

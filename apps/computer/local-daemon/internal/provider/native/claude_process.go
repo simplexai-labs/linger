@@ -145,12 +145,14 @@ func (p *claudeProcess) logger() *slog.Logger {
 // and drains stderr at once. The stdout reader starts with startReader.
 func (p *claudeProcess) startOwned(cmd *exec.Cmd) {
 	p.pid = cmd.Process.Pid
+	p.res.observe(p.pid)
 	go func() {
 		_, _ = io.Copy(p.stderrSnippet, p.stderr)
 		close(p.stderrDone)
 	}()
 	go func() {
 		err := cmd.Wait()
+		p.res.lease.Release()
 		p.mu.Lock()
 		p.waitErr, p.state = err, cmd.ProcessState
 		p.mu.Unlock()

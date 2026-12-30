@@ -824,6 +824,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/processes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** Read a process resource snapshot from one owned Computer. */
+    get: operations["getLocalComputerProcesses"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics": {
     parameters: {
       query?: never;
@@ -6078,6 +6098,51 @@ export interface components {
     };
     LocalModelsKitErrorResponse: {
       error: components["schemas"]["LocalModelsKitError"];
+    };
+    ProcessTarget: {
+      agent_id: string;
+      room_id?: string;
+      thread_parent_room_id?: string;
+      root_message_id?: string;
+      task_id?: string;
+    };
+    ComputerProcess: {
+      pid: number;
+      parent_pid?: number;
+      /** @description Opaque process creation token within this host generation. */
+      birth?: string;
+      /** @enum {string} */
+      category: "attributed" | "shared" | "external" | "unknown";
+      idle_resident?: boolean;
+      /**
+       * Format: double
+       * @description Delta over elapsed time. One logical core is 100 percent.
+       */
+      cpu_percent: number | null;
+      /**
+       * Format: int64
+       * @description Resident or working set bytes. Shared pages can overlap.
+       */
+      rss_bytes: number | null;
+      threads?: number;
+      /** @enum {string} */
+      reason?:
+        | "first_sample"
+        | "generation_changed"
+        | "permission_denied"
+        | "partial_failure";
+      targets: components["schemas"]["ProcessTarget"][];
+    };
+    ComputerProcessView: {
+      computer_id: string;
+      display_name: string;
+      platform: string;
+      generation: string;
+      /** Format: date-time */
+      sampled_at: string;
+      stale: boolean;
+      partial: boolean;
+      processes: components["schemas"]["ComputerProcess"][];
     };
     /**
      * @description Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
@@ -12925,6 +12990,32 @@ export interface operations {
       502: components["responses"]["LocalModelsKitRefused"];
       503: components["responses"]["LocalModelsKitRefused"];
       504: components["responses"]["LocalModelsKitRefused"];
+    };
+  };
+  getLocalComputerProcesses: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Authorized process usage and navigation targets. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ComputerProcessView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   getLocalComputerModelsStaticMetrics: {

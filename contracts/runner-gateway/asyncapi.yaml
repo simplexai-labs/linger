@@ -24,7 +24,7 @@ info:
     computer_permission, local_models, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
     local_tts_stream, model_source, download_source,
-    local_models_static_metrics, runtime_setup, local_plugin,
+    local_models_static_metrics, process_resources, runtime_setup, local_plugin,
     debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
     (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
@@ -148,6 +148,9 @@ info:
     execute with kind download_source reads or sets the Computer's model
     download source. It is sent only to Computer 0.75.0 and later; an older
     Computer closes the connection on a command kind it cannot decode.
+    execute with kind process_resources requests a read-only process snapshot for the
+    Computer owner. Only Computer 0.84.0 and later receive this command and the
+    corresponding process_resources service feature. Responses carry no command lines.
     execute with kind local_models_static_metrics reads static recent-50-request
     local engine log summaries and host VRAM budget on demand (0 Hz, zero
     polling, zero hardware daemon leases, zero prompt/reply text). It is sent
