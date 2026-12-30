@@ -11,6 +11,7 @@ export const channelsMessages = defineMessages("channels", {
   allowedSender: "Only accepts messages from",
   copyId: "Copy",
   reconnectDescription: "Pair again to refresh this connection.",
+  reconnectOnComputer: "Pair again on {computer}.",
   disconnect: "Disconnect",
   disconnectDescription: "Remove this chat from Linger.",
   disconnectTitle: "Disconnect {name}?",

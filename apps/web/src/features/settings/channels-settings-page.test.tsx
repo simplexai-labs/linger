@@ -342,6 +342,81 @@ describe("ChannelsSettingsPage", () => {
     },
   );
 
+  it.each([
+    { name: "alone", rest: [], retry: true },
+    {
+      name: "beside a link",
+      rest: [{ type: "link", value: "https://example.org/pair" }],
+      retry: false,
+    },
+    {
+      name: "beside an input",
+      rest: [{ type: "input", label: "Number" }],
+      retry: false,
+    },
+  ])("offers a new attempt for an error $name: $retry", async (sample) => {
+    const provider = "plugin.demo.chat";
+    const view = (...components: object[]) => ({
+      data: {
+        pairing_id: "pair_demo",
+        provider,
+        status: "waiting",
+        challenge: { type: "view", components },
+      },
+    });
+    const refused = { type: "notice", tone: "error", label: "Refused" };
+    const api = {
+      GET: vi.fn(async (path: string) =>
+        path.includes("/pairings/")
+          ? view(refused, ...sample.rest)
+          : {
+              data: {
+                available: true,
+                supported_providers: [],
+                bindings: [
+                  {
+                    id: "imc_demo",
+                    provider,
+                    computer_id: "mac",
+                    enabled: true,
+                    runtime_status: "connected",
+                  },
+                ],
+              },
+            },
+      ),
+      POST: vi
+        .fn()
+        .mockResolvedValueOnce(view(refused, ...sample.rest))
+        .mockResolvedValue(view({ type: "notice", label: "Second attempt" })),
+    };
+    renderPage(api, `/t/test/settings/channels?open=${provider}`, [
+      {
+        computer_id: "mac",
+        display_name: "Studio",
+        status: "online",
+        local_plugins: [
+          {
+            id: "demo",
+            source: "local",
+            enabled: true,
+            fingerprint: "demo-fp",
+            channels: [{ id: "chat", name: "Demo", status: "pairable" }],
+          },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("Pair again on Studio.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByText("Refused")).toBeVisible();
+    const retry = screen.queryByRole("button", { name: "Try again" });
+    expect(Boolean(retry)).toBe(sample.retry);
+    if (!retry) return;
+    fireEvent.click(retry);
+    expect(await screen.findByText("Second attempt")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("renders an unknown server plugin and its browser challenge without opening it automatically", async () => {
     const api = {
       GET: vi.fn(async () => ({

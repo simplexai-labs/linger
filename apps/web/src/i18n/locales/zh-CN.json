@@ -4824,6 +4824,7 @@
     "allowedSender": "只接收此账号的消息",
     "copyId": "复制",
     "reconnectDescription": "重新配对以恢复连接。",
+    "reconnectOnComputer": "在 {computer} 上重新配对。",
     "disconnect": "断开连接",
     "disconnectDescription": "断开此私聊与 Linger 的连接。",
     "disconnectTitle": "断开 {name}？",

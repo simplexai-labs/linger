@@ -352,6 +352,7 @@ function ChannelPairingSessionBody({
               : undefined
           }
           onEdit={() => setVerifyError(null)}
+          onRefresh={onRefresh}
           submit={submitVerification}
         />
       ) : null}
@@ -556,12 +557,15 @@ function PairedChannelCard({
             {t(channelsMessages.reconnect)}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {target.computerName ??
-              t(
-                target.pairingHint === "scan"
-                  ? scanPairingMessages.reconnectDescription
-                  : channelsMessages.reconnectDescription,
-              )}
+            {target.computerName
+              ? t(channelsMessages.reconnectOnComputer, {
+                  computer: target.computerName,
+                })
+              : t(
+                  target.pairingHint === "scan"
+                    ? scanPairingMessages.reconnectDescription
+                    : channelsMessages.reconnectDescription,
+                )}
           </p>
         </div>
         <Button

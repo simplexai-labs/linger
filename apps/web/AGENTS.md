@@ -146,7 +146,8 @@ activity` past the recent block limit rather than pinning permanently; only
   preserve the source and highlight headings, list markers, and bold spans.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Another Me's own account, the only account it accepts messages from, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views), and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
   The optional manifest scan hint sets dialog instructions and retry wording.
-  The plugin view alone determines the active controls. A verification step
+  The plugin view alone determines the active controls. Offer Try again when it
+  holds only notices and one is an error. Confirm before Disconnect. A verification step
   can keep the original QR and copy action visible alongside the input.
   A plugin deep link pins one channel to a Computer. Otherwise prefer its
   bound Computer and show an available alternative for explicit re-pairing.
