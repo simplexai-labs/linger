@@ -1158,6 +1158,58 @@ func (q *Queries) ListLocalAgentComputerObservations(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listSponsorModelSwitchAgents = `-- name: ListSponsorModelSwitchAgents :many
+SELECT registration.actor_id, actor.display_name, registration.local_runtime_type,
+       registration.runtime_model, registration.agent_type, registration.follows_another_me_runtime
+FROM agent_registrations registration
+JOIN actors actor ON actor.id=registration.actor_id AND actor.tenant_id=registration.tenant_id
+WHERE registration.tenant_id=$1::text
+  AND registration.created_by_actor_id=$2::text
+  AND registration.status='active'
+ORDER BY registration.actor_id
+`
+
+type ListSponsorModelSwitchAgentsParams struct {
+	TenantID       string `json:"tenant_id"`
+	SponsorActorID string `json:"sponsor_actor_id"`
+}
+
+type ListSponsorModelSwitchAgentsRow struct {
+	ActorID                 string      `json:"actor_id"`
+	DisplayName             string      `json:"display_name"`
+	LocalRuntimeType        pgtype.Text `json:"local_runtime_type"`
+	RuntimeModel            string      `json:"runtime_model"`
+	AgentType               string      `json:"agent_type"`
+	FollowsAnotherMeRuntime bool        `json:"follows_another_me_runtime"`
+}
+
+func (q *Queries) ListSponsorModelSwitchAgents(ctx context.Context, arg ListSponsorModelSwitchAgentsParams) ([]ListSponsorModelSwitchAgentsRow, error) {
+	rows, err := q.db.Query(ctx, listSponsorModelSwitchAgents, arg.TenantID, arg.SponsorActorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSponsorModelSwitchAgentsRow{}
+	for rows.Next() {
+		var i ListSponsorModelSwitchAgentsRow
+		if err := rows.Scan(
+			&i.ActorID,
+			&i.DisplayName,
+			&i.LocalRuntimeType,
+			&i.RuntimeModel,
+			&i.AgentType,
+			&i.FollowsAnotherMeRuntime,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSponsorRuntimeFollowerActorIDs = `-- name: ListSponsorRuntimeFollowerActorIDs :many
 SELECT actor_id
 FROM agent_registrations

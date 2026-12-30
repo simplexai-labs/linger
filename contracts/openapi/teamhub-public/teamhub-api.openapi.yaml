@@ -703,6 +703,94 @@ paths:
           $ref: '../components/common.yaml#/components/responses/NotFound'
         '409':
           $ref: '../components/common.yaml#/components/responses/Conflict'
+  /v0/tenants/{tenantId}/agents/batch-model-switch/preview:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    post:
+      tags: [Agents]
+      operationId: tenantModelSwitchPreview
+      summary: Preview a selection without changing any Agent.
+      description: >-
+        Running Runs and steering inputs are busy and never interrupted. Queued-only
+        work uses the new configuration on its next claim. No Computer, workspace,
+        model source or unselected follower is changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/model-switch.yaml#/components/schemas/ModelSwitchPreview'
+      responses:
+        '200':
+          description: Per-Agent results.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/model-switch.yaml#/components/schemas/ModelSwitchResult'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/agents/batch-model-switch/apply:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    post:
+      tags: [Agents]
+      operationId: tenantModelSwitchApply
+      summary: Switch only explicitly listed Agents or retry a previous batch.
+      description: >-
+        Running Runs and steering inputs are busy and never interrupted. Queued-only
+        work uses the new configuration on its next claim. No Computer, workspace,
+        model source or unselected follower is changed.
+        A batch ID replays its original results. Reuse with different input conflicts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/model-switch.yaml#/components/schemas/ModelSwitchApply'
+      responses:
+        '200':
+          description: Per-Agent results.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/model-switch.yaml#/components/schemas/ModelSwitchResult'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+  /v0/tenants/{tenantId}/agents/batch-model-switch/batches/{batchId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: batchId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    get:
+      tags: [Agents]
+      operationId: tenantModelSwitchGet
+      summary: Read a completed batch by its original identity.
+      responses:
+        '200':
+          description: Per-Agent results.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/model-switch.yaml#/components/schemas/ModelSwitchResult'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
   /v0/tenants/{tenantId}/agents/{agentId}:
     parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -713,7 +801,8 @@ paths:
       summary: Update one Sponsor-owned Tenant Agent profile and Runtime.
       description: >-
         Applies a configuration-revision compare-and-swap in one TeamHub transaction. TeamHub
-        rejects updates while the Agent has queued or running local work. The Sponsor may switch
+        rejects Runtime updates while a Run is running or an input is steering. Queued-only work
+        uses the new configuration on its next claim. The Sponsor may switch
         Runtime, and may move the Agent to another owned Computer that offers the chosen writable
         workspace grant; the target does not need to be online, and the Agent waits for it. A
         Computer that is removed or not owned by the Sponsor is refused with

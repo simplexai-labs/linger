@@ -344,7 +344,7 @@ components:
       additionalProperties: false
       description: >-
         The view of an agent_change decision: an Agent asked to create an Agent
-        or to change an Agent's name, description, or prompt, which
+        or to change names, descriptions, prompts or models, which
         requires the Sponsor to approve it.
       required: [action, agent_name, changes]
       properties:
@@ -377,12 +377,13 @@ components:
       properties:
         field:
           type: string
-          enum: [name, description, prompt]
+          enum: [name, description, prompt, models]
           x-enum-varnames:
             [
               AgentChangeConfirmationFieldName,
               AgentChangeConfirmationFieldDescription,
               AgentChangeConfirmationFieldPrompt,
+              AgentChangeConfirmationFieldModels,
             ]
         before:
           type: string

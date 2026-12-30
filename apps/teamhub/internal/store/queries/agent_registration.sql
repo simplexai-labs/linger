@@ -400,3 +400,13 @@ JOIN local_computers computer
  AND computer.owner_tenant_id=registration.tenant_id AND computer.owner_actor_id=registration.created_by_actor_id
 WHERE registration.actor_id=sqlc.arg(actor_id)::text AND registration.tenant_id=sqlc.arg(tenant_id)::text
   AND coalesce(registration.computer_id,'')<>'';
+
+-- name: ListSponsorModelSwitchAgents :many
+SELECT registration.actor_id, actor.display_name, registration.local_runtime_type,
+       registration.runtime_model, registration.agent_type, registration.follows_another_me_runtime
+FROM agent_registrations registration
+JOIN actors actor ON actor.id=registration.actor_id AND actor.tenant_id=registration.tenant_id
+WHERE registration.tenant_id=sqlc.arg(tenant_id)::text
+  AND registration.created_by_actor_id=sqlc.arg(sponsor_actor_id)::text
+  AND registration.status='active'
+ORDER BY registration.actor_id;

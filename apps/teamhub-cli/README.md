@@ -92,6 +92,22 @@ teamhub agent create --name 'Reviewer' --description 'Checks patches' --prompt-f
 teamhub agent update --agent-id <actor-id> --prompt-file ./reviewer.md --json
 ```
 
+## Switch Agent models
+
+Preview by current Runtime, model or exact Agent IDs. Only explicitly listed
+Agents can change. Supply their reviewed revisions to request Sponsor approval.
+Use the same operation and batch IDs if the response is lost. After approval,
+read the receipt. A fresh batch can retry busy or transient failures with their
+original revisions. Running work continues and queued work picks up changes
+when claimed. Unselected followers keep their settings.
+
+```bash
+teamhub agent batch-model-switch preview --request '{"agent_ids":["actor_agent"],"target":{"runtime_type":"pi","runtime_model":"local-model"}}' --json
+teamhub agent batch-model-switch apply --operation-id switch-one --request '{"batch_id":"switch-one","items":[{"agent_id":"actor_agent","expected_configuration_revision":1}],"target":{"runtime_type":"pi","runtime_model":"local-model"}}'
+teamhub agent batch-model-switch get --batch-id switch-one --json
+teamhub agent batch-model-switch apply --operation-id switch-two --request '{"batch_id":"switch-two","retry_batch_id":"switch-one"}'
+```
+
 ## Windows Subsystem for Linux
 
 When Pi runs the Desktop TeamHub CLI from WSL, use Linux paths directly for Room message attachments (`--attach` and JSON `content-path`), command input files (`--file`, `--prompt-file`), and `docs` file and image arguments. Quote paths with spaces. Message text is passed through as text.

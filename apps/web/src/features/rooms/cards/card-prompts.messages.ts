@@ -28,4 +28,5 @@ export const cardPromptsMessages = defineMessages("cardPrompts", {
   roomCreation: "Create Room “{name}”",
   agentCreate: "Create Agent “{name}”",
   agentChange: "Change Agent “{name}”",
+  agentModelSwitch: "Switch agent models?",
 });

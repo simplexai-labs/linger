@@ -401,9 +401,15 @@ func resolveDefaultReasoningEffort(allowed []httpapi.AgentReasoningEffort, prefe
 // RuntimeDiagnostics for runtimeType, falling back to the default or first
 // advertised model for legacy "<runtime>-default" aliases.
 func storedRuntimeModel(raw []byte, runtimeType, modelID string) (httpapi.AgentModel, bool) {
+	model, status := storedRuntimeModelStatus(raw, runtimeType, modelID)
+	return model, status != ""
+}
+
+// A retained catalog can outlive readiness. An empty status means no model matched.
+func storedRuntimeModelStatus(raw []byte, runtimeType, modelID string) (httpapi.AgentModel, httpapi.LocalRuntimeDiagnosticStatus) {
 	runtimes, err := projectStoredRuntimes(raw)
 	if err != nil {
-		return httpapi.AgentModel{}, false
+		return httpapi.AgentModel{}, ""
 	}
 	for _, runtime := range runtimes {
 		if string(runtime.Type) != runtimeType {
@@ -411,19 +417,19 @@ func storedRuntimeModel(raw []byte, runtimeType, modelID string) (httpapi.AgentM
 		}
 		for _, model := range runtime.Models {
 			if model.Id == modelID {
-				return model, true
+				return model, runtime.Status
 			}
 		}
 		if modelID == runtimeType+"-default" && len(runtime.Models) > 0 {
 			for _, model := range runtime.Models {
 				if model.IsDefault != nil && *model.IsDefault {
-					return model, true
+					return model, runtime.Status
 				}
 			}
-			return runtime.Models[0], true
+			return runtime.Models[0], runtime.Status
 		}
 	}
-	return httpapi.AgentModel{}, false
+	return httpapi.AgentModel{}, ""
 }
 
 // resolveRegistrationReasoningEffort aligns a requested effort with the target
@@ -439,6 +445,10 @@ func resolveRegistrationReasoningEffort(
 	if !found {
 		return requested
 	}
+	return resolveModelReasoningEffort(model, requested)
+}
+
+func resolveModelReasoningEffort(model httpapi.AgentModel, requested *httpapi.AgentReasoningEffort) *httpapi.AgentReasoningEffort {
 	if model.AllowedReasoningEffort == nil || len(*model.AllowedReasoningEffort) == 0 {
 		return nil
 	}
