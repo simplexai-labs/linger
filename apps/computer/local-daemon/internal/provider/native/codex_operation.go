@@ -137,6 +137,9 @@ type codexOperation struct {
 	respondingItem string
 	itemsDone      map[string]bool
 	toolProgress   map[string]time.Time
+	completedTools int
+	uncertainTool  bool
+	quotaReset     int64
 	answer         string
 	liveUsage      *codexUsage
 	lastUsage      *codexUsage

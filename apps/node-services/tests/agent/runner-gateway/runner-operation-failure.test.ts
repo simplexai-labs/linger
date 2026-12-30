@@ -205,7 +205,25 @@ it("strips whitespace-only or control-only Daemon failure.detail instead of forw
   expect("detail" in error.failure).toBe(false);
 });
 
-it("keeps Daemon-supplied failure.detail without re-appending diagnostics", async () => {
+it.each([
+  {
+    code: "rate_limited",
+    runtime_type: "codex",
+    detail: "Quota exceeded (HTTP 429)",
+  },
+  {
+    code: "quota_exhausted",
+    runtime_type: "codex",
+    recovery: {
+      reset_at: "2030-01-01T00:00:00Z",
+      retry_after_seconds: 45,
+      completed_tools: 1,
+      safety: "review_required",
+      recovery_guidance: "check_codex_login",
+      account_switch: "unsupported",
+    },
+  },
+])("retains $code without appending raw diagnostics", async (failure) => {
   const operation = new RunnerOperationState({
     target: {
       tenantId: fixture.tenant_id,
@@ -252,11 +270,7 @@ it("keeps Daemon-supplied failure.detail without re-appending diagnostics", asyn
     execution_lease_id: operation.start.execution_lease_id,
     error: {
       ...fixture.error,
-      failure: {
-        code: "rate_limited",
-        runtime_type: "codex",
-        detail: "Quota exceeded (HTTP 429)",
-      },
+      failure,
     },
   });
   if (
@@ -268,5 +282,5 @@ it("keeps Daemon-supplied failure.detail without re-appending diagnostics", asyn
   await operation.receive(failed);
   const error = await outcome;
   expect(error).toBeInstanceOf(RuntimeExecutionError);
-  expect(error.failure.detail).toBe("Quota exceeded (HTTP 429)");
+  expect(error.failure).toEqual(failure);
 });

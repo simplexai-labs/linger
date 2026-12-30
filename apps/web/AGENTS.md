@@ -659,6 +659,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
 
 ## Important Conventions
 
+- The [Codex quota notice](../../docs/codex-recovery.md) reads the sponsor's
+  recovery receipt. Keep unknown timing explicit and confirm external effects
+  before submitting the observed revision. A recovery never resends a Message.
+
 - Every Settings page is built from `src/features/settings/settings-ui.tsx`:
   `SettingsPage` (width, heading, actions, body spacing; or
   `SettingsPageHeader` where the heading depends on state the page loads),

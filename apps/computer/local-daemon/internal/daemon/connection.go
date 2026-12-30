@@ -490,6 +490,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
+	d.codexRecovery.Store(slices.Contains(command.ServiceFeatures, "codex_quota_recovery"))
 	d.byokAuthenticationFailed.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokAuthenticationFailed))
 	d.runtimeFailureDetail.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeFailureDetail))
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
@@ -737,6 +738,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.modelInvokeOutcomes.Store(false)
 		d.modelGatewayUnavailable.Store(false)
 		d.byokAuthenticationFailed.Store(false)
+		d.codexRecovery.Store(false)
 		d.runtimeFailureDetail.Store(false)
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
@@ -929,6 +931,7 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 		return err
 	}
 	usageFeatures := d.usageProviderFeatures()
+	allowCodexRecovery := d.codexRecovery.Load()
 	allowByokAuthFailed := d.byokAuthenticationFailed.Load()
 	for _, event := range events {
 		event, err = transport.BoundToolOutput(event)
@@ -936,7 +939,7 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 			return err
 		}
 		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
-		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed)
+		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed, allowCodexRecovery)
 		event = d.negotiatedPrestartStatus(event)
 		event = d.negotiatedActivityProgress(event)
 		if err := stream.Send(ctx, event); err != nil {
@@ -1182,7 +1185,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 		return connectionLockWait, 0
 	}
 	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
-	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load())
+	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load(), d.codexRecovery.Load())
 	event = d.negotiatedPrestartStatus(event)
 	event = d.negotiatedActivityProgress(event)
 	sendStartedAt := time.Now()

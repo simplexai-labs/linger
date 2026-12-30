@@ -172,3 +172,25 @@ components:
         redelivered_count:
           type: integer
           minimum: 0
+    RoomRunRecovery:
+      type: object
+      additionalProperties: false
+      required: [revision, state, can_resume, reason, recovery]
+      properties:
+        revision: { type: integer, format: int64 }
+        state: { type: string, enum: [paused, resumed, stopped] }
+        can_resume: { type: boolean }
+        reason: { type: string, enum: [quota_exhausted] }
+        recovery:
+          $ref: "./agent-runtime-state.yaml#/components/schemas/CodexRecovery"
+        continuation_run_id: { type: string }
+    RoomRunRecoveryAction:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, action]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+        action: { type: string, enum: [resume, stop] }
+        confirmed_effects:
+          type: boolean
+          description: Required for resume after the user has verified external effects.
