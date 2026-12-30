@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
@@ -68,14 +69,16 @@ func (m *Manager) runtimeEnvironment(baseEnv map[string]string) map[string]strin
 			env[key] = value
 		}
 	}
-	// Do not forward proxy credentials or arbitrary host environment variables.
+	// Do not forward the user's proxy credentials or arbitrary host environment
+	// variables. The password of Desktop's relay opens only that relay.
+	relay := computerconfig.RuntimeProxyEnvironment()
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		raw := baseEnv[key]
 		if raw == "" {
 			continue
 		}
 		proxy, err := url.Parse(raw)
-		if err == nil && proxy.Hostname() != "" && proxy.User == nil && proxy.RawQuery == "" && proxy.Fragment == "" && (proxy.Path == "" || proxy.Path == "/") && slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
+		if raw == relay[key] || err == nil && proxy.Hostname() != "" && proxy.User == nil && proxy.RawQuery == "" && proxy.Fragment == "" && (proxy.Path == "" || proxy.Path == "/") && slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
 			env[key] = raw
 		}
 	}

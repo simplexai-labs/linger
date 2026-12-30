@@ -2002,6 +2002,13 @@ func TestPluginChildEnvironment(t *testing.T) {
 	if (runtime.GOOS == "linux") != (env["XDG_RUNTIME_DIR"] == "/session" && env["DBUS_SESSION_BUS_ADDRESS"] != "") {
 		t.Fatal("unexpected session variables")
 	}
+
+	const relay = "http://linger:test@127.0.0.1:1234"
+	t.Setenv("LINGER_RUNTIME_HTTPS_PROXY", relay)
+	env = (&Manager{}).runtimeEnvironment(map[string]string{"HTTPS_PROXY": relay, "HTTP_PROXY": "http://user:example@localhost"})
+	if env["HTTPS_PROXY"] != relay || env["HTTP_PROXY"] != "" {
+		t.Fatal("want Desktop's relay without the user's proxy credentials")
+	}
 }
 
 func TestAggregateModelsSharesLimitAcrossPlugins(t *testing.T) {

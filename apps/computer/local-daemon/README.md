@@ -966,8 +966,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   from the last one, including the first read that finds any and the first
   after a failed read, asks for discovery again.
 - Desktop routing. The daemon applies `LINGER_RUNTIME_HTTPS_PROXY` and
-  `LINGER_RUNTIME_HTTP_PROXY` only to Runtime environments and their
-  reachability checks. Its own HTTP clients keep their destination checks
+  `LINGER_RUNTIME_HTTP_PROXY` only to Runtime and local plugin environments
+  and to Runtime reachability checks. Its own HTTP clients keep their destination checks
   on direct connections. Detached jobs and managed services keep the host
   proxy settings, so they can continue after the daemon's relay closes.
 - Jobs. Kit starts workers independently of the HTTP reader. The Daemon

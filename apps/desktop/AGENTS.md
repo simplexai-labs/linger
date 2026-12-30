@@ -683,7 +683,7 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   Otherwise Desktop opens an authenticated HTTP proxy on a random IPv4
   loopback port per daemon. Desktop passes the relay in private
   `LINGER_RUNTIME_HTTPS_PROXY` and, unless HTTP is already configured,
-  `LINGER_RUNTIME_HTTP_PROXY`. Only the Runtime environment receives those
+  `LINGER_RUNTIME_HTTP_PROXY`. Only Runtimes and local plugins receive those
   as standard proxy variables, replacing empty aliases regardless of case.
   The daemon, detached downloads and managed services retain the existing
   host proxy settings. The proxy asks Chromium for the actual HTTP or CONNECT
