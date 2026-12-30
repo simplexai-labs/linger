@@ -15,6 +15,7 @@ import {
   defaultMarketplace,
   githubRepository,
   newerVersion,
+  supportsPlugin,
   type Marketplace,
   type MarketplaceResult,
   type MarketplaceRequest,
@@ -25,6 +26,7 @@ import {
 import { z } from "zod";
 
 import type { LocalPluginImporter } from "./local-plugins.js";
+import type { Logger } from "./log.js";
 import { MAX_ZIP_BYTES } from "./plugin-archive.js";
 import { PLUGIN_ID_PATTERN } from "./plugin-manifest.js";
 
@@ -83,6 +85,8 @@ const catalog = z
       .array(listed.nullable().catch(null))
       .max(1000)
       .transform((all) => all.filter((p) => p !== null)),
+    // A missing or unreadable list must not cost the rest of the catalog.
+    preinstalled: z.array(id).catch([]),
     withdrawn: z
       .array(z.object({ id, versions: z.array(version).min(1), reason: label }))
       .default([]),
@@ -195,6 +199,7 @@ interface Options {
   cacheFile: string;
   fetch: typeof fetch;
   importer: Pick<LocalPluginImporter, "importReviewed">;
+  log?: Logger;
 }
 
 // The main process owns subscriptions, approved release pins and receipts.
@@ -208,7 +213,9 @@ export class PluginMarketplace {
   }
 
   run(input: unknown, check: () => void): Promise<MarketplaceResult> {
-    const next = this.#tail
+    // A list only reads, so it never waits for a download.
+    const reads = request.safeParse(input).data?.action === "list";
+    const next = (reads ? Promise.resolve() : this.#tail)
       .then(() => this.#run(input, check))
       .catch((error: unknown): MarketplaceResult => {
         if (error instanceof InstallationChanged)
@@ -219,8 +226,52 @@ export class PluginMarketplace {
           message: error instanceof Error ? error.message : undefined,
         };
       });
-    this.#tail = next.then(() => undefined);
+    if (!reads) this.#tail = next.then(() => undefined);
     return next;
+  }
+
+  // Installs each plugin the official catalog preinstalls once per computer and
+  // leaves it disabled. The record sits beside the plugins folder because every
+  // Linger app on this computer shares that folder. An unreadable record throws,
+  // because guessing could bring back a plugin the owner uninstalled.
+  async preinstall(): Promise<void> {
+    const { pluginsDir, log } = this.#options;
+    const file = path.join(
+      path.dirname(pluginsDir),
+      "preinstalled-plugins.json",
+    );
+    const settled = new Set(
+      await readJsonIfExists(file, (value) => z.array(id).parse(value)),
+    );
+    const repo = defaultMarketplace;
+    const { plugins, preinstalled, release } = await this.#latest(repo);
+    const pending = plugins.filter(
+      (plugin) =>
+        preinstalled.includes(plugin.id) &&
+        !settled.has(plugin.id) &&
+        supportsPlugin(plugin, platform),
+    );
+    if (!pending.length) return;
+    // An installation must match the catalog this Desktop has saved.
+    await this.run({ action: "refresh", repo }, () => {});
+    for (const { id, version, sha256 } of pending) {
+      const result = await this.run(
+        { action: "install", repo, release, id, version, sha256 },
+        () => {},
+      );
+      if (!result.ok)
+        log?.warn("plugin_marketplace.preinstall_failed", {
+          plugin_id: id,
+          code: result.error,
+          error: result.message,
+        });
+      // Only a download is worth another launch. A plugin that is already here
+      // or that the installer refused stays the owner's choice.
+      if (!result.ok && !["conflict", "failed"].includes(result.error))
+        continue;
+      settled.add(id);
+      await writeJsonAtomic(file, [...settled]);
+    }
   }
 
   async #download(

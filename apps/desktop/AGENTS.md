@@ -259,6 +259,19 @@ Gateway and runs Agents. The daemon exits with the app.
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.
+  The official catalog can name plugins every user should have in
+  `preinstalled`, a list of IDs that its repository's `marketplace.json` owns.
+  A plugin cannot ask for this itself, and the field has no effect in any other
+  marketplace. At each launch, after import recovery, `preinstall()` reads the
+  official catalog in the background and installs the named plugins this
+  computer supports, disabled, through the same checks as a manual
+  installation. Each ID is installed once: `~/.linger/preinstalled-plugins.json`
+  keeps the settled IDs, so an uninstalled plugin never returns, while an ID
+  added to the catalog later still reaches existing users. The record sits
+  beside the plugins folder, not in `<userData>`, because every Linger app on
+  the computer shares that folder. Only a failed download is retried on the next
+  launch, and an unreadable record means no installation. `list` never waits
+  for an installation.
 - `src/main/local-plugins.ts` owns publication and recovery for both import
   paths. Check flat IDs with Computer. During updates keep the previous package
   in the hidden import stage until the new directory moves into place. At

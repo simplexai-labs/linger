@@ -10,6 +10,7 @@ import {
   defaultMarketplace,
   githubRepository,
   newerVersion,
+  supportsPlugin,
   type Marketplace,
   type CatalogPlugin,
   type MarketplaceRequest,
@@ -397,11 +398,7 @@ function installStatus(
   installed: boolean,
 ) {
   const { plugin, repo } = item;
-  if (
-    plugin.manifest_version !== 1 ||
-    (plugin.platforms.length && !plugin.platforms.includes(state.platform))
-  )
-    return "unsupported";
+  if (!supportsPlugin(plugin, state.platform)) return "unsupported";
   const old = item.previous;
   if (!old) return installed ? "conflict" : "install";
   if (old.repo !== repo) return "conflict";
