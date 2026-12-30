@@ -35,6 +35,7 @@ import type {
 
 import {
   anotherMeQueryKey,
+  chatLayoutQueryKey,
   isTenantTeamHubQuery,
   roomBackgroundTasksQueryKey,
   roomQueriesKey,
@@ -122,6 +123,12 @@ async function applyRoomEvent(
       ? refreshQueriesInBackground(queryClient, {
           exact: true,
           queryKey: tenantRoomsQueryKey(tenantId),
+        })
+      : undefined,
+    event.event_type === "room.deleted" ||
+    event.event_type === "room.member.removed"
+      ? refreshQueriesInBackground(queryClient, {
+          queryKey: chatLayoutQueryKey(tenantId),
         })
       : undefined,
     // A message, Run status, or Work Item change updates the Tenant's Room
@@ -233,6 +240,11 @@ async function applyInvalidation(
         localTtsQueryKey(tenantId, hint.id),
         voiceSettingsQueryKey(tenantId),
       ]);
+      return;
+    case "chat-layout":
+      await refreshQueriesInBackground(queryClient, {
+        queryKey: chatLayoutQueryKey(tenantId),
+      });
       return;
     case "meetings":
       // The open reader and all chat cards share this collection prefix.

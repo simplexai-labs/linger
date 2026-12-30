@@ -1038,6 +1038,48 @@ components:
       properties:
         pinned:
           type: boolean
+    ChatGroup:
+      type: object
+      additionalProperties: false
+      required: [group_id, name]
+      properties:
+        group_id: { type: string, minLength: 1, maxLength: 128 }
+        name: { type: string, minLength: 1, maxLength: 100 }
+    ChatPlacement:
+      type: object
+      additionalProperties: false
+      required: [room_id]
+      properties:
+        room_id: { type: string, minLength: 1 }
+        group_id: { type: string, minLength: 1, maxLength: 128 }
+    ChatLayout:
+      type: object
+      additionalProperties: false
+      required: [revision, groups, placements]
+      properties:
+        revision: { type: integer, format: int64, minimum: 0 }
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatGroup"
+        placements:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatPlacement"
+    UpdateChatLayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, groups, placements]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatGroup"
+        placements:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatPlacement"
     RoomPinState:
       type: object
       additionalProperties: false

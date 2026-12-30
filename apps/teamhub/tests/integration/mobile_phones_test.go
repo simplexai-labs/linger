@@ -297,6 +297,7 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	if status, body, _ := phone.do(http.MethodGet, "/v0/tenants/"+acmeTenant+"/usage?task_kind=wiki", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"measured_tokens":null`)) {
 		t.Fatalf("phone usage = %d %s", status, body)
 	}
+	verifyMobileChatLayout(t, env, alice, phone)
 	if status, _, _ := phone.do(http.MethodPost, "/v0/account/email", map[string]any{"current_password": alicePassword, "new_email": "alice-next@example.com"}); status != http.StatusNotFound {
 		t.Fatalf("email change from a phone = %d", status)
 	}
