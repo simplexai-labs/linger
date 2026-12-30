@@ -613,6 +613,8 @@ func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state stored
 	if err := ctx.Err(); err != nil {
 		return wire.PluginDiagnostic{}, err
 	}
+	// A removed plugin can no longer run, not even to sign out.
+	m.signOutAll(ctx, pluginID)
 	delete(state.Plugins, pluginID)
 	if err := m.writeStore(state); err != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}

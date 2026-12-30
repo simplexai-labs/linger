@@ -82,8 +82,9 @@ replacement removes only that session directory when its Computer is online.
 Before that, the daemon calls `channel/disconnect` so that the plugin can end
 the login at the provider. It also calls it when the owner abandons a pairing,
 which may have linked the account already. The call is optional and best
-effort. The daemon ignores its result and skips it when the plugin is disabled,
-blocked, changed or uninstalled. An older Linger never sends it.
+effort. The daemon also calls it for each paired session before it uninstalls
+the plugin. It ignores the result, waits up to 18 seconds and skips the call
+when the plugin is disabled, blocked or changed. An older Linger never sends it.
 
 A newer version from the same marketplace keeps the paired sessions once the
 owner enables it. It gets the same `LINGER_CHANNEL_HOME`, so keep reading what

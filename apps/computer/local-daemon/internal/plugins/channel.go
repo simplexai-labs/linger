@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -216,6 +218,19 @@ func (p *channelProcess) signOut(ctx context.Context, k connectorKey, session st
 	if _, err := p.rpc.call(ctx, "channel/disconnect", wire.PluginChannelRequest{ChannelID: k.connector, Session: session, Method: "disconnect"}); err != nil {
 		slog.Info("local_plugin.channel_sign_out_unconfirmed", "plugin_id", k.plugin, "channel_id", k.connector)
 	}
+}
+
+// signOutAll ends every login of a plugin before an uninstall deletes them.
+func (m *Manager) signOutAll(ctx context.Context, pluginID string) {
+	sessions, _ := fs.Glob(os.DirFS(filepath.Join(m.stateDir, "channel-sessions", pluginID)), "*/*/*")
+	var wg sync.WaitGroup
+	for _, session := range sessions {
+		// The same order as in sessionDir.
+		names := strings.Split(session, "/")
+		r := wire.PluginChannelRequest{ChannelID: names[1], Session: names[2], Method: "disconnect"}
+		wg.Go(func() { m.signOut(ctx, connectorKey{pluginID, r.ChannelID}, names[0], r) })
+	}
+	wg.Wait()
 }
 
 // Forgetting a retired grant must work even after the package has been
