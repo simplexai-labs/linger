@@ -124,22 +124,22 @@ export function AgentConnectors({
           })}
         >
           {pluginConnectors.map(
-            ({ connector, plugin, connected: ready, statusText }) => {
+            ({ id, name, plugin, connected, statusText }) => {
               return (
                 <SettingsRow
                   icon={
                     <PluginLogo
-                      active={ready}
+                      active={connected !== false}
                       iconSvg={plugin.icon_svg}
                       size={20}
                     />
                   }
-                  key={`${plugin.id}:${connector.id}`}
+                  key={`${plugin.id}:${id}`}
                 >
                   <SettingsRowText
                     description={statusText}
-                    muted={!ready}
-                    title={connector.name}
+                    muted={connected === false}
+                    title={name}
                   />
                   <Link
                     className="shrink-0 text-xs font-medium text-app-link hover:underline"

@@ -168,6 +168,9 @@ activity` past the recent block limit rather than pinning permanently; only
   must not invite a second install. Never auto-enable or initiate authorization. A source
   receipt is provenance only. TeamHub inventory still owns operational status.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
+  Apps and Agent connectors also list an enabled CLI Skill that reports
+  `authorization_origins`, because it uses an outside account. Only the CLI
+  knows whether it is signed in, so never show that row as connected.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
   Use the connector's tool count for listing availability. Only the Agent

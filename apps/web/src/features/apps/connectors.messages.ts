@@ -221,7 +221,8 @@ export const connectorMessages = defineMessages("connectors", {
   retryAccess: "Retry access",
   allowAgentAccess: "Allow Agent access to {account}",
 
-  // Local Computer plugin MCP connectors
+  // Local Computer plugin connectors
   pluginConnectorsSection: "Plugin connectors",
   agentPluginConnectors: "Plugin connectors on {computer}",
+  signsInFromChat: "Signs in from chat",
 });

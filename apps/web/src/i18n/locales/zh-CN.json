@@ -2863,7 +2863,8 @@
     "retryAccess": "重新加载访问权限",
     "allowAgentAccess": "允许 Agent 访问 {account}",
     "pluginConnectorsSection": "插件连接器",
-    "agentPluginConnectors": "{computer} 上的插件连接器"
+    "agentPluginConnectors": "{computer} 上的插件连接器",
+    "signsInFromChat": "在对话中登录"
   },
   "webSearch": {
     "apiKey": "{backend} API 密钥",
