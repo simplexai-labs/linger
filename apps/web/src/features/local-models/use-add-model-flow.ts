@@ -118,11 +118,13 @@ export function useAddModelFlow({
     return () => window.clearTimeout(timer);
   }, [rawInput]);
 
-  // Abort in-flight probe/rescue requests, reset auto-probe dedupe (so
+  // Abort in-flight probe/rescue requests, mark inactive so late download
+  // responses never dismiss a newly opened dialog, reset auto-probe dedupe (so
   // React StrictMode remounts cleanly re-probe prefilled inputs), and clear
   // transient tokens on unmount.
   useEffect(
     () => () => {
+      activeRef.current = false;
       cancelActiveProbe();
       setGatedToken(null);
     },
@@ -136,9 +138,13 @@ export function useAddModelFlow({
   );
 
   const searchQueryText =
-    debouncedParsed.mode === "search" ? debouncedParsed.query : "";
+    debouncedParsed.mode === "search" ||
+    (debouncedParsed.mode === "repo" && !debouncedParsed.fromUrl)
+      ? debouncedParsed.query
+      : "";
   const showSearchList =
-    inspection.kind === "idle" && parsedInput.mode !== "repo";
+    inspection.kind === "idle" &&
+    !(parsedInput.mode === "repo" && parsedInput.fromUrl);
 
   const searchQuery = useQuery({
     ...customModelSearchQueryOptions(client, tenantId, computerId, {
@@ -163,8 +169,8 @@ export function useAddModelFlow({
   );
 
   const rankedResults = useMemo(
-    () => rankSearchResults(searchQuery.data?.results ?? [], baseHost),
-    [baseHost, searchQuery.data?.results],
+    () => rankSearchResults(searchQuery.data?.results ?? []),
+    [searchQuery.data?.results],
   );
 
   const downloadMutation = useMutation({
@@ -277,9 +283,16 @@ export function useAddModelFlow({
     setInspection(result.state);
   }
 
-  // Flow B: auto-probe pasted Hugging Face / ModelScope links immediately.
+  // Flow B: auto-probe full Hugging Face / ModelScope URLs (or an explicit
+  // prefilled retry target), never partial interactive `owner/repo` typing.
   useEffect(() => {
     if (!active || offline || searchUnsupported) return;
+    const isPrefilledTarget =
+      Boolean(initialInput.trim()) && debouncedState.value === initialInput;
+    if (!debouncedParsed.fromUrl && !isPrefilledTarget) {
+      lastAutoProbedRef.current = null;
+      return;
+    }
     const key = repoProbeKey(debouncedParsed);
     if (!key || !debouncedParsed.repoId) {
       lastAutoProbedRef.current = null;
@@ -299,6 +312,8 @@ export function useAddModelFlow({
     active,
     debouncedParsed,
     debouncedState.epoch,
+    debouncedState.value,
+    initialInput,
     offline,
     searchUnsupported,
   ]);
@@ -344,8 +359,9 @@ export function useAddModelFlow({
 
   function handlePaste(pastedText: string) {
     const pasted = pastedText.trim();
-    if (parseAddModelInput(pasted).mode === "repo") {
-      // Let onChange apply the pasted input and flush debouncedInput in one
+    const parsed = parseAddModelInput(pasted);
+    if (parsed.mode === "repo" && parsed.fromUrl) {
+      // Let onChange apply the pasted URL and flush debouncedInput in one
       // batch instead of racing a probe ahead of handleInputChange.
       immediateProbeOnNextChangeRef.current = true;
     }
@@ -355,16 +371,6 @@ export function useAddModelFlow({
     const repoKey = `${item.hub}:${item.repo_id}`;
     void runProbe({
       autoDownloadIfGood: true,
-      hub: item.hub,
-      repoKey,
-      target: item.repo_id,
-    });
-  }
-
-  function handleSearchItemCheck(item: CustomModelSearchResultItem) {
-    const repoKey = `${item.hub}:${item.repo_id}`;
-    void runProbe({
-      autoDownloadIfGood: false,
       hub: item.hub,
       repoKey,
       target: item.repo_id,
@@ -502,7 +508,7 @@ export function useAddModelFlow({
       ? downloadMutation.variables?.repoId
       : undefined,
     baseHost,
-    canReturnToSearch: parsedInput.mode !== "repo",
+    canReturnToSearch: !(parsedInput.mode === "repo" && parsedInput.fromUrl),
     clearInput,
     downloadError,
     downloading: downloadMutation.isPending,
@@ -510,7 +516,6 @@ export function useAddModelFlow({
     handleGatedSubmit,
     handleInputChange,
     handlePaste,
-    handleSearchItemCheck,
     handleSearchItemDownload,
     handleSubmit,
     inspection,

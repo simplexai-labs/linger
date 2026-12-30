@@ -563,7 +563,7 @@ func (a *App) writeMappedLocalModelRefusal(c *gin.Context, computerID, action st
 		a.logger.Warn("local_models.action_refused", "computer_id", computerID, "action", action, "refusal_code", refusal.Code)
 		code = httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED
 	}
-	a.writeLocalModelsRefusal(c, code, refusal)
+	a.writeLocalModelsErrorDetails(c, code, localModelRefusalDetails(refusal))
 }
 
 func (a *App) writeLocalModelsActionTransportError(c *gin.Context, computerID, action string, err error) {
@@ -886,42 +886,6 @@ func (a *App) writeLocalModelsErrorDetails(c *gin.Context, code httpapi.LocalMod
 		status = http.StatusConflict
 	}
 	a.writeErrorWithDetails(c, status, string(code), localModelsErrorMessages[code], details)
-}
-
-func (a *App) writeLocalModelsRefusal(c *gin.Context, code httpapi.LocalModelsErrorCode, refusal *roomagent.LocalModelActionRefusal) {
-	status, found := localModelsErrorStatuses[code]
-	if !found {
-		status = http.StatusConflict
-	}
-	requestID, _ := c.Get("request_id")
-	reqIDStr, _ := requestID.(string)
-	body := httpapi.LocalModelsError{
-		Code:      code,
-		Message:   localModelsErrorMessages[code],
-		RequestId: reqIDStr,
-		Details: func() *[]httpapi.ErrorDetail {
-			details := localModelRefusalDetails(refusal)
-			if len(details) == 0 {
-				return nil
-			}
-			return &details
-		}(),
-	}
-	if refusal != nil && status == http.StatusConflict {
-		if refusal.NeedBytes != nil && *refusal.NeedBytes >= 0 {
-			need := *refusal.NeedBytes
-			body.NeedBytes = &need
-		}
-		if refusal.FreeBytes != nil && *refusal.FreeBytes >= 0 {
-			free := *refusal.FreeBytes
-			body.FreeBytes = &free
-		}
-		if refusal.Pool != "" && localModelPoolIDPattern.MatchString(refusal.Pool) {
-			pool := refusal.Pool
-			body.Pool = &pool
-		}
-	}
-	c.JSON(status, httpapi.LocalModelsErrorResponse{Error: body})
 }
 
 // recordAgentRuntimeLocalModels stores a Computer's latest model library as

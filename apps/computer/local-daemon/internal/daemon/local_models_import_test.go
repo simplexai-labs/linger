@@ -98,6 +98,46 @@ func TestPublishLocalModelsStripsLocalImportWhenUnnegotiated(t *testing.T) {
 	}
 }
 
+func TestPublishLocalModelsNegotiatesCustomModelsCapability(t *testing.T) {
+	snapshot := wire.LocalModelsSnapshot{
+		Available:  true,
+		ObservedAt: "2026-12-28T10:00:00Z",
+		Pools:      []wire.LocalModelPool{},
+		Models:     []wire.LocalModel{},
+	}
+
+	stream := &downloadSourceStream{}
+	d := &Daemon{computerID: "comp-1", protocolVersion: protocol.Version, localModelsStream: stream}
+
+	// Without serviceFeatureLocalModelsCustom: custom_models_supported must stay omitted.
+	d.localModelsCustom.Store(false)
+	d.PublishLocalModels(snapshot)
+	stream.mu.Lock()
+	rawLegacy := stream.events[0].Payload
+	stream.mu.Unlock()
+	var legacyFrame wire.RunnerLocalModels
+	if err := json.Unmarshal(rawLegacy, &legacyFrame); err != nil {
+		t.Fatal(err)
+	}
+	if legacyFrame.LocalModels.CustomModelsSupported != nil {
+		t.Fatalf("expected legacy service to omit custom_models_supported, got %+v", legacyFrame.LocalModels.CustomModelsSupported)
+	}
+
+	// With serviceFeatureLocalModelsCustom: custom_models_supported must be reported true.
+	d.localModelsCustom.Store(true)
+	d.PublishLocalModels(snapshot)
+	stream.mu.Lock()
+	rawNegotiated := stream.events[1].Payload
+	stream.mu.Unlock()
+	var negotiatedFrame wire.RunnerLocalModels
+	if err := json.Unmarshal(rawNegotiated, &negotiatedFrame); err != nil {
+		t.Fatal(err)
+	}
+	if negotiatedFrame.LocalModels.CustomModelsSupported == nil || !*negotiatedFrame.LocalModels.CustomModelsSupported {
+		t.Fatalf("expected negotiated service to receive custom_models_supported=true, got %+v", negotiatedFrame.LocalModels.CustomModelsSupported)
+	}
+}
+
 func TestHandleLocalModelsImportCommandOwnerAndStructuredError(t *testing.T) {
 	lib := &fakeLocalImportLibrary{
 		importResult: wire.LocalModelImportResult{ModelID: "local-qwen3:Q4_K_M", AlreadyExisted: false},

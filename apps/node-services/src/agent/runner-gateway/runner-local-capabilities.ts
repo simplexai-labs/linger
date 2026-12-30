@@ -38,7 +38,6 @@ import {
   LocalPluginError,
   LocalBrowserConnectionError,
   LocalComputerCapabilityError,
-  LocalComputerNotFoundError,
   LocalComputerOfflineError,
   LocalComputerPermissionError,
   LocalDownloadSourceError,
@@ -57,7 +56,10 @@ import {
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
 } from "./local-computer-management.js";
-import { isServingConnection } from "./runner-connections.js";
+import {
+  requireServingOwnerConnection,
+  sendAwaitedRunnerCommand,
+} from "./runner-command-waiter.js";
 import type {
   ConnectedRunner,
   LocalSkillOutcome,
@@ -782,65 +784,31 @@ export class RunnerLocalCapabilities {
       readonly timeoutError: () => Error;
     },
   ): Promise<Outcome> {
-    const commandId = this.context.createId();
-    const { signal, tenantId, ownerActorId } = command;
-    const { target, timeoutMs, timeoutError } = request;
-    const envelope = parseAgentToDaemonEnvelope({
-      ...request.fields,
-      ...target,
-      type: "execute",
+    return sendAwaitedRunnerCommand({
+      commandId: this.context.createId(),
+      connection,
+      command,
       kind: request.kind,
-      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
-      command_id: commandId,
-      runner_id: command.computerId,
-      tenant_id: tenantId,
-      owner_actor_id: ownerActorId,
-      connection_epoch: connection.connectionEpoch,
-      expires_at: new Date(Date.now() + timeoutMs).toISOString(),
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onAbort: (() => void) | undefined;
-    const outcome = new Promise<Outcome>((resolve, reject) => {
-      timer = setTimeout(() => reject(timeoutError()), timeoutMs);
-      timer.unref();
-      onAbort = () => reject(signal?.reason);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      waiters.set(commandId, {
+      fields: { ...request.fields, ...request.target },
+      expiresAt: new Date(Date.now() + request.timeoutMs).toISOString(),
+      timeoutMs: request.timeoutMs,
+      timeoutError: request.timeoutError,
+      waiters,
+      makeWaiter: (resolve, reject) => ({
         connection,
-        tenantId,
-        ownerActorId,
-        target,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        target: request.target,
         resolve,
         reject,
-      });
-    });
-    try {
-      const [, result] = await Promise.all([
+      }),
+      send: (envelope) =>
         this.owners.connections().sendToCurrentRunner(envelope),
-        outcome,
-      ]);
-      return result;
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-      waiters.delete(commandId);
-    }
+    });
   }
 
   #requireOwnerConnection(command: OwnerCommand): ConnectedRunner {
-    command.signal?.throwIfAborted();
-    const connection = this.owners
-      .connections()
-      .getConnection(command.computerId);
-    if (!isServingConnection(connection)) {
-      throw new LocalComputerOfflineError();
-    }
-    if (
-      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
-    ) {
-      throw new LocalComputerNotFoundError();
-    }
-    return connection;
+    return requireServingOwnerConnection(this.owners.connections(), command);
   }
 
   #receiveCommand<

@@ -7244,18 +7244,6 @@ export interface components {
       details?: components["schemas"]["ErrorDetail"][];
       /** @default false */
       retryable: boolean;
-      /**
-       * Format: int64
-       * @description Structured byte requirement on disk or memory refusals.
-       */
-      need_bytes?: number;
-      /**
-       * Format: int64
-       * @description Structured available byte count on disk or memory refusals.
-       */
-      free_bytes?: number;
-      /** @description Memory pool implicated in a LOAD_NO_ROOM refusal. */
-      pool?: components["schemas"]["LocalModelPoolId"];
     };
     LocalModelsErrorResponse: {
       error: components["schemas"]["LocalModelsError"];

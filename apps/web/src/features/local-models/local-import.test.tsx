@@ -768,6 +768,63 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
     });
   });
 
+  it("omits stale mmproj_path when relinking a moved vision model so Kit auto-discovers next to the new file", async () => {
+    const view = macView({
+      local_import_supported: true,
+      models: [
+        modelView(
+          localModel({
+            id: "local-qwen-vl:Q4_K_M",
+            name: "Qwen VL",
+            state: "failed",
+            pool: "unified",
+            fit: "unified",
+            error: { code: "MODEL_FILES_MISSING" },
+            local_import: {
+              source_tool: "lmstudio",
+              source_label: "LM Studio",
+              reference_mode: "external_readonly",
+              primary_path: "/OldDir/qwen-vl.gguf",
+              mmproj_path: "/OldDir/mmproj-qwen-vl.gguf",
+              shard_count: 1,
+              standby_on_restart: true,
+              missing: true,
+              missing_reason: "not_found",
+            },
+          }),
+        ),
+      ],
+    });
+    const relinkPayloads: unknown[] = [];
+    renderModelsPage(view, (runtime) => {
+      runtime.server.on("POST", relinkPath, async ({ request }) => {
+        relinkPayloads.push(await request.json());
+        return Response.json({ model_id: "local-qwen-vl:Q4_K_M" });
+      });
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Relink Qwen VL" }),
+    );
+    const relinkForm = await waitFor(() => {
+      const el = document.querySelector("[data-relink-dialog]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const primaryInput =
+      within(relinkForm).getByLabelText("New GGUF file path");
+    fireEvent.change(primaryInput, {
+      target: { value: "/NewDir/qwen-vl.gguf" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Relink model" }));
+
+    await waitFor(() => expect(relinkPayloads).toHaveLength(1));
+    expect(relinkPayloads[0]).toEqual({
+      model_id: "local-qwen-vl:Q4_K_M",
+      primary_path: "/NewDir/qwen-vl.gguf",
+    });
+  });
+
   it("matches official brand icons for discovered local candidates via suggested_model_id and display_name", async () => {
     const view = macView({ local_import_supported: true, models: [] });
     const makeCandidate = (

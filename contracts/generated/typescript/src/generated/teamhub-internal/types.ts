@@ -3786,6 +3786,8 @@ export interface components {
       debug?: components["schemas"]["LocalModelsDebugInfo"];
       /** @description Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support zero-copy local weight import, false when the Daemon supports it but the Kit is missing or older. */
       local_import_supported?: boolean;
+      /** @description Positive capability acknowledgement from the Computer after local_models_custom negotiation: true when the Daemon supports execute:local_models_custom and local_models custom_download. */
+      custom_models_supported?: boolean;
     };
     /** @description The latest runner.local_models snapshot of one Computer. TeamHub keeps only the latest per Computer, so an offline Computer still shows what it last reported. */
     RecordLocalModelsRequest: {

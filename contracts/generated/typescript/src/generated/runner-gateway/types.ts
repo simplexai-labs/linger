@@ -167,7 +167,7 @@ export type CapabilityComputerPermission = LocalSkillCommandIdentity & {
   kind: "computer_permission";
 };
 /**
- * Ask the Computer to act on its model library. The Computer answers at once with accepted or refused and supervises the localmodels job itself; progress and the outcome arrive as runner.local_models snapshots. refresh rereads the library and needs no model_id; custom_download carries custom_download without model_id; every other action names model_id. unload_first and force are only for load; upgrade_engine, defer_until_idle, and force_terminate are sent only to Computer 0.76.0 and later; custom_download is sent only to Computer 0.84.0 and later.
+ * Ask the Computer to act on its model library. The Computer answers at once with accepted or refused and supervises the localmodels job itself; progress and the outcome arrive as runner.local_models snapshots. refresh rereads the library and needs no model_id; custom_download carries custom_download without model_id; every other action names model_id. unload_first and force are only for load; upgrade_engine, defer_until_idle, and force_terminate are sent only to Computer 0.76.0 and later; custom_download is sent only after the Computer reports custom_models_supported true on runner.local_models.
  */
 export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
   type: "execute";
@@ -321,7 +321,7 @@ export type CapabilityLocalTtsStreamExecute = LocalSkillCommandIdentity & {
   context_id?: string;
 };
 /**
- * Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.84.0 and later.
+ * Synchronous custom hub search or zero-download probe on the Computer. Sent only after the Computer reports custom_models_supported true on runner.local_models.
  */
 export type CapabilityLocalModelsCustom = LocalSkillCommandIdentity & {
   type: "execute";
@@ -3462,6 +3462,10 @@ export interface LocalModelsSnapshot {
    * Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support local weight import, false when the Daemon supports it but the Kit does not.
    */
   local_import_supported?: boolean;
+  /**
+   * Positive capability acknowledgement from the Computer after local_models_custom negotiation: true when the Daemon supports execute:local_models_custom and local_models custom_download.
+   */
+  custom_models_supported?: boolean;
 }
 /**
  * Present only when available is false.

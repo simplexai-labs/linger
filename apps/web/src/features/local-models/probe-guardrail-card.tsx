@@ -143,6 +143,11 @@ export function ProbeGuardrailCard({
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
               {sourceLine}
             </p>
+            {rescuedFrom && rescuedFrom !== repoId ? (
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                {t(cm.rescuedFromNote, { original: rescuedFrom })}
+              </p>
+            ) : null}
           </div>
         </div>
 

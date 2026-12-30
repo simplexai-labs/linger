@@ -4,16 +4,12 @@ import { TeamHubError } from "@/features/teamhub/teamhub-error";
 
 import {
   cleanRepoDisplayName,
-  classifySearchItem,
   deriveHostMemoryProfile,
   deriveRescueSearchQuery,
-  estimateQ4DownloadBytes,
   evaluateProbedVariant,
   formatCompactCount,
   isCustomUnsupportedError,
-  memoryTierForGigabytes,
   parseAddModelInput,
-  parseModelParamSize,
   pickGgufRescueCandidate,
   rankSearchResults,
   selectBestQuantVariant,
@@ -25,13 +21,7 @@ import type {
   CustomModelQuantVariant,
   CustomModelSearchResultItem,
 } from "./custom-models-queries";
-import {
-  gb,
-  gpuPool,
-  labView,
-  macView,
-  memoryPool,
-} from "./local-models-test-support";
+import { gb, macView } from "./local-models-test-support";
 
 function makeSearchItem(
   overrides: Partial<CustomModelSearchResultItem> &
@@ -96,456 +86,212 @@ describe("parseAddModelInput", () => {
 
     expect(
       parseAddModelInput(
-        "https://hf.co/bartowski/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q6_K.gguf",
+        "https://hf.co/bartowski/Qwen3-8B-GGUF/blob/main/Qwen3-8B-Q4_K_M.gguf",
       ),
     ).toEqual({
-      fileName: "Qwen3-8B-Q6_K.gguf",
+      fileName: "Qwen3-8B-Q4_K_M.gguf",
       fromUrl: true,
       hub: "huggingface",
       mode: "repo",
       query:
-        "https://hf.co/bartowski/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q6_K.gguf",
+        "https://hf.co/bartowski/Qwen3-8B-GGUF/blob/main/Qwen3-8B-Q4_K_M.gguf",
       repoId: "bartowski/Qwen3-8B-GGUF",
       revision: "main",
     });
 
     expect(
       parseAddModelInput(
-        "https://modelscope.cn/models/Qwen/Qwen3-14B-GGUF/resolve/master/qwen3-14b-q4_k_m.gguf",
+        "https://modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/qwen3-8b-q4_k_m.gguf",
       ),
     ).toEqual({
-      fileName: "qwen3-14b-q4_k_m.gguf",
+      fileName: "qwen3-8b-q4_k_m.gguf",
       fromUrl: true,
       hub: "modelscope",
       mode: "repo",
       query:
-        "https://modelscope.cn/models/Qwen/Qwen3-14B-GGUF/resolve/master/qwen3-14b-q4_k_m.gguf",
-      repoId: "Qwen/Qwen3-14B-GGUF",
+        "https://modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/qwen3-8b-q4_k_m.gguf",
+      repoId: "Qwen/Qwen3-8B-GGUF",
       revision: "master",
     });
 
-    expect(parseAddModelInput("bartowski/SmolLM2-135M-Instruct-GGUF")).toEqual({
+    expect(parseAddModelInput("unsloth/Qwen3-14B-GGUF")).toEqual({
       fromUrl: false,
       mode: "repo",
-      query: "bartowski/SmolLM2-135M-Instruct-GGUF",
-      repoId: "bartowski/SmolLM2-135M-Instruct-GGUF",
+      query: "unsloth/Qwen3-14B-GGUF",
+      repoId: "unsloth/Qwen3-14B-GGUF",
     });
 
-    expect(parseAddModelInput("Qwen3 14B")).toEqual({
+    expect(parseAddModelInput("qwen coder 14b")).toEqual({
       mode: "search",
-      query: "Qwen3 14B",
+      query: "qwen coder 14b",
     });
   });
 });
 
-describe("memoryTierForGigabytes and deriveHostMemoryProfile", () => {
-  it("maps 8/16/24/32/64 GB hosts to sensible sweet-spot ranges", () => {
-    expect(memoryTierForGigabytes(0)).toBeNull();
-    expect(memoryTierForGigabytes(8)?.rangeLabel).toBe("3B–9B");
-    expect(memoryTierForGigabytes(16)?.rangeLabel).toBe("4B–14B");
-    expect(memoryTierForGigabytes(24)?.rangeLabel).toBe("14B–32B");
-    expect(memoryTierForGigabytes(32)?.rangeLabel).toBe("14B–32B");
-    expect(memoryTierForGigabytes(64)?.rangeLabel).toBe("27B–70B+");
-  });
-
-  it("derives usable memory from GPU/unified pools and prefers probeHost when available", () => {
-    const mac24 = macView({
-      pools: [memoryPool("unified", 24)],
-    });
-    const base = deriveHostMemoryProfile(mac24);
-    expect(base.memoryGb).toBe(24);
-    expect(base.tier?.rangeLabel).toBe("14B–32B");
+describe("deriveHostMemoryProfile", () => {
+  it("derives disk headroom and supported formats, preferring probeHost when available", () => {
+    const view = macView();
+    const fallback = deriveHostMemoryProfile(view);
+    expect(fallback.diskFreeBytes).toBe(view.computer.host!.disk_free_bytes);
+    expect(fallback.supportedFormats).toEqual(["gguf"]);
 
     const probeHost: CustomModelProbeHost = {
       arch: "arm64",
       disk_free_bytes: gb(120),
-      engine_download_bytes: gb(0.4),
+      engine_download_bytes: gb(0.2),
       platform: "darwin",
-      pool_hard_ceiling_bytes: gb(16),
-      pool_soft_budget_bytes: gb(12.5),
-      pool_total_bytes: gb(16),
-      supported_formats: ["gguf"],
+      supported_formats: ["mlx", "gguf"],
     };
-    const fromProbe = deriveHostMemoryProfile(mac24, probeHost);
-    expect(fromProbe.memoryGb).toBe(16);
-    expect(fromProbe.tier?.rangeLabel).toBe("4B–14B");
+    const fromProbe = deriveHostMemoryProfile(view, probeHost);
     expect(fromProbe.diskFreeBytes).toBe(gb(120));
-    expect(fromProbe.engineDownloadBytes).toBe(gb(0.4));
-
-    // Multi-GPU hosts match local-models-rules.maxHardwareCapacity (Math.max,
-    // never summing separate pools).
-    const dualGpu8 = deriveHostMemoryProfile(
-      labView({ pools: [gpuPool(0, 8), gpuPool(1, 8)] }),
-    );
-    expect(dualGpu8.memoryGb).toBe(8);
-  });
-});
-
-describe("parseModelParamSize and estimateQ4DownloadBytes", () => {
-  it("parses dense, sub-billion, and MoE parameter counts while leaving active-per-expert tags unguessed", () => {
-    expect(parseModelParamSize("Qwen3-14B-GGUF")).toEqual({
-      isMoe: false,
-      totalBillions: 14,
-    });
-    expect(parseModelParamSize("Qwen3-0.6B-GGUF")).toEqual({
-      isMoe: false,
-      totalBillions: 0.6,
-    });
-    expect(parseModelParamSize("SmolLM2-135M-Instruct-GGUF")).toEqual({
-      isMoe: false,
-      totalBillions: 0.135,
-    });
-    expect(parseModelParamSize("Qwen3-30B-A3B-GGUF")).toEqual({
-      activeBillions: 3,
-      isMoe: true,
-      totalBillions: 30,
-    });
-    expect(parseModelParamSize("Mixtral-8x7B-Instruct-v0.1-GGUF")).toEqual({
-      activeBillions: 14,
-      isMoe: true,
-      totalBillions: 56,
-    });
-    expect(
-      parseModelParamSize("unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF"),
-    ).toBeNull();
-    expect(parseModelParamSize("bartowski/DeepSeek-V3-GGUF")).toBeNull();
-    expect(parseModelParamSize("Custom Model", 8)).toEqual({
-      isMoe: false,
-      totalBillions: 8,
-    });
-    expect(estimateQ4DownloadBytes(14)).toBeGreaterThan(gb(8));
+    expect(fromProbe.engineDownloadBytes).toBe(gb(0.2));
+    expect(fromProbe.supportedFormats).toEqual(["mlx", "gguf"]);
   });
 });
 
 describe("rankSearchResults", () => {
-  it("sorts Best match first, demotes very small models, and collapses oversized models on a 24 GB host", () => {
-    const host24 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 24)] }),
-    );
-    const results: CustomModelSearchResultItem[] = [
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(43) },
-        downloads: 500_000,
-        repo_id: "unsloth/Qwen3-72B-GGUF",
-        title: "Qwen3 72B GGUF",
-      }),
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(0.5) },
-        downloads: 900_000,
-        repo_id: "unsloth/Qwen3-0.6B-GGUF",
-        title: "Qwen3 0.6B GGUF",
-      }),
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(9.0) },
-        downloads: 400_000,
-        repo_id: "unsloth/Qwen3-14B-GGUF",
-        title: "Qwen3 14B GGUF",
-      }),
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(5.2) },
-        downloads: 300_000,
-        repo_id: "unsloth/Qwen3-8B-GGUF",
-        title: "Qwen3 8B GGUF",
-      }),
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(18.5) },
-        downloads: 350_000,
-        repo_id: "unsloth/Qwen3-30B-A3B-GGUF",
-        title: "Qwen3 30B-A3B GGUF",
-      }),
-      makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(130) },
-        downloads: 600_000,
-        repo_id: "unsloth/Qwen3-235B-A22B-GGUF",
-        title: "Qwen3 235B-A22B GGUF",
-      }),
+  it("filters incompatible repos and ranks by real downloads and quantizer reputation without guessing sizes", () => {
+    const results = rankSearchResults([
       makeSearchItem({
         compatible: false,
-        incompatibility_code: "NO_GGUF",
-        repo_id: "Qwen/Qwen3-14B",
-        title: "Qwen3 14B",
+        downloads: 9_000_000,
+        incompatibility_code: "mlx_unsupported",
+        repo_id: "mlx-community/Qwen3-14B-4bit",
+        title: "Qwen3 14B MLX",
       }),
-    ];
-
-    const ranked = rankSearchResults(results, host24);
-    expect(
-      ranked.visible.map((entry) => [entry.displayName, entry.verdict]),
-    ).toEqual([
-      ["Qwen3 14B", "best"],
-      ["Qwen3 8B", "good"],
-      ["Qwen3 30B-A3B", "tight"],
-      ["Qwen3 0.6B", "too_small"],
-    ]);
-    expect(ranked.tooLarge.map((entry) => entry.displayName)).toEqual([
-      "Qwen3 235B-A22B",
-      "Qwen3 72B",
-    ]);
-    // Incompatible non-GGUF items are hidden from community search rows.
-    expect(
-      [...ranked.visible, ...ranked.tooLarge].some(
-        (entry) => entry.item.repo_id === "Qwen/Qwen3-14B",
-      ),
-    ).toBe(false);
-  });
-
-  it("classifies 4B models as best match on an 8 GB GPU laptop", () => {
-    const host8 = deriveHostMemoryProfile(labView({ pools: [gpuPool(0, 8)] }));
-    const entry = classifySearchItem(
       makeSearchItem({
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(2.6) },
-        repo_id: "unsloth/Qwen3-4B-GGUF",
-        title: "Qwen3 4B",
+        downloads: 120_000,
+        owner: "random-user",
+        repo_id: "random-user/Qwen3-14B-GGUF",
+        title: "Qwen3-14B-GGUF",
       }),
-      host8,
-    );
-    expect(entry.verdict).toBe("best");
-  });
-
-  it("keeps unmeasured repos like Llama-4-Scout-17B-16E and DeepSeek-V3 below confirmed fits without guessing sizes", () => {
-    const host24 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 24)] }),
-    );
-    const ranked = rankSearchResults(
-      [
-        makeSearchItem({
-          downloads: 900_000,
-          repo_id: "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
-          title: "Llama 4 Scout 17B-16E Instruct GGUF",
-        }),
-        makeSearchItem({
-          downloads: 800_000,
-          repo_id: "bartowski/DeepSeek-V3-GGUF",
-          title: "DeepSeek V3 GGUF",
-        }),
-        makeSearchItem({
-          default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(5.2) },
-          downloads: 100_000,
-          repo_id: "unsloth/Qwen3-8B-GGUF",
-          title: "Qwen3 8B GGUF",
-        }),
-        makeSearchItem({
-          default_quant: {
-            id: "q4_k_m",
-            label: "Q4_K_M",
-            size_bytes: gb(18.5),
-          },
-          downloads: 90_000,
-          repo_id: "unsloth/Qwen3-30B-A3B-GGUF",
-          title: "Qwen3 30B-A3B GGUF",
-        }),
-      ],
-      host24,
-    );
-    expect(ranked.visible.map((entry) => entry.displayName)).toEqual([
-      "Qwen3 8B",
-      "Qwen3 30B-A3B",
-      "Llama 4 Scout 17B-16E Instruct",
-      "DeepSeek V3",
+      makeSearchItem({
+        downloads: 120_000,
+        owner: "unsloth",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        title: "Qwen3-14B-GGUF",
+      }),
+      makeSearchItem({
+        downloads: 800_000,
+        owner: "bartowski",
+        repo_id: "bartowski/Qwen3-72B-GGUF",
+        title: "Qwen3-72B-GGUF",
+      }),
     ]);
-    expect(ranked.visible[2]?.estimatedBytes).toBeUndefined();
-    expect(ranked.visible[2]?.verdict).toBe("good");
-    expect(ranked.visible[3]?.estimatedBytes).toBeUndefined();
-  });
 
-  it("reports estimatedMemoryBytes (not download bytes) on folded too-large search rows", () => {
-    const host16 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 16)] }),
-    );
-    const entry = classifySearchItem(
-      makeSearchItem({
-        repo_id: "unsloth/Mistral-Small-24B-Instruct-GGUF",
-        title: "Mistral Small 24B Instruct GGUF",
-      }),
-      host16,
-    );
-    expect(entry.verdict).toBe("blocked");
-    expect(entry.blockReason).toBe("too_large");
-    expect(entry.estimatedBytes).toBeLessThan(gb(16));
-    expect(entry.estimatedMemoryBytes).toBeGreaterThan(gb(17.6));
-  });
-
-  it("does not hard-block 235B MoE models on 256 GB workstations when estimated memory fits", () => {
-    const host256 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 256)] }),
-    );
-    const entry = classifySearchItem(
-      makeSearchItem({
-        repo_id: "unsloth/Qwen3-235B-A22B-GGUF",
-        title: "Qwen3 235B-A22B GGUF",
-      }),
-      host256,
-    );
-    expect(entry.verdict).toBe("best");
-    expect(entry.blockReason).toBeUndefined();
+    expect(results.map((entry) => entry.item.repo_id)).toEqual([
+      "bartowski/Qwen3-72B-GGUF",
+      "unsloth/Qwen3-14B-GGUF",
+      "random-user/Qwen3-14B-GGUF",
+    ]);
+    expect(results.map((entry) => entry.displayName)).toEqual([
+      "Qwen3-72B",
+      "Qwen3-14B",
+      "Qwen3-14B",
+    ]);
   });
 });
 
-describe("selectBestQuantVariant and evaluateProbedVariant", () => {
-  const variants: CustomModelQuantVariant[] = [
-    makeVariant({
-      id: "q2_k",
-      label: "Q2_K",
-      quant: "Q2_K",
-      total_download_bytes: gb(5.5),
-    }),
-    makeVariant({
-      id: "q4_k_m",
-      label: "Q4_K_M",
-      quant: "Q4_K_M",
-      total_download_bytes: gb(9.0),
-    }),
-    makeVariant({
-      id: "q6_k",
-      label: "Q6_K",
-      quant: "Q6_K",
-      total_download_bytes: gb(12.2),
-    }),
-    makeVariant({
-      id: "q8_0",
-      label: "Q8_0",
-      quant: "Q8_0",
-      total_download_bytes: gb(15.2),
-    }),
-    makeVariant({
-      id: "f16",
-      label: "F16",
-      quant: "F16",
-      total_download_bytes: gb(28.0),
-    }),
-  ];
+describe("selectBestQuantVariant & evaluateProbedVariant", () => {
+  const host = deriveHostMemoryProfile(macView());
 
   it("honors Computer recommended_variant_id and memory_status directly without overriding comfortable variants", () => {
-    const host16 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 16)] }),
-    );
-    const variantsFor16 = variants.map((variant) => ({
-      ...variant,
-      memory_status:
-        variant.id === "q2_k" || variant.id === "q4_k_m"
-          ? ("comfortable" as const)
-          : variant.id === "q6_k"
-            ? ("tight" as const)
-            : ("exceeds" as const),
-    }));
-    expect(selectBestQuantVariant(variantsFor16, host16)?.id).toBe("q4_k_m");
-
-    const host32 = deriveHostMemoryProfile(
-      macView({ pools: [memoryPool("unified", 32)] }),
-    );
-    expect(selectBestQuantVariant(variants, host32)?.id).toBe("q8_0");
-    expect(
-      selectBestQuantVariant(variants, host32, {
-        recommendedVariantId: "q4_k_m",
-      })?.id,
-    ).toBe("q4_k_m");
-
-    // Never override Computer-reported memory_status: "comfortable" (e.g.
-    // 8 GB GPU + 32 GB RAM offload where probe.host omits pool_total_bytes).
-    const host8Gpu = deriveHostMemoryProfile(
-      labView({ pools: [gpuPool(0, 8)] }),
-    );
-    const offloadedComfortable = makeVariant({
-      estimated_memory_bytes: gb(10),
-      id: "offload-q4",
+    const q4 = makeVariant({
+      id: "q4_k_m",
       label: "Q4_K_M",
       memory_status: "comfortable",
       quant: "Q4_K_M",
-      total_download_bytes: gb(8),
+      total_download_bytes: gb(9.0),
     });
+    const q8 = makeVariant({
+      id: "q8_0",
+      label: "Q8_0",
+      memory_status: "comfortable",
+      quant: "Q8_0",
+      total_download_bytes: gb(15.2),
+    });
+    const fp16 = makeVariant({
+      id: "fp16",
+      label: "FP16",
+      memory_status: "comfortable",
+      quant: "FP16",
+      total_download_bytes: gb(28.0),
+    });
+
     expect(
-      selectBestQuantVariant([offloadedComfortable], host8Gpu, {
-        recommendedVariantId: "offload-q4",
+      selectBestQuantVariant([q4, q8, fp16], host, {
+        recommendedVariantId: "q4_k_m",
       })?.id,
-    ).toBe("offload-q4");
+    ).toBe("q4_k_m");
+    expect(selectBestQuantVariant([q4, q8, fp16], host)?.id).toBe("q8_0");
     expect(
-      evaluateProbedVariant({
-        host: host8Gpu,
-        variant: offloadedComfortable,
+      selectBestQuantVariant([q4, q8, fp16], host, {
+        matchedFileName: "q4_k_m.gguf",
+      })?.id,
+    ).toBe("q4_k_m");
+    expect(sortVariantsSmallestFirst([fp16, q8, q4]).map((v) => v.id)).toEqual([
+      "q4_k_m",
+      "q8_0",
+      "fp16",
+    ]);
+  });
+
+  it("falls back to tight and then smallest variant when Computer reports tight or exceeds", () => {
+    const smallExceeds = makeVariant({
+      id: "q2_k",
+      label: "Q2_K",
+      memory_status: "exceeds",
+      quant: "Q2_K",
+      total_download_bytes: gb(28),
+    });
+    const hugeExceeds = makeVariant({
+      id: "q8_0",
+      label: "Q8_0",
+      memory_status: "exceeds",
+      quant: "Q8_0",
+      total_download_bytes: gb(75),
+    });
+    const tight = makeVariant({
+      id: "q4_k_m",
+      label: "Q4_K_M",
+      memory_status: "tight",
+      quant: "Q4_K_M",
+      total_download_bytes: gb(19.5),
+    });
+
+    expect(selectBestQuantVariant([hugeExceeds, tight], host)?.id).toBe(
+      "q4_k_m",
+    );
+    expect(selectBestQuantVariant([hugeExceeds, smallExceeds], host)?.id).toBe(
+      "q2_k",
+    );
+  });
+
+  it("evaluates good, tight, and blocked guardrail states directly from Kit verdicts", () => {
+    const good = evaluateProbedVariant({
+      host,
+      variant: makeVariant({
+        id: "q4_k_m",
+        label: "Q4_K_M",
+        memory_status: "comfortable",
+        quant: "Q4_K_M",
+        total_download_bytes: gb(9.0),
       }),
-    ).toMatchObject({
+    });
+    expect(good).toMatchObject({
       acceptedRisk: false,
       canDownload: true,
       verdict: "good",
     });
 
-    expect(
-      selectBestQuantVariant(variants, host32, {
-        matchedFileName: "q6_k.gguf",
-      })?.id,
-    ).toBe("q6_k");
-
-    expect(sortVariantsSmallestFirst(variants).map((v) => v.id)).toEqual([
-      "q2_k",
-      "q4_k_m",
-      "q6_k",
-      "q8_0",
-      "f16",
-    ]);
-  });
-
-  it("falls back to tight and then smallest variant when Computer reports tight or exceeds", () => {
-    const host8 = deriveHostMemoryProfile(labView({ pools: [gpuPool(0, 8)] }));
-    const tightOnly = variants.map((variant) => ({
-      ...variant,
-      memory_status:
-        variant.id === "q2_k" ? ("tight" as const) : ("exceeds" as const),
-    }));
-    expect(selectBestQuantVariant(tightOnly, host8)?.id).toBe("q2_k");
-
-    const host4 = deriveHostMemoryProfile(labView({ pools: [gpuPool(0, 4)] }));
-    const allExceed = variants.map((variant) => ({
-      ...variant,
-      memory_status: "exceeds" as const,
-    }));
-    expect(selectBestQuantVariant(allExceed, host4)?.id).toBe("q2_k");
-  });
-
-  it("evaluates all four guardrail states accurately", () => {
-    const host24 = deriveHostMemoryProfile(
-      macView({
-        computer: {
-          ...macView().computer,
-          host: { ...macView().computer.host!, disk_free_bytes: gb(100) },
-        },
-        pools: [memoryPool("unified", 24)],
-      }),
-    );
-
-    const good = evaluateProbedVariant({
-      host: host24,
-      variant: variants[1]!, // 9 GB @ 4.5 bpw -> ~17B weights, ~11.6 GB mem
-    });
-    expect(good).toMatchObject({
-      acceptedRisk: false,
-      canDownload: true,
-      verdict: "best",
-    });
-
-    const tooSmall = evaluateProbedVariant({
-      host: host24,
-      variant: makeVariant({
-        id: "smol-q4",
-        label: "Q4_K_M",
-        quant: "Q4_K_M",
-        total_download_bytes: gb(0.1),
-      }),
-    });
-    expect(tooSmall).toMatchObject({
-      acceptedRisk: false,
-      canDownload: true,
-      sweetSpotRange: "14B–32B",
-      verdict: "too_small",
-    });
-
     const tight = evaluateProbedVariant({
-      host: host24,
+      host,
       variant: makeVariant({
-        estimated_memory_bytes: gb(21.5),
-        id: "q32-q4",
-        label: "Q4_K_M",
+        id: "q6_k",
+        label: "Q6_K",
         memory_status: "tight",
-        quant: "Q4_K_M",
-        total_download_bytes: gb(19.8),
+        quant: "Q6_K",
+        total_download_bytes: gb(18.0),
       }),
     });
     expect(tight).toMatchObject({
@@ -555,35 +301,31 @@ describe("selectBestQuantVariant and evaluateProbedVariant", () => {
     });
 
     const tooLarge = evaluateProbedVariant({
-      host: host24,
+      host,
       variant: makeVariant({
-        estimated_memory_bytes: gb(42),
-        id: "l70-q4",
+        id: "q4_k_m",
         label: "Q4_K_M",
         memory_status: "exceeds",
         quant: "Q4_K_M",
-        total_download_bytes: gb(39),
+        total_download_bytes: gb(42),
       }),
     });
     expect(tooLarge).toMatchObject({
       blockReason: "too_large",
       canDownload: false,
-      sweetSpotRange: "14B–32B",
       verdict: "blocked",
     });
 
-    const lowDiskHost = deriveHostMemoryProfile(
-      macView({
-        computer: {
-          ...macView().computer,
-          host: { ...macView().computer.host!, disk_free_bytes: gb(5) },
-        },
-        pools: [memoryPool("unified", 24)],
-      }),
-    );
     const noDisk = evaluateProbedVariant({
-      host: lowDiskHost,
-      variant: variants[1]!,
+      host,
+      variant: makeVariant({
+        disk_ok: false,
+        id: "q4_k_m",
+        label: "Q4_K_M",
+        memory_status: "comfortable",
+        quant: "Q4_K_M",
+        total_download_bytes: gb(9.0),
+      }),
     });
     expect(noDisk).toMatchObject({
       blockReason: "disk",
@@ -591,27 +333,16 @@ describe("selectBestQuantVariant and evaluateProbedVariant", () => {
       verdict: "blocked",
     });
 
-    // Never override a Computer-side disk_ok: false refusal even if host disk_free_bytes looks high.
-    const daemonRefusedDisk = evaluateProbedVariant({
-      host: host24,
+    const unsupported = evaluateProbedVariant({
+      architectureSupported: false,
+      host,
       variant: makeVariant({
-        disk_ok: false,
-        id: "refused-disk",
+        id: "q4_k_m",
         label: "Q4_K_M",
+        memory_status: "comfortable",
         quant: "Q4_K_M",
         total_download_bytes: gb(9.0),
       }),
-    });
-    expect(daemonRefusedDisk).toMatchObject({
-      blockReason: "disk",
-      canDownload: false,
-      verdict: "blocked",
-    });
-
-    const unsupported = evaluateProbedVariant({
-      architectureSupported: false,
-      host: host24,
-      variant: variants[1]!,
     });
     expect(unsupported).toMatchObject({
       blockReason: "unsupported",
@@ -621,62 +352,75 @@ describe("selectBestQuantVariant and evaluateProbedVariant", () => {
   });
 });
 
-describe("raw-repo auto-rescue helpers", () => {
-  it("derives clean rescue search query and picks reputable exact-stem GGUF candidate", () => {
-    const probe: CustomModelProbeResponse = {
+describe("raw repo rescue", () => {
+  it("picks reputable exact-stem GGUF candidate and refuses partial-match model swaps", () => {
+    const probe = {
       outcome: "incompatible",
       reason: "raw_safetensors",
-      repo_id: "Qwen/Qwen3-14B",
-    };
-    expect(deriveRescueSearchQuery(probe)).toBe("Qwen3-14B");
+      repo_id: "Qwen/Qwen3.5-9B",
+    } satisfies CustomModelProbeResponse;
+    expect(deriveRescueSearchQuery(probe)).toBe("Qwen3.5-9B");
 
-    const picked = pickGgufRescueCandidate(
-      [
-        makeSearchItem({
-          downloads: 800_000,
-          owner: "random-user",
-          repo_id: "random-user/Qwen3-14B-Coder-GGUF",
-          title: "Qwen3-14B-Coder-GGUF",
-        }),
-        makeSearchItem({
-          downloads: 400_000,
-          owner: "bartowski",
-          repo_id: "bartowski/Qwen3-14B-GGUF",
-          title: "Qwen3-14B-GGUF",
-        }),
-        makeSearchItem({
-          downloads: 500_000,
-          owner: "unsloth",
-          repo_id: "unsloth/Qwen3-14B-GGUF",
-          title: "Qwen3-14B-GGUF",
-        }),
-      ],
-      "Qwen/Qwen3-14B",
-      "Qwen3-14B",
-    );
-    expect(picked?.repo_id).toBe("unsloth/Qwen3-14B-GGUF");
-
+    // Partial match (`Qwen3.5-9B-Coder`) MUST be rejected so we never silently
+    // swap a pasted base repo to a different model.
     expect(
       pickGgufRescueCandidate(
         [
           makeSearchItem({
+            downloads: 500_000,
             owner: "unsloth",
-            repo_id: "unsloth/Completely-Unrelated-8B-GGUF",
-            title: "Completely-Unrelated-8B-GGUF",
+            repo_id: "unsloth/Qwen3.5-9B-Coder-GGUF",
+            title: "Qwen3.5-9B-Coder-GGUF",
+          }),
+          makeSearchItem({
+            downloads: 400_000,
+            owner: "bartowski",
+            repo_id: "bartowski/Qwen3.5-9B-Instruct-GGUF",
+            title: "Qwen3.5-9B-Instruct-GGUF",
           }),
         ],
-        "Qwen/Qwen3-14B",
-        "Qwen3-14B",
+        "Qwen/Qwen3.5-9B",
+        "Qwen3.5-9B",
       ),
     ).toBeNull();
-  });
 
+    // Exact stem match from a reputable quantizer succeeds.
+    const exact = pickGgufRescueCandidate(
+      [
+        makeSearchItem({
+          downloads: 900_000,
+          owner: "unsloth",
+          repo_id: "unsloth/Qwen3.5-9B-Coder-GGUF",
+          title: "Qwen3.5-9B-Coder-GGUF",
+        }),
+        makeSearchItem({
+          downloads: 300_000,
+          owner: "random-user",
+          repo_id: "random-user/Qwen3.5-9B-GGUF",
+          title: "Qwen3.5-9B-GGUF",
+        }),
+        makeSearchItem({
+          downloads: 200_000,
+          owner: "unsloth",
+          repo_id: "unsloth/Qwen3.5-9B-GGUF",
+          title: "Qwen3.5-9B-GGUF",
+        }),
+      ],
+      "Qwen/Qwen3.5-9B",
+      "Qwen3.5-9B",
+    );
+    expect(exact?.repo_id).toBe("unsloth/Qwen3.5-9B-GGUF");
+  });
+});
+
+describe("formatting & error helpers", () => {
   it("cleans repo suffixes, compacts counts, and detects custom unsupported errors", () => {
     expect(cleanRepoDisplayName("Qwen3-14B-GGUF")).toBe("Qwen3-14B");
-    expect(cleanRepoDisplayName("Gemma-3-4B-MLX-4bit")).toBe("Gemma-3-4B");
-    expect(formatCompactCount(12_100_000)).toBe("12.1M");
+    expect(cleanRepoDisplayName("Llama-3-8B-MLX-4bit")).toBe("Llama-3-8B");
+    expect(formatCompactCount(12_340_000)).toBe("12.3M");
     expect(formatCompactCount(184_000)).toBe("184K");
-    expect(formatCompactCount(2_500)).toBe("2.5K");
+    expect(formatCompactCount(3_400)).toBe("3.4K");
+    expect(formatCompactCount(42)).toBe("42");
     expect(
       isCustomUnsupportedError(
         new TeamHubError({
@@ -686,6 +430,14 @@ describe("raw-repo auto-rescue helpers", () => {
         }),
       ),
     ).toBe(true);
-    expect(isCustomUnsupportedError(new Error("other"))).toBe(false);
+    expect(
+      isCustomUnsupportedError(
+        new TeamHubError({
+          code: "INTERNAL_ERROR",
+          message: "boom",
+          status: 500,
+        }),
+      ),
+    ).toBe(false);
   });
 });

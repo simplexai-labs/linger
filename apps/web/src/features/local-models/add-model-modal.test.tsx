@@ -5,7 +5,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -111,7 +110,7 @@ function probeReady(
 function setupModal(options?: {
   initialInput?: string;
   offline?: boolean;
-  onDownload?: (body: CustomModelDownloadInput) => Response;
+  onDownload?: (body: CustomModelDownloadInput) => Response | Promise<Response>;
   onProbe?: (
     body: CustomModelProbeRequest,
     signal: AbortSignal,
@@ -191,11 +190,10 @@ afterEach(() => {
 });
 
 describe("AddModelModal", () => {
-  it("ranks community search by hardware fit, collapses oversized models, and auto-downloads on good silent probe", async () => {
+  it("shows popularity-sorted search results without guessed sizes, probes oversized models on click, and auto-downloads on good probe", async () => {
     const items: CustomModelSearchResultItem[] = [
       {
         compatible: true,
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(0.5) },
         downloads: 900_000,
         format: "gguf",
         gated: false,
@@ -208,7 +206,6 @@ describe("AddModelModal", () => {
       },
       {
         compatible: true,
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(9.0) },
         downloads: 400_000,
         format: "gguf",
         gated: false,
@@ -221,7 +218,6 @@ describe("AddModelModal", () => {
       },
       {
         compatible: true,
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(43) },
         downloads: 500_000,
         format: "gguf",
         gated: false,
@@ -231,19 +227,6 @@ describe("AddModelModal", () => {
         repo_id: "unsloth/Qwen3-72B-GGUF",
         title: "Qwen3 72B GGUF",
         url: "https://huggingface.co/unsloth/Qwen3-72B-GGUF",
-      },
-      {
-        compatible: true,
-        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(130) },
-        downloads: 600_000,
-        format: "gguf",
-        gated: false,
-        hub: "huggingface",
-        likes: 5_400,
-        owner: "unsloth",
-        repo_id: "unsloth/Qwen3-235B-A22B-GGUF",
-        title: "Qwen3 235B-A22B GGUF",
-        url: "https://huggingface.co/unsloth/Qwen3-235B-A22B-GGUF",
       },
     ];
 
@@ -277,31 +260,19 @@ describe("AddModelModal", () => {
       onSearch: () => Response.json({ results: items, warnings: [] }),
     });
 
-    // No token input or jargon filters in default state.
+    // No token input, guessed GB sizes, Best match pill, or fake Too large fold.
     expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument();
 
     const resultsBox = await screen.findByText("Qwen3 14B");
     expect(resultsBox).toBeVisible();
-    expect(screen.getByText("Best match")).toBeVisible();
-    expect(screen.getByText("unsloth · 0.5 GB")).toBeVisible();
-
-    // Oversized models start collapsed behind one disclosure row, and clicking
-    // Check lets the live zero-download probe decide actual fit.
-    const toggle = screen.getByRole("button", {
-      name: /Too large for this computer \(2\)/,
-    });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const tooLargeList = document.querySelector("[data-too-large-list]")!;
+    expect(screen.queryByText("Best match")).not.toBeInTheDocument();
     expect(
-      within(tooLargeList as HTMLElement).getByText("Qwen3 72B"),
-    ).toBeVisible();
-    const check72b = within(tooLargeList as HTMLElement).getByRole("button", {
-      name: "Check Qwen3 72B",
-    });
-    expect(check72b).toBeEnabled();
-    fireEvent.click(check72b);
+      screen.queryByText(/Too large for this computer \(/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("unsloth · 900K downloads")).toBeVisible();
+
+    // Clicking Download on Qwen3 72B runs Kit's live probe and shows real blocked guardrail.
+    fireEvent.click(screen.getByRole("button", { name: "Download Qwen3 72B" }));
     expect(
       await screen.findByText(
         "Too large for this computer. Choose a smaller model.",
@@ -548,6 +519,7 @@ describe("AddModelModal", () => {
     );
 
     expect(await screen.findByText("Qwen3 14B")).toBeVisible();
+    expect(screen.getByText("GGUF build for Qwen/Qwen3-14B")).toBeVisible();
     expect(screen.getByText("Fits this computer")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
@@ -786,6 +758,7 @@ describe("AddModelModal", () => {
     fireEvent.change(input, {
       target: { value: "meta-llama/Llama-3.3-8B-GGUF" },
     });
+    fireEvent.submit(input.closest("form")!);
     const tokenInput = await screen.findByLabelText("Access token");
     fireEvent.change(tokenInput, { target: { value: "hf_shorthand_token" } });
 
@@ -1081,6 +1054,95 @@ describe("AddModelModal", () => {
     await new Promise((r) => window.setTimeout(r, 40));
 
     expect(ctx.downloads).toHaveLength(0);
+    expect(ctx.onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-probe partial owner/repo typing and shows not-found-or-private without demanding a token", async () => {
+    const ctx = setupModal({
+      onProbe: ({ token }) => {
+        if (!token) {
+          return Response.json({
+            access_reason: "not_found_or_private",
+            hub: "huggingface",
+            hub_http_status: 401,
+            outcome: "gated",
+            repo_id: "microsoft/ph",
+          } satisfies CustomModelProbeResponse);
+        }
+        return Response.json(
+          probeReady("microsoft/ph", "Private Model", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(4.0),
+            }),
+          ]),
+        );
+      },
+      onSearch: () => Response.json({ results: [], warnings: [] }),
+    });
+
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, { target: { value: "microsoft/ph" } });
+
+    // Wait past debounce: typing owner/repo must NOT auto-probe.
+    await new Promise((r) => window.setTimeout(r, 340));
+    expect(ctx.probes).toHaveLength(0);
+
+    // Explicit submit probes and renders the clear not-found-or-private message
+    // without immediately showing a token input.
+    fireEvent.submit(input.closest("form")!);
+    expect(
+      await screen.findByText("Repository not found or private"),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument();
+
+    // Private repo owners can still opt into entering a token.
+    fireEvent.click(screen.getByRole("button", { name: "Enter access token" }));
+    const tokenInput = screen.getByLabelText("Access token");
+    fireEvent.change(tokenInput, { target: { value: "hf_private_ok" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Private Model")).toBeVisible();
+  });
+
+  it("resets activeRef on unmount so a late download response cannot call onClose for another dialog", async () => {
+    let resolveDownload: ((res: Response) => void) | undefined;
+    const ctx = setupModal({
+      onDownload: () =>
+        new Promise<Response>((resolve) => {
+          resolveDownload = resolve;
+        }),
+      onProbe: () =>
+        Response.json(
+          probeReady("unsloth/Qwen3-8B-GGUF", "Qwen3 8B", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(5.0),
+            }),
+          ]),
+        ),
+    });
+
+    fireEvent.change(
+      screen.getByLabelText("Search models or paste a model link"),
+      { target: { value: "https://huggingface.co/unsloth/Qwen3-8B-GGUF" } },
+    );
+    await screen.findByText("Qwen3 8B");
+
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(resolveDownload).toBeDefined());
+
+    // User closes the dialog before the download POST resolves.
+    ctx.unmount();
+
+    resolveDownload?.(
+      Response.json({ model_id: "custom.hf.unsloth--qwen3-8b-gguf:q4_k_m" }),
+    );
+    await new Promise((r) => window.setTimeout(r, 40));
+
     expect(ctx.onClose).not.toHaveBeenCalled();
   });
 });

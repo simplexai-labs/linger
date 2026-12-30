@@ -2208,4 +2208,74 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     ]);
     expect(sections.market).toEqual([]);
   });
+
+  it("keeps official Market rows visible when a community model with the same base name is installed, failed, or while official is downloading", () => {
+    const officialCatalog = localModel({
+      group_id: "qwen3.5-9b",
+      id: "qwen3.5-9b:Q4_K_M",
+      name: "Qwen3.5 9B",
+      origin: "curated",
+      state: "absent",
+    });
+    const communityInstalled = localModel({
+      id: "custom.hf.unsloth--qwen3.5-9b-gguf:Q4_K_M",
+      name: "Qwen3.5-9B-GGUF",
+      origin: "custom",
+      state: "idle",
+    });
+
+    const installedSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [modelView(communityInstalled), modelView(officialCatalog)],
+        }),
+      ),
+    );
+    expect(
+      installedSections.myModels.map((g) => g.defaultEntry.model.id),
+    ).toEqual([communityInstalled.id]);
+    expect(
+      installedSections.market.map((g) => g.defaultEntry.model.id),
+    ).toEqual([officialCatalog.id]);
+
+    const communityFailed = localModel({
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "custom.hf.unsloth--qwen3.5-9b-gguf:Q4_K_M",
+      name: "Qwen3.5-9B-GGUF",
+      origin: "custom",
+      state: "failed",
+    });
+    const failedSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [modelView(communityFailed), modelView(officialCatalog)],
+        }),
+      ),
+    );
+    expect(failedSections.market.map((g) => g.defaultEntry.model.id)).toEqual([
+      officialCatalog.id,
+    ]);
+
+    const officialDownloading = localModel({
+      download: { done_bytes: gb(2), step: "download", total_bytes: gb(6) },
+      group_id: "qwen3.5-9b",
+      id: "qwen3.5-9b:Q4_K_M",
+      name: "Qwen3.5 9B",
+      origin: "curated",
+      state: "downloading",
+    });
+    const activeDownloadSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [
+            modelView(communityInstalled),
+            modelView(officialDownloading),
+          ],
+        }),
+      ),
+    );
+    expect(
+      activeDownloadSections.market.map((g) => g.defaultEntry.model.id),
+    ).toEqual([officialDownloading.id]);
+  });
 });
