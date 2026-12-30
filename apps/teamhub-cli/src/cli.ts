@@ -338,6 +338,31 @@ export async function runCli(
         );
         return 0;
       }
+      if (selected!.executeRaw) {
+        return await selected!.executeRaw(input, {
+          client,
+          cwd: dependencies.cwd,
+          env: dependencies.env,
+          stdout: dependencies.stdout,
+          stderr: dependencies.stderr,
+          localPath,
+          stateRoot,
+          fetch: dependencies.fetch,
+          timing: dependencies.timing,
+          target,
+          webAccessConfigPath: webAccessConfigPath(dependencies.env),
+          lookupHost: dependencies.lookupHost,
+          ...(config.identity ? { agentIdentity: config.identity } : {}),
+          agentToken: config.token,
+          ...(config.runId ? { runId: config.runId } : {}),
+          ...(config.scope?.kind === "task" ? { taskId: config.scope.id } : {}),
+          ...(config.scope?.kind === "room"
+            ? { roomId: config.scope.id }
+            : target?.type === "room"
+              ? { roomId: target.id }
+              : {}),
+        });
+      }
       // TeamHub deduplicates a write by this ID. The caller passes the same
       // --operation-id to retry an unknown outcome; otherwise every
       // invocation is a new operation.

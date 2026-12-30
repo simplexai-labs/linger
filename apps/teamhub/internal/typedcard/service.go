@@ -10,18 +10,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/secretbox"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
+// Sentinel errors returned by typed card operations.
 var (
-	ErrNotFound             = errors.New("typed card source not found")
-	ErrForbidden            = errors.New("typed card decision forbidden")
-	ErrInvalid              = errors.New("typed card command invalid")
-	ErrConflict             = errors.New("typed card state conflict")
-	ErrIdempotencyConflict  = errors.New("typed card idempotency key reused")
-	ErrRuntimeModelRequired = errors.New("typed card runtime model required")
+	ErrNotFound                 = errors.New("typed card source not found")
+	ErrForbidden                = errors.New("typed card decision forbidden")
+	ErrInvalid                  = errors.New("typed card command invalid")
+	ErrConflict                 = errors.New("typed card state conflict")
+	ErrExpired                  = errors.New("typed card decision expired")
+	ErrSecretStorageUnavailable = errors.New("secret encryption storage is unavailable")
+	ErrIdempotencyConflict      = errors.New("typed card idempotency key reused")
+	ErrRuntimeModelRequired     = errors.New("typed card runtime model required")
 	// ErrAssigneeNotMember is the ErrInvalid a caller can name: the card's
-	// assignee is not a human member of its Room.
+	// assignee is not a human Room member.
 	ErrAssigneeNotMember = fmt.Errorf("%w: assignee is not a human Room member", ErrInvalid)
 )
 
@@ -32,6 +36,7 @@ type CreateResult struct {
 	Replay     bool
 	MessageID  string
 	DecisionID string
+	ExpiresAt  *time.Time
 }
 
 type Service struct {
@@ -39,6 +44,7 @@ type Service struct {
 	connections            ConnectionAuthorizer
 	browserSkipper         BrowserConnectionSkipper
 	browserTakeoverSettler BrowserTakeoverSettler
+	secretBox              *secretbox.Box
 	// onboardingHandoff and onboardingConnections tell AnotherMe what its
 	// setup cards collected; the app installs them.
 	onboardingHandoff         OnboardingHandoffWriter
@@ -50,6 +56,12 @@ type Service struct {
 
 func New(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
+}
+
+// SetSecretBox installs the AES-256-GCM box used to seal burn-on-read
+// ephemeral secrets submitted for secret_input cards.
+func (s *Service) SetSecretBox(box *secretbox.Box) {
+	s.secretBox = box
 }
 
 func (s *Service) HydrateCard(ctx context.Context, messageID string) (json.RawMessage, bool, error) {

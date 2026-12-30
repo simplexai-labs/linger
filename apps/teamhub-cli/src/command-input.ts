@@ -109,6 +109,7 @@ export function parseArguments(
 ): CommandArguments {
   const options: Record<string, string[]> = Object.create(null);
   const positionals: string[] = [];
+  let afterDoubleDash: string[] | undefined;
   const ordered: { name: string; value: string }[] = [];
   let literal = false;
   let stdin = false;
@@ -116,9 +117,15 @@ export function parseArguments(
     const token = args[index]!;
     if (!literal && token === "--") {
       literal = true;
+      afterDoubleDash = [];
       continue;
     }
-    if (literal || !token.startsWith("-")) {
+    if (literal) {
+      positionals.push(token);
+      afterDoubleDash!.push(token);
+      continue;
+    }
+    if (!token.startsWith("-")) {
       positionals.push(token);
       continue;
     }
@@ -184,7 +191,12 @@ export function parseArguments(
     (options[name] ??= []).push(value);
     ordered.push({ name, value });
   }
-  return { options, positionals, ordered };
+  return {
+    options,
+    positionals,
+    ordered,
+    ...(afterDoubleDash !== undefined ? { afterDoubleDash } : {}),
+  };
 }
 
 /**

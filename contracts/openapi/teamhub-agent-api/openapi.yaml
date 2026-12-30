@@ -1076,6 +1076,82 @@ paths:
           $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
         default:
           $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+  /api/agent/v1/secret-requests:
+    post:
+      tags: [Agent Business API]
+      operationId: createAgentSecretRequest
+      summary: Post a burn-on-read secret_input decision card for the Agent's sponsor
+      description: >-
+        Resolves the Agent from its Bearer credential and posts a secret_input
+        decision card in its Context Room (or Thread, or the sponsor's
+        confirmation Room when invoked from a delegated Task). When the sponsor
+        submits the secret out-of-band, TeamHub seals it at rest and wakes the
+        Agent with only an opaque secret_id handle.
+      security:
+        - agentBearer: []
+      x-deadline-ms: 10000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-collaboration.yaml#/components/schemas/AgentSecretRequestCreateRequest"
+      responses:
+        "200":
+          description: The secret_input card is posted and waiting for the sponsor.
+          content:
+            application/json:
+              schema:
+                $ref: "../components/agent-collaboration.yaml#/components/schemas/AgentSecretRequestCreateResponse"
+        "400":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+        "403":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+        "409":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Conflict"
+        "503":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
+        default:
+          $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+  /api/agent/v1/secrets/{secretId}/redeem:
+    parameters:
+      - name: secretId
+        in: path
+        required: true
+        description: Opaque ephemeral secret identifier returned when the sponsor submitted the card.
+        schema:
+          $ref: "../components/common.yaml#/components/schemas/Id"
+    post:
+      tags: [Agent Business API]
+      operationId: redeemAgentSecret
+      summary: Atomically redeem and burn a one-time ephemeral secret
+      description: >-
+        Verifies the caller matches the requesting Agent's tenant, actor, and
+        (when present) AlterEgo Task ID, then atomically clears the stored
+        ciphertext and returns the plaintext once with Cache-Control: no-store.
+        Missing, unauthorized, already-consumed, or expired secrets return 404.
+      security:
+        - agentBearer: []
+      x-deadline-ms: 10000
+      responses:
+        "200":
+          description: The one-time decrypted secret.
+          content:
+            application/json:
+              schema:
+                $ref: "../components/agent-collaboration.yaml#/components/schemas/AgentSecretRedeemResponse"
+        "401":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+        "403":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+        "404":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/NotFound"
+        "503":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
+        default:
+          $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
   /api/agent/v1/team-md:
     post:
       tags: [Agent Business API]

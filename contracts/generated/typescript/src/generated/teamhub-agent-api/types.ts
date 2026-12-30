@@ -863,6 +863,49 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/secret-requests": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Post a burn-on-read secret_input decision card for the Agent's sponsor
+     * @description Resolves the Agent from its Bearer credential and posts a secret_input decision card in its Context Room (or Thread, or the sponsor's confirmation Room when invoked from a delegated Task). When the sponsor submits the secret out-of-band, TeamHub seals it at rest and wakes the Agent with only an opaque secret_id handle.
+     */
+    post: operations["createAgentSecretRequest"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/secrets/{secretId}/redeem": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Opaque ephemeral secret identifier returned when the sponsor submitted the card. */
+        secretId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Atomically redeem and burn a one-time ephemeral secret
+     * @description Verifies the caller matches the requesting Agent's tenant, actor, and (when present) AlterEgo Task ID, then atomically clears the stored ciphertext and returns the plaintext once with Cache-Control: no-store. Missing, unauthorized, already-consumed, or expired secrets return 404.
+     */
+    post: operations["redeemAgentSecret"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/team-md": {
     parameters: {
       query?: never;
@@ -2934,6 +2977,32 @@ export interface components {
       /** @enum {string} */
       status: "pending";
     };
+    /** @description Request a burn-on-read secret from the Agent's sponsor via a secret_input decision card in the active Room (or a Thread of it, or the sponsor's confirmation Room when running in a delegated Task). */
+    AgentSecretRequestCreateRequest: {
+      invocation_id: components["schemas"]["AgentInvocationId"];
+      thread_id?: components["schemas"]["Id"];
+      title: string;
+      purpose: string;
+      field_label: string;
+      target?: string;
+      placeholder?: string;
+      ttl_seconds?: number;
+    };
+    AgentSecretRequestCreateResponse: {
+      interaction_id: components["schemas"]["Id"];
+      message_id: components["schemas"]["Id"];
+      room_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      status: "pending";
+      expires_at: components["schemas"]["Timestamp"];
+    };
+    /** @description One-time decrypted secret returned exclusively to the requesting Agent (and originating Task when applicable). The stored ciphertext is burned atomically on read. */
+    AgentSecretRedeemResponse: {
+      secret_id: components["schemas"]["Id"];
+      decision_id: components["schemas"]["Id"];
+      secret: string;
+      expires_at: components["schemas"]["Timestamp"];
+    };
     /** @description Infrastructure-owned active Run provenance plus one complete teamMD collaboration protocol document. TeamHub parses and validates the content, stores it as the owning Room's team.md, which Agents read through teamhub room protocol, and notifies every declared participant except the publishing Agent, including a separately appointed Orchestrator. TeamHub rejects the whole submission when any rule fails. */
     AgentCreateTeamMdRequest: {
       invocation_id: components["schemas"]["AgentInvocationId"];
@@ -4915,6 +4984,64 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  createAgentSecretRequest: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AgentSecretRequestCreateRequest"];
+      };
+    };
+    responses: {
+      /** @description The secret_input card is posted and waiting for the sponsor. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentSecretRequestCreateResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  redeemAgentSecret: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Opaque ephemeral secret identifier returned when the sponsor submitted the card. */
+        secretId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The one-time decrypted secret. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentSecretRedeemResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
       503: components["responses"]["ServiceUnavailable"];
       default: components["responses"]["InternalError"];
     };

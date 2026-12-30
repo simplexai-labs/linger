@@ -259,6 +259,16 @@ export const cardsMessages = defineMessages("cards", {
   webSiteAuthAllowedOnce: "Allowed {site} for 1 hour",
   webSiteAuthAlwaysAllowed: "Always allowed for {site}",
 
+  // Burn-on-read secret input card.
+  labelSecretInput: "Secret input requested",
+  secretTarget: "Target",
+  secretEphemeralHint: "Burned on first use · not saved in chat",
+  enterSecret: "Paste secret…",
+  submitSecret: "Submit",
+  submittingSecret: "Submitting…",
+  secretSubmitted: "Submitted securely",
+  receiptSecretSubmitted: "Submitted {title}",
+
   // A system permission of a Computer.
   declineRequest: "Decline request",
   permissionHint: "Continues when all permissions are granted",

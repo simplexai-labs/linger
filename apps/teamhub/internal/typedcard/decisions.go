@@ -49,6 +49,7 @@ const (
 	DecisionKindSearchKey             = "search_key"
 	DecisionKindWebSiteAuth           = "web_site_auth"
 	DecisionKindBrowserTakeover       = "browser_takeover"
+	DecisionKindSecretInput           = "secret_input"
 
 	// OutcomeCodeWithdrawnByAgent marks an expired decision card that its
 	// requesting Agent explicitly withdrew before a Human decided it.
@@ -100,6 +101,7 @@ type DecisionCommand struct {
 	ComputerPermission *ComputerPermissionDecision
 	SearchKey          *SearchKeyDecision
 	WebSiteAuth        *WebSiteAuthDecision
+	SecretInput        *SecretInputDecision
 }
 
 // decisionDraft is a command's card before it is stored.
@@ -121,7 +123,7 @@ func (command DecisionCommand) draft() (decisionDraft, error) {
 	for _, present := range []bool{command.ConnectorWrite != nil, command.AgentChange != nil, command.Question != nil,
 		command.RuntimePermission != nil, command.ConnectionAuth != nil, command.ProviderKey != nil,
 		command.BrowserConnection != nil, command.ComputerPermission != nil, command.SearchKey != nil,
-		command.WebSiteAuth != nil} {
+		command.WebSiteAuth != nil, command.SecretInput != nil} {
 		if present {
 			set++
 		}
@@ -165,6 +167,8 @@ func (command DecisionCommand) draft() (decisionDraft, error) {
 		return command.SearchKey.draft()
 	case command.WebSiteAuth != nil:
 		return command.WebSiteAuth.draft()
+	case command.SecretInput != nil:
+		return command.SecretInput.draft()
 	default:
 		permission := command.RuntimePermission
 		if permission.ContextKey == "" || permission.ActionDigest == "" || len(permission.Runtime) == 0 || strings.TrimSpace(permission.Card.Title) == "" {
@@ -249,7 +253,7 @@ func (s *Service) CreateDecision(
 			command.AlterEgoTaskID = ref.TaskID
 		}
 	}
-	if command.AlterEgoTaskID != "" && !draft.connection {
+	if command.AlterEgoTaskID != "" && !draft.connection && command.SecretInput == nil {
 		draft.lifetime = alterEgoApprovalTTL
 	}
 	requestJSON, err := json.Marshal(draft.request)
@@ -320,7 +324,7 @@ func (s *Service) CreateDecision(
 		}
 	}
 	if found {
-		if replay.DecisionID, err = decisionOfMessage(ctx, tx, replay.MessageID); err != nil {
+		if replay.DecisionID, replay.ExpiresAt, err = decisionMetaOfMessage(ctx, tx, replay.MessageID); err != nil {
 			return CreateResult{}, err
 		}
 		return replay, tx.Commit(ctx)
@@ -427,18 +431,32 @@ func (s *Service) CreateDecision(
 	if err := tx.Commit(ctx); err != nil {
 		return CreateResult{}, err
 	}
+	var expiresAtPtr *time.Time
+	if expiresAt.Valid {
+		t := expiresAt.Time.UTC()
+		expiresAtPtr = &t
+	}
 	return CreateResult{
 		Status: http.StatusCreated, Body: published.Payload, MessageID: published.Message.ID, DecisionID: insert.ID,
+		ExpiresAt: expiresAtPtr,
 	}, nil
 }
 
-func decisionOfMessage(ctx context.Context, db store.DBTX, messageID string) (string, error) {
+func decisionMetaOfMessage(ctx context.Context, db store.DBTX, messageID string) (string, *time.Time, error) {
 	var id string
-	err := db.QueryRow(ctx, `SELECT id FROM decisions WHERE message_id=$1`, messageID).Scan(&id)
+	var expiresAt pgtype.Timestamptz
+	err := db.QueryRow(ctx, `SELECT id, expires_at FROM decisions WHERE message_id=$1`, messageID).Scan(&id, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrIdempotencyConflict
+		return "", nil, ErrIdempotencyConflict
 	}
-	return id, err
+	if err != nil {
+		return "", nil, err
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time.UTC()
+		return id, &t, nil
+	}
+	return id, nil, nil
 }
 
 func optionalText(value string) pgtype.Text {
@@ -548,6 +566,14 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 			return decisionAnswer{}, "", ErrInvalid
 		}
 		return decisionAnswer{Decision: "deny"}, "denied", nil
+	case DecisionKindSecretInput:
+		// Secrets are submitted exclusively out-of-band via
+		// POST /v0/decisions/:decisionId/secret; the generic decide endpoint
+		// only declines the card.
+		if command.Decision != "deny" {
+			return decisionAnswer{}, "", ErrInvalid
+		}
+		return decisionAnswer{Decision: "deny", Comment: command.Comment}, "denied", nil
 	case DecisionKindWebSiteAuth:
 		if command.Decision == "approve" {
 			if command.Comment != "" {
@@ -1150,6 +1176,12 @@ func decisionNoticeText(decisionID string, decision decisionRecord) (string, err
 			return "", err
 		}
 		return webSiteAuthNoticeText(decisionID, view, decision.Status, answer, decision.AlterEgoTaskID.Valid), nil
+	case DecisionKindSecretInput:
+		var view secretInputView
+		if err := json.Unmarshal(decision.View, &view); err != nil {
+			return "", err
+		}
+		return secretInputNoticeText(decisionID, view, decision.Status, answer, result, decision.AlterEgoTaskID.Valid)
 	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources, DecisionKindRoomCreation, DecisionKindBrowserTakeover:
 		return "", nil
 	default:
@@ -1197,6 +1229,7 @@ type decisionCard struct {
 	SearchKey          json.RawMessage `json:"search_key,omitempty"`
 	WebSiteAuth        json.RawMessage `json:"web_site_auth,omitempty"`
 	BrowserTakeover    json.RawMessage `json:"browser_takeover,omitempty"`
+	SecretInput        json.RawMessage `json:"secret_input,omitempty"`
 }
 
 // encodeDecisionCard projects one decision card. decidedBy is the Human who
@@ -1307,6 +1340,15 @@ func encodeDecisionCard(
 			return nil, err
 		}
 		card.Title, card.BrowserTakeover = browserTakeoverTitle(view), decision.View
+	case DecisionKindSecretInput:
+		var view secretInputView
+		if err := json.Unmarshal(decision.View, &view); err != nil {
+			return nil, err
+		}
+		card.Title = view.Title
+		if card.SecretInput, err = secretInputCardView(view, decision.ExpiresAt); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("unsupported decision kind %q", decision.Kind)
 	}

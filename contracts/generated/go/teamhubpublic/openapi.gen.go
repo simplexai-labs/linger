@@ -1068,6 +1068,7 @@ const (
 	DecisionAnswerGranted    DecisionAnswerDecision = "granted"
 	DecisionAnswerSkipped    DecisionAnswerDecision = "skipped"
 	DecisionAnswerSubmit     DecisionAnswerDecision = "submit"
+	DecisionAnswerSubmitted  DecisionAnswerDecision = "submitted"
 )
 
 // Valid indicates whether the value is a known member of the DecisionAnswerDecision enum.
@@ -1088,6 +1089,8 @@ func (e DecisionAnswerDecision) Valid() bool {
 	case DecisionAnswerSkipped:
 		return true
 	case DecisionAnswerSubmit:
+		return true
+	case DecisionAnswerSubmitted:
 		return true
 	default:
 		return false
@@ -1131,6 +1134,7 @@ const (
 	DecisionKindRoomCreation          DecisionKind = "room_creation"
 	DecisionKindRuntimePermission     DecisionKind = "runtime_permission"
 	DecisionKindSearchKey             DecisionKind = "search_key"
+	DecisionKindSecretInput           DecisionKind = "secret_input"
 	DecisionKindWebSiteAuth           DecisionKind = "web_site_auth"
 )
 
@@ -1164,6 +1168,8 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindRuntimePermission:
 		return true
 	case DecisionKindSearchKey:
+		return true
+	case DecisionKindSecretInput:
 		return true
 	case DecisionKindWebSiteAuth:
 		return true
@@ -8412,6 +8418,9 @@ type DecisionRequestedMessageCard struct {
 	// SearchKey The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing) or the provider refused the saved one (rejected) for blocking key requests; setup_tip or quota_tip for non-blocking tip cards (free_limit is deprecated and kept for historical cards). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend.
 	SearchKey *SearchKeyDecisionView `json:"search_key,omitempty"`
 
+	// SecretInput The view of a secret_input decision: safe metadata describing the secret the Agent needs. The submitted secret value never enters this view, decisions.answer, or Room messages.
+	SecretInput *SecretInputDecisionView `json:"secret_input,omitempty"`
+
 	// Status For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
 	Status DecisionStatus `json:"status"`
 
@@ -13298,6 +13307,17 @@ type SearchKeyDecisionViewOrigin string
 // SearchKeyDecisionViewReason missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
 type SearchKeyDecisionViewReason string
 
+// SecretInputDecisionView The view of a secret_input decision: safe metadata describing the secret the Agent needs. The submitted secret value never enters this view, decisions.answer, or Room messages.
+type SecretInputDecisionView struct {
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt   *Timestamp `json:"expires_at,omitempty"`
+	FieldLabel  string     `json:"field_label"`
+	Placeholder *string    `json:"placeholder,omitempty"`
+	Purpose     string     `json:"purpose"`
+	Target      *string    `json:"target,omitempty"`
+	Title       string     `json:"title"`
+}
+
 // SelfHostedStatus Redacted saved connection, present only on Computers supporting self-hosted discovery.
 type SelfHostedStatus struct {
 	Active bool `json:"active"`
@@ -13480,6 +13500,12 @@ type SlackConversationPage struct {
 
 // StateVector defines model for StateVector.
 type StateVector = string
+
+// SubmitDecisionSecretRequest Out-of-band secret value submitted for a pending secret_input decision card. Sealed at rest in ephemeral_secrets and never echoed, logged, or stored in decisions.answer or Room messages.
+type SubmitDecisionSecretRequest struct {
+	ExpectedVersion *int64 `json:"expected_version,omitempty"`
+	Secret          string `json:"secret"`
+}
 
 // TaskAttemptPolicyV1 defines model for TaskAttemptPolicyV1.
 type TaskAttemptPolicyV1 struct {
@@ -15481,6 +15507,9 @@ type UpdateIMChannelJSONRequestBody = IMChannelUpdateRequest
 
 // DecideDecisionJSONRequestBody defines body for DecideDecision for application/json ContentType.
 type DecideDecisionJSONRequestBody = DecisionRequest
+
+// SubmitDecisionSecretJSONRequestBody defines body for SubmitDecisionSecret for application/json ContentType.
+type SubmitDecisionSecretJSONRequestBody = SubmitDecisionSecretRequest
 
 // UpdateRoomDocumentCommentThreadJSONRequestBody defines body for UpdateRoomDocumentCommentThread for application/json ContentType.
 type UpdateRoomDocumentCommentThreadJSONRequestBody = DocumentCommentThreadResolutionRequest

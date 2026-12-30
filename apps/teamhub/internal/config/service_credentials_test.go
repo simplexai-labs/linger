@@ -81,6 +81,12 @@ func TestLoadDerivesServiceCredentialsFromSecretSeed(t *testing.T) {
 		t.Fatalf("derived credentials did not enable single-host links: node-services=%q document=%q",
 			cfg.NodeServicesURL, cfg.RoomDocument.RuntimeURL)
 	}
+	if cfg.EphemeralSecretKey == "" {
+		t.Fatal("EphemeralSecretKey was not derived from the secret seed")
+	}
+	if cfg.EphemeralSecretKey == cfg.SigningKey {
+		t.Fatal("EphemeralSecretKey must use an independent domain label from SigningKey")
+	}
 
 	t.Setenv("LINGER_SECRET_SEED", "too-short")
 	if _, err := Load(); err == nil {

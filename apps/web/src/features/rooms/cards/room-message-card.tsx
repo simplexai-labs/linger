@@ -55,6 +55,9 @@ const views = {
     default: (await import("./decision-runtime-permission-view"))
       .RuntimePermissionDecision,
   })),
+  secret_input: lazy(async () => ({
+    default: (await import("./decision-secret-input-view")).SecretInputDecision,
+  })),
 };
 
 export function RoomMessageCard(props: RoomMessageCardProps) {

@@ -597,6 +597,9 @@ func (a *App) registerFeatures(ctx context.Context, cfg config.Config, deps Deps
 	}
 	a.registerVoiceCaptureAnswerer(core.models)
 	a.registerCollaboration(core.runtimeState)
+	if err := a.registerSecretInput(cfg); err != nil {
+		return err
+	}
 	a.registerAgentTools(cfg, deps, agentAuthorization, core.models)
 	a.registerAccounts(deps)
 	a.registerMobile(cfg.Mobile)

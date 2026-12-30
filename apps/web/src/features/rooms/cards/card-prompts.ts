@@ -103,6 +103,9 @@ export function decisionCardHeading(
           { name: card.agent_change.agent_name },
         );
       break;
+    case "secret_input":
+      if (card.secret_input?.title) return card.secret_input.title;
+      break;
   }
   return card.title;
 }

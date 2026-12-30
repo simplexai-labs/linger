@@ -3490,6 +3490,61 @@ Options:
 {"command":["routine","run"],"description":"Publish a Routine instruction once; this does not prove Agent work completed.","read_only":false,"input_schema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","required":["routine_id"],"properties":{"routine_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Id of a Routine in this room, from list_routines or create_routine."}},"additionalProperties":false,"description":"The Routine to change."},"output_schema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","required":["id","name","instruction","enabled"],"properties":{"id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Stable Routine id."},"name":{"type":"string","minLength":1,"maxLength":120,"description":"Routine name."},"instruction":{"type":"string","minLength":1,"maxLength":50000,"description":"Message posted when the Routine fires."},"mention_actor_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Omit to post plain text. Use \\"self\\" to wake yourself. Otherwise pass the actor id of an Agent still in this room."},"schedule":{"oneOf":[{"type":"object","required":["kind","time","timezone"],"properties":{"kind":{"type":"string","const":"daily","description":"Post once every day."},"time":{"type":"string","pattern":"^(?:[01]\\\\d|2[0-3]):[0-5]\\\\d$","description":"Local 24-hour time as HH:MM, for example 09:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post once a day at a local clock time."},{"type":"object","required":["kind","weekdays","time","timezone"],"properties":{"kind":{"type":"string","const":"weekly","description":"Post on selected weekdays each week."},"weekdays":{"minItems":1,"maxItems":7,"type":"array","items":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"],"description":"One selected local weekday."},"uniqueItems":true,"description":"Selected local weekdays. Use one Routine for multiple days at the same time, e.g. Monday through Friday."},"time":{"type":"string","pattern":"^(?:[01]\\\\d|2[0-3]):[0-5]\\\\d$","description":"Local 24-hour time as HH:MM, for example 09:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post on one or more selected weekdays at the same local clock time."},{"type":"object","required":["kind","interval_minutes"],"properties":{"kind":{"type":"string","const":"every_n_minutes","description":"Repeat a fixed number of minutes on a fixed grid."},"interval_minutes":{"type":"integer","minimum":10,"maximum":10080,"multipleOf":10,"description":"How many minutes between posts, from 10 to 10080 in 10-minute increments."}},"additionalProperties":false,"description":"Repeat every N minutes, starting from now."},{"type":"object","required":["kind","interval_hours"],"properties":{"kind":{"type":"string","const":"every_n_hours","description":"Repeat a fixed number of whole hours on a fixed grid."},"interval_hours":{"type":"integer","minimum":1,"maximum":168,"description":"How many whole hours between posts, from 1 to 168 (compatibility alias for every_n_minutes)."}},"additionalProperties":false,"description":"Repeat every N hours, starting from now."},{"type":"object","required":["kind","run_at"],"properties":{"kind":{"type":"string","const":"once","description":"Post a single time, then stop."},"run_at":{"type":"string","format":"date-time","description":"The future moment to post, RFC 3339 with offset, for example 2026-10-22T14:30:00-04:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post once at a set time, for example a check before a meeting; the Routine is done afterwards."}],"description":"When the Routine posts. daily and weekly use a clock time and timezone. every_n_minutes (or compatibility alias every_n_hours) repeats from now. once posts a single time at run_at."},"listener":{"description":"Present instead of schedule on an app listener. It can only be paused and enabled, and goes away when the Human revokes your access to the app.","type":"object","required":["app"],"properties":{"app":{"type":"string","enum":["gmail","outlook","google_calendar","outlook_calendar","slack","feishu_mail"],"description":"Connected app whose new events the Routine hands to proactive judgement."}},"additionalProperties":false},"enabled":{"type":"boolean","description":"Whether the Routine will post on schedule."},"next_run_at":{"description":"UTC time of the next scheduled post. Absent while paused.","type":"string","minLength":1},"tracking_item_id":{"description":"Tracking Item this Routine serves, when it serves one.","type":"string"}},"additionalProperties":false,"description":"One Routine in the current room."},"cli":{"usage":["teamhub routine run [flags]"],"arguments":["<routine-id>"],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":[]}}
 ",
   },
+  "secret exec": {
+    "help": "exit 0
+teamhub secret exec <secret-id> (--env <VAR> | --stdin) -- <command...>
+Atomically redeem and burn a one-time secret, inject it into a child process via environment variable or stdin, and scrub it from stdout/stderr.
+
+Arguments:
+  <secret-id>   Opaque ephemeral secret ID from the resolved secret_input notice.
+  <command...>  Command and arguments to run after -- (spawned directly without a shell).
+
+Options:
+  --env <value>  Inject the redeemed secret into this environment variable for the child process.
+  --stdin  Pipe the redeemed secret to the child process stdin.
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+The secret is burned atomically on first redemption and never echoed.
+Both child stdout and stderr are scrubbed for raw, trimmed, base64, base64url, and URL-encoded forms of the secret.
+Protected environment variables (PATH, NODE_OPTIONS, DYLD_*, LD_*, TEAMHUB_*) cannot be overridden.
+Examples:
+teamhub secret exec secret_abc123 --env MAGPIE_API_KEY -- python3 -c "import json, os; ..."
+teamhub secret exec secret_abc123 --stdin -- gh auth login --with-token
+",
+    "schema": "exit 0
+{"command":["secret","exec"],"description":"Atomically redeem and burn a one-time secret, inject it into a child process via environment variable or stdin, and scrub it from stdout/stderr.","read_only":false,"input_schema":{"type":"object","additionalProperties":false,"required":["secret_id","command"],"properties":{"secret_id":{"type":"string","minLength":1,"maxLength":64},"env":{"type":"string","minLength":1,"maxLength":128},"stdin":{"type":"boolean"},"command":{"type":"array","minItems":1,"items":{"type":"string"}}}},"output_schema":{"type":"object","additionalProperties":false,"properties":{}},"cli":{"usage":["<secret-id> (--env <VAR> | --stdin) -- <command...>"],"arguments":["<secret-id>   Opaque ephemeral secret ID from the resolved secret_input notice.","<command...>  Command and arguments to run after -- (spawned directly without a shell)."],"options":{"--env":{"description":"Inject the redeemed secret into this environment variable for the child process."},"--stdin":{"description":"Pipe the redeemed secret to the child process stdin.","boolean":true},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["The secret is burned atomically on first redemption and never echoed.","Both child stdout and stderr are scrubbed for raw, trimmed, base64, base64url, and URL-encoded forms of the secret.","Protected environment variables (PATH, NODE_OPTIONS, DYLD_*, LD_*, TEAMHUB_*) cannot be overridden."]}}
+",
+  },
+  "secret request": {
+    "help": "exit 0
+teamhub secret request --title <title> --purpose <purpose> [--field-label <label>] [--target <target>] [--placeholder <text>] [--ttl <seconds>] [--thread <id>]
+Request a burn-on-read secret from your Sponsor via a masked secret_input decision card; returns at once without waiting.
+
+Options:
+  --title <value>  Card title: one line, 1-120 characters.
+  --purpose <value>  Why this secret is needed and how it will be used (1-2000 characters).
+  --field-label <value>  Masked input label shown on the card (default "Secret", 1-120 characters).
+  --target <value>  Optional destination shown on the card (e.g. ~/.config/magpie/config.json).
+  --placeholder <value>  Optional input placeholder hint (e.g. sk-...).
+  --ttl <value>  Card lifetime in seconds (60-1800, default 900 / 15 minutes).
+  --thread <value>  Optional bare Thread ID inside the configured Room.
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+  --operation-id <value>  Stable operation identity for recovery.
+The secret is submitted out-of-band on a masked card, sealed at rest, and never written to chat history or decisions.answer.
+Once the Sponsor submits the secret, TeamHub wakes you with an opaque secret_id handle; consume it with \`teamhub secret exec <secret-id> (--env <VAR> | --stdin) -- <command...>\`.
+Available in both Room and delegated Task contexts.
+Examples:
+teamhub secret request --title "Magpie API Key" --purpose "Write provider API key into Magpie config" --field-label "API Key" --target "~/.config/magpie/config.json" --placeholder "sk-..."
+",
+    "schema": "exit 0
+{"command":["secret","request"],"description":"Request a burn-on-read secret from your Sponsor via a masked secret_input decision card; returns at once without waiting.","read_only":false,"input_schema":{"type":"object","additionalProperties":false,"required":["title","purpose","field_label"],"properties":{"title":{"type":"string","minLength":1,"maxLength":120},"purpose":{"type":"string","minLength":1,"maxLength":2000},"field_label":{"type":"string","minLength":1,"maxLength":120},"target":{"type":"string","minLength":1,"maxLength":240},"placeholder":{"type":"string","minLength":1,"maxLength":120},"ttl_seconds":{"type":"integer","minimum":60,"maximum":1800},"thread_id":{"type":"string","minLength":1,"maxLength":256}}},"output_schema":{"type":"object","additionalProperties":false,"required":["interaction_id","message_id","room_id","status","expires_at"],"properties":{"interaction_id":{"type":"string"},"message_id":{"type":"string"},"room_id":{"type":"string"},"status":{"const":"pending"},"expires_at":{"type":"string","format":"date-time"}}},"cli":{"usage":["--title <title> --purpose <purpose> [--field-label <label>] [--target <target>] [--placeholder <text>] [--ttl <seconds>] [--thread <id>]"],"arguments":[],"options":{"--title":{"description":"Card title: one line, 1-120 characters."},"--purpose":{"description":"Why this secret is needed and how it will be used (1-2000 characters)."},"--field-label":{"description":"Masked input label shown on the card (default \\"Secret\\", 1-120 characters)."},"--target":{"description":"Optional destination shown on the card (e.g. ~/.config/magpie/config.json)."},"--placeholder":{"description":"Optional input placeholder hint (e.g. sk-...)."},"--ttl":{"description":"Card lifetime in seconds (60-1800, default 900 / 15 minutes)."},"--thread":{"description":"Optional bare Thread ID inside the configured Room."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":["The secret is submitted out-of-band on a masked card, sealed at rest, and never written to chat history or decisions.answer.","Once the Sponsor submits the secret, TeamHub wakes you with an opaque secret_id handle; consume it with \`teamhub secret exec <secret-id> (--env <VAR> | --stdin) -- <command...>\`.","Available in both Room and delegated Task contexts."]}}
+",
+  },
   "slack channels": {
     "help": "exit 0
 List visible channels; does not join automatically.
@@ -4082,6 +4137,7 @@ Commands:
   profile
   room
   routine
+  secret
   slack
   task
   tracking-items
@@ -5184,6 +5240,22 @@ Options:
   -h  Show help.
   --schema  Show offline input and output schemas.
   --operation-id <value>  Stable operation identity for recovery.
+",
+  "secret": "exit 0
+secret common operations.
+
+USAGE
+  teamhub secret <command> [flags]
+
+COMMANDS
+  request            Request a burn-on-read secret from your Sponsor via a masked secret_input decision card; returns at once without waiting.
+  exec               Atomically redeem and burn a one-time secret, inject it into a child process via environment variable or stdin, and scrub it from stdout/stderr.
+
+INHERITED FLAGS
+  -h, --help          Show help
+
+EXAMPLES
+  teamhub secret request --help
 ",
   "slack": "exit 0
 slack common operations.

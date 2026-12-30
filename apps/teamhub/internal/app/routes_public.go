@@ -36,6 +36,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/channels/pairings/:pairingId", nil, session, a.getIMChannelPairing),
 		route(http.MethodPost, "/v0/channels/pairings/:pairingId/verify-code", nil, session, a.submitIMChannelPairingVerifyCode),
 		route(http.MethodPost, "/v0/decisions/:decisionId", nil, session, a.decideDecision),
+		route(http.MethodPost, "/v0/decisions/:decisionId/secret", nil, session, a.submitDecisionSecret),
 		route(http.MethodGet, "/v0/decisions/:decisionId/screenshot", nil, session, a.getDecisionScreenshot),
 		route(http.MethodGet, "/v0/document-assets/:documentAssetId", nil, session, a.getRoomDocumentAsset),
 		route(http.MethodGet, "/v0/document-assets/:documentAssetId/content", nil, session, a.downloadRoomDocumentAssetContent),

@@ -24,6 +24,7 @@ export const decisionFields = {
   web_site_auth: "web_site_auth",
   provider_key: "provider_key",
   search_key: "search_key",
+  secret_input: "secret_input",
 } as const satisfies Record<Kind, keyof TeamHubMessageCard>;
 
 type KnownCard = {

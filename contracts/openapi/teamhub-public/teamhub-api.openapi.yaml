@@ -2808,6 +2808,47 @@ paths:
           $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionBadGateway'
         '503':
           $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionServiceUnavailable'
+  /v0/decisions/{decisionId}/secret:
+    parameters:
+      - $ref: '#/components/parameters/DecisionId'
+    post:
+      tags: [Messages]
+      operationId: submitDecisionSecret
+      summary: Submit an out-of-band secret for a pending secret_input decision card.
+      description: >-
+        Only the card's decision owner may submit a secret. The secret value is
+        sealed at rest in ephemeral_secrets with a short TTL and burn-on-read
+        semantics; it is never persisted in decisions.answer, decisions.result,
+        or Room messages, and is never echoed or logged. Returns 409 if already
+        answered or expected_version conflicts, 410 if expired, and 503 if
+        secret encryption storage is unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/message-cards.yaml#/components/schemas/SubmitDecisionSecretRequest'
+      responses:
+        '200':
+          description: Current Message with the authoritative answered secret_input card projection.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/messages.yaml#/components/schemas/Message'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '410':
+          $ref: '../components/common.yaml#/components/responses/Gone'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/decisions/{decisionId}/screenshot:
     parameters:
       - $ref: '#/components/parameters/DecisionId'

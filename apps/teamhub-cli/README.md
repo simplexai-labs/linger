@@ -146,3 +146,16 @@ In the target Room, report a question or result with
 (or `working` for useful progress and `completed` for a result). The report is
 saved in the Human's private chat and is also available to an active Live call
 there. The server binds the report to that Human, Agent, and target Room.
+
+## Secrets
+
+`teamhub secret` collects third-party API keys, tokens, or passwords from the Sponsor without placing plaintext in chat history or Agent context.
+
+```bash
+teamhub secret request --title 'Magpie API Key' --purpose 'Write provider API key into Magpie config' --field-label 'API Key' --target '~/.config/magpie/config.json' --placeholder 'sk-...'
+teamhub secret exec <secret-id> --env MAGPIE_API_KEY -- python3 ./write-config.py
+teamhub secret exec <secret-id> --stdin -- gh auth login --with-token
+```
+
+- `secret request` (`approval: allow`) posts a masked `secret_input` decision card in the configured Room or AlterEgo Task context and returns immediately without waiting. When the Sponsor submits the secret, TeamHub wakes the Agent with only an opaque `<secret-id>` handle.
+- `secret exec` (`approval: judge`) validates the command before redeeming, atomically redeems and burns the one-time secret in-process, spawns the child directly (`shell: false`) with the secret passed via `--env <VAR>` or `--stdin`, blocks protected environment variables (`PATH`, `NODE_OPTIONS`, `DYLD_*`, `LD_*`, `TEAMHUB_*`), and scrubs raw, trimmed, base64, base64url, and URL-encoded forms of the secret from both `stdout` and `stderr`.
