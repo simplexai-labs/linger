@@ -232,18 +232,12 @@ export class ChannelSupervisor {
       const next = wanted.get(id);
       if (!next || bindingFingerprint(next) !== runner.fingerprint) {
         this.#runners.delete(id);
-        runner.controller.abort();
+        const retired = bindings.find(
+          (binding) => binding.id === id && binding.cleanup_pending,
+        );
         // Serialize replacement of just this owner's channel, including
         // binding ID rotations. Re-read desired state after cleanup.
-        const stopped = Promise.allSettled([
-          runner.done,
-          runner.inboundChain,
-          runner.drainPromise,
-        ]).then(() => {
-          this.#stopping.delete(runner.slot);
-          if (!this.#stopped) this.#reconcileBestEffort();
-        });
-        this.#stopping.set(runner.slot, stopped);
+        this.#stopping.set(runner.slot, this.#stopRunner(runner, retired));
       } else {
         const nextRoomId = next.another_me_room_id || next.outbound_room_id;
         const roomSwitched =
@@ -281,26 +275,10 @@ export class ChannelSupervisor {
       if (
         !binding.enabled &&
         binding.cleanup_pending &&
-        this.#cleanup &&
         !this.#stopping.has(bindingSlot(binding)) &&
         !this.#retiring.has(binding.id)
-      ) {
-        this.#retiring.add(binding.id);
-        void this.#cleanup(binding)
-          .then(async (removed) => {
-            if (removed)
-              await this.#teamHub.reportStatus(binding.id, {
-                cleanup_complete: true,
-              });
-          })
-          .catch((err: unknown) =>
-            this.#logger.log("warn", "channels.cleanup_deferred", {
-              binding_id: binding.id,
-              error: failureReason(err),
-            }),
-          )
-          .finally(() => this.#retiring.delete(binding.id));
-      }
+      )
+        void this.#retire(binding);
     }
     // Start new runners for newly enabled bindings.
     for (const binding of wanted.values()) {
@@ -330,6 +308,40 @@ export class ChannelSupervisor {
       this.#startRunner(binding, adapter);
     }
     return this.#runners.size;
+  }
+
+  async #stopRunner(
+    runner: ActiveRunner,
+    retired: InternalIMChannelBinding | undefined,
+  ): Promise<void> {
+    // Stopping the runner also stops the program that is signed in. Another
+    // one would have to sign in again before it could sign out.
+    if (retired) await this.#retire(retired);
+    runner.controller.abort();
+    await Promise.allSettled([
+      runner.done,
+      runner.inboundChain,
+      runner.drainPromise,
+    ]);
+    this.#stopping.delete(runner.slot);
+    if (!this.#stopped) this.#reconcileBestEffort();
+  }
+
+  async #retire(binding: InternalIMChannelBinding): Promise<void> {
+    this.#retiring.add(binding.id);
+    try {
+      if (await this.#cleanup?.(binding))
+        await this.#teamHub.reportStatus(binding.id, {
+          cleanup_complete: true,
+        });
+    } catch (err) {
+      this.#logger.log("warn", "channels.cleanup_deferred", {
+        binding_id: binding.id,
+        error: failureReason(err),
+      });
+    } finally {
+      this.#retiring.delete(binding.id);
+    }
   }
 
   #startRunner(
