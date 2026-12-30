@@ -859,6 +859,19 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   unconfigured/unsupported hosts so mobile `WeakSet` downgrade caches are never
   poisoned). Frame and cover responses are bounded to 2 MiB and never
   persisted or cached (`Cache-Control: no-store`).
+- Persisted `browser_takeover` Decision Cards (migration
+  `00944_browser_takeover_decision.sql`, `internal/typedcard/decision_browser_takeover.go`,
+  `internal/app/browser_takeover_alerts.go`): a single lifecycle consumer watches
+  `/browser-takeover/lifecycle/wait` (tracking `syncedSeq` and
+  `lastEnsuredActiveID` so idle 60 s waits are no-ops), creates one idempotent
+  `browser_takeover` Decision Card per takeover ID (indexed by
+  `idx_decisions_browser_takeover_id`), suppresses duplicate `mobilepush` alerts
+  for the same takeover, and reconciles terminal states (`returned` / `cancelled`
+  / `expired` / `lost` / `stopped_by_user`) through a shared
+  `applyBrowserTakeoverSettlementInTx` helper. `agent_runtime_state.sql`
+  explicitly excludes `decision.kind = 'browser_takeover'` from
+  `GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so
+  takeover cards never satisfy a Run's reply obligation.
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

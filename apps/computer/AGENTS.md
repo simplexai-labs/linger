@@ -821,6 +821,13 @@
   Desktop Shells report `canObserveFrame: false`, bounded to 2 concurrent
   captures with pre/post lock checks and a 10 s waiter recycle deadline, and
   syncs mobile pause/resume state to `LingerWindowShare` via `setPaused`.
+  Takeover lifecycle synchronization (`takeover_lifecycle.go`,
+  `takeover_user_chrome.go`) exposes `/browser-takeover/lifecycle`,
+  `/browser-takeover/lifecycle/wait` (64-entry ended history ring buffer),
+  `/browser-takeover/decision-settle`, and `/browser-takeover/decision-status`
+  to TeamHub, and enables non-interactive static-cover blocker checkpoint cards
+  (`canTakeover: false`) for extension-connected everyday Chrome (`user_chrome`)
+  without holding `desktopLane`.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

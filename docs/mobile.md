@@ -268,9 +268,20 @@ whether a read-only static cover JPEG is cached. The Computer owner must
 be an active member and participate in the Room. A Thread checks the
 parent Room membership and retains the Thread as the destination. A Task
 accepts its work Room or its origin Room. The owner must also be an active
-participant in the work Room in either case. The query
-excludes cancelled, retired and finished Runs. The request is transient and
-does not create a Message or persistent Decision.
+participant in the work Room in either case. The query excludes cancelled, retired and finished Runs. Each pending takeover
+is also persisted by TeamHub's lifecycle consumer as a `browser_takeover`
+Decision Card in the originating Room (or Task work Room) via
+`/browser-takeover/lifecycle` / `/browser-takeover/lifecycle/wait` (deduplicated
+by sequence and last ensured active ID so idle 60 s polls perform zero database
+writes) and settled authoritatively via `/browser-takeover/decision-settle` /
+`/browser-takeover/decision-status` (`done` / `skipped` / `expired` / `lost` /
+`stopped_by_user`). `browser_takeover` decision cards are excluded from
+`GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so posting
+a takeover prompt never falsely marks a Meta Run reply delivered. For connected
+everyday Chrome (`user_chrome`) sessions, `report_blocker` emits a
+non-interactive static-cover checkpoint card (`canTakeover: false`) without
+holding `desktopLane`, allowing the owner to finish in Chrome and tap Done or
+Skip on the card.
 
 When the Daemon opens a takeover prompt, it pre-captures one read-only static
 cover JPEG (scaled to at most 960 px wide, quality 70, capped at 2 MiB) right

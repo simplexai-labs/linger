@@ -19,6 +19,7 @@ export const decisionFields = {
   question: "question",
   connection_auth: "connection_auth",
   browser_connection: "browser_connection",
+  browser_takeover: "browser_takeover",
   computer_permission: "computer_permission",
   web_site_auth: "web_site_auth",
   provider_key: "provider_key",

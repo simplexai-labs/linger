@@ -25,6 +25,9 @@ components:
           $ref: "./common.yaml#/components/schemas/Timestamp"
         taskId:
           $ref: "./common.yaml#/components/schemas/Id"
+        decisionId:
+          $ref: "./common.yaml#/components/schemas/Id"
+          description: Persisted browser_takeover decision card ID linked to this handoff, when created.
         hasCover:
           type: boolean
           description: True when a pre-captured read-only static cover JPEG is available without claiming.
