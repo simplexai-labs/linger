@@ -1077,3 +1077,51 @@ done
 		t.Fatalf("unexpected helper command sequence:\n%s", text)
 	}
 }
+
+func TestWindowShareWatcherPiPVisibleLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "helper.log")
+	scriptPath := filepath.Join(dir, "linger-window-share")
+	script := "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"" + logPath + "\"\ndone\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w := newWindowShareWatcher(scriptPath, nil)
+	w.setPiPEnabled(true)
+	t.Cleanup(func() { w.close() })
+
+	// Hiding PiP before the helper starts must replay {"pip_visible":false} once started.
+	w.setPiPVisible(false)
+	w.watchWindowForTask("task-pip", 777, 3336, "Calculator", "com.apple.calculator")
+	w.setPiPVisible(true)
+	w.setPiPVisible(false)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(logPath); err == nil {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if len(lines) >= 4 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) < 4 {
+		t.Fatalf("expected >=4 helper commands, got %d:\n%s", len(lines), string(raw))
+	}
+	if lines[0] != `{"pip_visible":false}` {
+		t.Fatalf("first command = %q, want {\"pip_visible\":false}", lines[0])
+	}
+	if !strings.Contains(lines[1], `"watch":777`) {
+		t.Fatalf("second command = %q, want watch 777", lines[1])
+	}
+	if lines[2] != `{"pip_visible":true}` || lines[3] != `{"pip_visible":false}` {
+		t.Fatalf("subsequent pip_visible commands = %q, %q", lines[2], lines[3])
+	}
+}

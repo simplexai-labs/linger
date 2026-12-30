@@ -19,6 +19,7 @@ type windowShareWatcher struct{}
 
 func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWatcher { return nil }
 func (*windowShareWatcher) setPiPEnabled(bool)                                        {}
+func (*windowShareWatcher) setPiPVisible(bool)                                        {}
 func (*windowShareWatcher) setOnPauseToggled(func(bool))                              {}
 func (*windowShareWatcher) setPaused(bool)                                            {}
 func (*windowShareWatcher) canCaptureFrame() bool                                     { return false }

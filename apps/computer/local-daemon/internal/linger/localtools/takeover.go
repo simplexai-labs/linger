@@ -322,6 +322,9 @@ func (h *handoff) clear() {
 		<-h.desktop
 		h.hasDesktop = false
 	}
+	if lc, ok := h.page.(takeoverLeaseCleanup); ok {
+		lc.onLeaseCleared()
+	}
 	h.lease, h.phone, h.session = "", "", ""
 	h.focus = ""
 	h.inputBlocked = ""
@@ -1812,6 +1815,9 @@ func (b *takeoverBridge) applyWithOpLock(ctx context.Context, h *handoff, r take
 		}
 		if h.status != "pending" && h.status != "controlled" {
 			b.mu.Unlock()
+			if lc, ok := page.(takeoverLeaseCleanup); ok {
+				lc.onLeaseCleared()
+			}
 			if resized {
 				if p, ok := page.(phoneViewport); ok {
 					rCtx, rCancel := context.WithTimeout(context.Background(), time.Second)

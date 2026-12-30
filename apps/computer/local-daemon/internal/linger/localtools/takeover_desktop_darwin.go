@@ -5,6 +5,7 @@ package localtools
 import (
 	"context"
 	"errors"
+	"log/slog"
 )
 
 func desktopWindowTakeoverSupported() bool { return true }
@@ -86,6 +87,15 @@ func (b *macDesktopWindowBackend) probe(ctx context.Context, pid int, windowID u
 	return macProbeToDesktopProbe(raw), nil
 }
 
+func (b *macDesktopWindowBackend) setPiPOverlayHidden(hidden bool) {
+	if b == nil || b.manager == nil {
+		return
+	}
+	if shared := b.manager.sharedWindowShareIfStarted(); shared != nil {
+		shared.setPiPVisible(!hidden)
+	}
+}
+
 func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, windowID uint32) (desktopWindowProbe, error) {
 	if err := desktopReady(); err != nil {
 		if errors.Is(err, errDesktopLocked) {
@@ -105,7 +115,21 @@ func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, win
 		}
 		return desktopWindowProbe{}, mapMacTakeoverErrorCode(res.Code)
 	}
-	return macProbeToDesktopProbe(res.macWindowInputProbe), nil
+	probe := macProbeToDesktopProbe(res.macWindowInputProbe)
+	if probe.Exists && !probe.FrontAllowed && !probe.SystemPromptActive {
+		slog.Warn(
+			"computer.takeover.bring_to_front_not_front",
+			"pid", pid,
+			"window_id", windowID,
+			"frontmost_pid", res.FrontmostPID,
+			"topmost_layer0_wid", res.TopmostLayer0WID,
+			"topmost_layer0_pid", res.TopmostLayer0PID,
+			"topmost_layer0_owner", res.TopmostLayer0Owner,
+			"on_screen", res.OnScreen,
+			"layer", res.Layer,
+		)
+	}
+	return probe, nil
 }
 
 func (b *macDesktopWindowBackend) captureFrame(ctx context.Context, pid int, windowID uint32) ([]byte, int, int, error) {

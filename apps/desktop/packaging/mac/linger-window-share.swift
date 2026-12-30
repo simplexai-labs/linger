@@ -1013,8 +1013,16 @@ private func activateProcessPID(_ pid: Int) -> String {
           let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
         return ""
     }
+    if app.isHidden {
+        _ = app.unhide()
+    }
     let ignoreOtherApps = NSApplication.ActivationOptions(rawValue: 1 << 1)
-    _ = app.activate(options: ignoreOtherApps)
+    let activated = app.activate(options: ignoreOtherApps)
+    if AXIsProcessTrusted() && (!activated || !app.isActive) {
+        let axApp = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(axApp, 0.25)
+        _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
     return "ok"
 }
 
@@ -1561,7 +1569,8 @@ private func isMacSystemPromptProcess(meta: MacProcessMeta) -> Bool {
 }
 
 private func isMacNonBlockingShellLayer0(meta: MacProcessMeta) -> Bool {
-    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") {
+    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") ||
+        meta.bundleIDLower.hasPrefix("com.heylinger.cursor") {
         return true
     }
     switch meta.bundleIDLower {
@@ -1569,19 +1578,23 @@ private func isMacNonBlockingShellLayer0(meta: MacProcessMeta) -> Bool {
          "com.apple.controlcenter",
          "com.apple.systemuiserver",
          "com.apple.windowmanager",
-         "com.apple.screencapturekit":
+         "com.apple.screencapturekit",
+         "com.apple.screencaptureui",
+         "com.apple.screensharing",
+         "com.apple.screensharingagent",
+         "com.apple.replayd":
         return true
     default:
         break
     }
     switch meta.execLower {
-    case "windowserver", "dock", "controlcenter", "systemuiserver", "windowmanager", "wallpaperagent", "wallpapervideoextension", "screencapturekit":
+    case "windowserver", "dock", "controlcenter", "systemuiserver", "windowmanager", "wallpaperagent", "wallpapervideoextension", "screencapturekit", "screencaptureui", "screensharingagent", "replayd", "cua-driver":
         return true
     default:
         break
     }
     switch meta.ownerLower {
-    case "window server", "windowserver", "dock", "wallpaper", "control center", "screencapturekit":
+    case "window server", "windowserver", "dock", "wallpaper", "control center", "screencapturekit", "screencaptureui", "screensharingagent", "screen sharing", "replayd", "cua-driver":
         return true
     default:
         return false
@@ -1589,28 +1602,95 @@ private func isMacNonBlockingShellLayer0(meta: MacProcessMeta) -> Bool {
 }
 
 private func isMacIgnoredOverlayForPoint(meta: MacProcessMeta, layer: Int) -> Bool {
-    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") {
+    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") ||
+        meta.bundleIDLower.hasPrefix("com.heylinger.cursor") {
         return true
     }
     switch meta.bundleIDLower {
-    case "com.apple.windowmanager", "com.apple.screencapturekit":
+    case "com.apple.windowmanager",
+         "com.apple.screencapturekit",
+         "com.apple.screencaptureui",
+         "com.apple.screensharing",
+         "com.apple.screensharingagent",
+         "com.apple.replayd":
         return true
     default:
         break
     }
     switch meta.execLower {
-    case "windowserver", "wallpaperagent", "wallpapervideoextension", "windowmanager", "screencapturekit":
+    case "windowserver", "wallpaperagent", "wallpapervideoextension", "windowmanager", "screencapturekit", "screencaptureui", "screensharingagent", "replayd", "cua-driver":
         return true
     default:
         break
     }
     switch meta.ownerLower {
-    case "window server", "windowserver", "wallpaper", "screencapturekit":
+    case "window server", "windowserver", "wallpaper", "screencapturekit", "screencaptureui", "screensharingagent", "screen sharing", "replayd", "cua-driver":
         return true
     default:
         break
     }
     _ = layer
+    return false
+}
+
+private func isMacWindowSharingIndicatorAX(pid: Int, targetWID: CGWindowID) -> Bool {
+    guard AXIsProcessTrusted(), pid > 0, pid <= Int(Int32.max), targetWID > 0 else {
+        return false
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 0.10)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+          let axWindows = rawWindows as? [AXUIElement] else {
+        return false
+    }
+    for axWin in axWindows {
+        AXUIElementSetMessagingTimeout(axWin, 0.08)
+        var wid: CGWindowID = 0
+        guard lingerCGQueryAXGetWindow(axWin, &wid) == .success, wid == targetWID else {
+            continue
+        }
+        var rawMain: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axWin, kAXMainAttribute as CFString, &rawMain) == .success,
+           let isMain = rawMain as? Bool, isMain {
+            return false
+        }
+        var rawChildren: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axWin, kAXChildrenAttribute as CFString, &rawChildren) == .success,
+           let children = rawChildren as? [AXUIElement] {
+            for child in children.prefix(8) {
+                AXUIElementSetMessagingTimeout(child, 0.05)
+                let ident = axStringAttr(child, kAXIdentifierAttribute as CFString)
+                let desc = axStringAttr(child, kAXDescriptionAttribute as CFString)
+                let title = axStringAttr(child, kAXTitleAttribute as CFString)
+                if ident == "WindowSharingSessionButton" ||
+                    desc == "WindowSharingSessionButton" ||
+                    title == "WindowSharingSessionButton" {
+                    return true
+                }
+            }
+        }
+        let subrole = axStringAttr(axWin, kAXSubroleAttribute as CFString)
+        let title = axStringAttr(axWin, kAXTitleAttribute as CFString)
+        if (subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXUnknown") &&
+            (title == "Window" || title.isEmpty) {
+            return true
+        }
+        return false
+    }
+    return false
+}
+
+private func isMacSamePIDAuxiliaryLayer0(pid: Int, wid: Int64, width: Double, height: Double) -> Bool {
+    // macOS 14+ window sharing injects a tiny layer-0 sharing indicator pill
+    // (typically ~31x20 to ~66x20 pt, containing WindowSharingSessionButton)
+    // directly into the captured app's own PID above the captured window.
+    if width <= 240.0 && height <= 56.0 {
+        return true
+    }
+    if width <= 360.0 && height <= 96.0 && wid > 0 && wid <= Int64(UInt32.max) {
+        return isMacWindowSharingIndicatorAX(pid: pid, targetWID: CGWindowID(wid))
+    }
     return false
 }
 
@@ -1756,6 +1836,7 @@ private struct MacWindowProbeState {
     var frontmostPID: Int
     var topmostLayer0WID: Int64
     var topmostLayer0PID: Int
+    var topmostLayer0Owner: String
     var frontAllowed: Bool
     var systemPromptActive: Bool
     var secureInput: Bool
@@ -1779,6 +1860,7 @@ private struct MacWindowProbeState {
             "frontmost_pid": frontmostPID,
             "topmost_layer0_wid": topmostLayer0WID,
             "topmost_layer0_pid": topmostLayer0PID,
+            "topmost_layer0_owner": topmostLayer0Owner,
             "front_allowed": frontAllowed,
             "system_prompt_active": systemPromptActive,
             "secure_input": secureInput,
@@ -1807,6 +1889,7 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
         frontmostPID: 0,
         topmostLayer0WID: 0,
         topmostLayer0PID: 0,
+        topmostLayer0Owner: "",
         frontAllowed: false,
         systemPromptActive: false,
         secureInput: lingerIsSecureEventInputEnabled() != 0,
@@ -1876,6 +1959,7 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
             if state.topmostLayer0WID == 0 && itemLayer == 0 {
                 state.topmostLayer0WID = itemWID
                 state.topmostLayer0PID = itemPID
+                state.topmostLayer0Owner = itemOwner
             }
             seenTarget = true
             break
@@ -1888,8 +1972,20 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
             state.systemPromptActive = true
         }
         if itemLayer == 0 && state.topmostLayer0WID == 0 && !isMacNonBlockingShellLayer0(meta: itemMeta) {
-            state.topmostLayer0WID = itemWID
-            state.topmostLayer0PID = itemPID
+            let blocksTarget: Bool
+            if itemPID == pid {
+                blocksTarget = !isMacSamePIDAuxiliaryLayer0(pid: pid, wid: itemWID, width: iw, height: ih)
+            } else {
+                // When the target app is already the frontmost application, an unrelated
+                // non-intersecting layer-0 window (such as on another display with separate Spaces)
+                // cannot steal keyboard focus or occlude pointer input on targetRect.
+                blocksTarget = (frontPID != pid) || itemRect.intersects(targetRect)
+            }
+            if blocksTarget {
+                state.topmostLayer0WID = itemWID
+                state.topmostLayer0PID = itemPID
+                state.topmostLayer0Owner = itemOwner
+            }
         }
         if !checkPoints.isEmpty && itemPID != pid && (itemIsPrompt || !isMacIgnoredOverlayForPoint(meta: itemMeta, layer: itemLayer)) {
             for (idx, pt) in checkPoints.enumerated() {
@@ -1938,9 +2034,13 @@ private func raiseMacWindowByID(pid: Int, windowID: Int64) {
     guard AXIsProcessTrusted(), pid > 0, pid <= Int(Int32.max), windowID > 0, windowID <= Int64(UInt32.max) else {
         return
     }
+    if let running = NSRunningApplication(processIdentifier: pid_t(pid)), running.isHidden {
+        _ = running.unhide()
+    }
     let wantWID = CGWindowID(windowID)
     let app = AXUIElementCreateApplication(pid_t(pid))
     AXUIElementSetMessagingTimeout(app, 0.25)
+    _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     var rawWindows: CFTypeRef?
     guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
           let axWindows = rawWindows as? [AXUIElement] else {
@@ -1958,6 +2058,7 @@ private func raiseMacWindowByID(pid: Int, windowID: Int64) {
             _ = AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
         _ = AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, axWin)
         _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
         break
     }
@@ -1977,13 +2078,14 @@ private func bringMacWindowToFront(pid: Int, windowID: Int64) -> [String: Any] {
         out["code"] = "SYSTEM_PROMPT_BLOCKED"
         return out
     }
-    raiseMacWindowByID(pid: pid, windowID: windowID)
     _ = activateProcessPID(pid)
+    raiseMacWindowByID(pid: pid, windowID: windowID)
     var latest = probeMacWindowForInput(pid: pid, windowID: windowID, checkPoints: [])
     if !latest.frontAllowed {
         for attempt in 0..<8 {
             usleep(25_000)
-            if attempt == 2 {
+            if attempt == 2 || attempt == 5 {
+                _ = activateProcessPID(pid)
                 raiseMacWindowByID(pid: pid, windowID: windowID)
             }
             latest = probeMacWindowForInput(pid: pid, windowID: windowID, checkPoints: [])

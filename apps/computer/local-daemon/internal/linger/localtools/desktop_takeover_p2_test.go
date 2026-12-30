@@ -14,19 +14,32 @@ import (
 )
 
 type fakeDesktopWindowBackend struct {
-	mu          sync.Mutex
-	busy        bool
-	probeState  desktopWindowProbe
-	probeErr    error
-	bringState  *desktopWindowProbe
-	bringErr    error
-	frameJPEG   []byte
-	frameW      int
-	frameH      int
-	frameErr    error
-	injectFn    func(req desktopWindowInjectReq) (desktopWindowInjectOutcome, error)
-	bringCalls  int
-	injectCalls []desktopWindowInjectReq
+	mu           sync.Mutex
+	busy         bool
+	probeState   desktopWindowProbe
+	probeErr     error
+	bringState   *desktopWindowProbe
+	bringErr     error
+	frameJPEG    []byte
+	frameW       int
+	frameH       int
+	frameErr     error
+	injectFn     func(req desktopWindowInjectReq) (desktopWindowInjectOutcome, error)
+	bringCalls   int
+	injectCalls  []desktopWindowInjectReq
+	overlayLog   []string
+	overlayState bool
+}
+
+func (f *fakeDesktopWindowBackend) setPiPOverlayHidden(hidden bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overlayState = hidden
+	if hidden {
+		f.overlayLog = append(f.overlayLog, "hide")
+	} else {
+		f.overlayLog = append(f.overlayLog, "show")
+	}
 }
 
 func (f *fakeDesktopWindowBackend) checkDesktopBusy(context.Context) bool {
@@ -45,6 +58,7 @@ func (f *fakeDesktopWindowBackend) bringToFront(context.Context, int, uint32) (d
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.bringCalls++
+	f.overlayLog = append(f.overlayLog, "bring")
 	if f.bringErr != nil {
 		return desktopWindowProbe{}, f.bringErr
 	}
@@ -1102,5 +1116,139 @@ func TestWindowsTextPlanningAndPacedDispatch(t *testing.T) {
 	}
 	if len(sent) != 2 {
 		t.Fatalf("focus-loss sent %d chars, want 2 (stopped before 3rd char)", len(sent))
+	}
+}
+
+func TestDesktopWindowTakeoverPiPOverlayHideAndRestoreLifecycle(t *testing.T) {
+	b, m, op, run := testLiveViewportFixture(t)
+	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 30, G: 90, B: 160, A: 255})
+	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 400, Height: 300}
+	backend := &fakeDesktopWindowBackend{
+		busy: true,
+		probeState: desktopWindowProbe{
+			Exists:       true,
+			OnScreen:     true,
+			Bounds:       bounds,
+			FrontAllowed: true,
+		},
+		frameJPEG: jpg,
+		frameW:    400,
+		frameH:    300,
+	}
+	m.desktopBusyFn = backend.checkDesktopBusy
+	m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
+
+	page := newDesktopWindowTakeoverPage(420, 9001, "Calculator", "com.apple.calculator", backend)
+	h := &handoff{
+		desktop:            m.lane(desktopLane),
+		ctx:                t.Context(),
+		run:                op.takeoverRunKey(),
+		id:                 "to_pip_1",
+		kind:               "user_requested",
+		status:             "pending",
+		expires:            time.Now().Add(10 * time.Minute),
+		done:               make(chan struct{}),
+		page:               page,
+		sessionID:          op.viewportSessionID,
+		appName:            "Calculator",
+		bundleID:           "com.apple.calculator",
+		source:             liveViewportSourceDesktopWindow,
+		allowBlindKeyboard: true,
+	}
+	b.mu.Lock()
+	b.current = h
+	b.mu.Unlock()
+
+	callCmd := func(cmd takeoverCommand) *httptest.ResponseRecorder {
+		return postBridge(b, "/browser-takeover", takeoverRequest{
+			PhoneID:   "phone_1",
+			SessionID: "sess_1",
+			RoomID:    "room_1",
+			ID:        h.id,
+			Runs:      []takeoverRun{run},
+			Command:   &cmd,
+		}, true)
+	}
+	snapshotLog := func() ([]string, bool) {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		out := append([]string(nil), backend.overlayLog...)
+		backend.overlayLog = nil
+		return out, backend.overlayState
+	}
+
+	// 1. DESKTOP_USER_ACTIVE fails before bringToFront -> overlay never hidden.
+	w := callCmd(takeoverCommand{Action: "claim"})
+	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "DESKTOP_USER_ACTIVE" {
+		t.Fatalf("busy claim = (%d, %s), want 409 DESKTOP_USER_ACTIVE", w.Code, w.Body.String())
+	}
+	if log, hidden := snapshotLog(); len(log) != 0 || hidden {
+		t.Fatalf("busy claim touched overlay: log=%v hidden=%v", log, hidden)
+	}
+
+	// 2. bringToFront returning off-screen -> hides before bring, immediately restores on failure.
+	backend.mu.Lock()
+	backend.bringState = &desktopWindowProbe{Exists: true, OnScreen: false}
+	backend.mu.Unlock()
+	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
+	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "WINDOW_NOT_FRONT" {
+		t.Fatalf("off-screen claim = (%d, %s), want 409 WINDOW_NOT_FRONT", w.Code, w.Body.String())
+	}
+	if log, hidden := snapshotLog(); hidden || len(log) != 3 || log[0] != "hide" || log[1] != "bring" || log[2] != "show" {
+		t.Fatalf("failed claim overlay trace = (%v, hidden=%v), want [hide bring show], hidden=false", log, hidden)
+	}
+
+	// 3. Successful claim hides overlay BEFORE bringToFront and keeps it hidden across refocus.
+	backend.mu.Lock()
+	backend.bringState = nil
+	backend.mu.Unlock()
+	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
+	if w.Code != http.StatusOK {
+		t.Fatalf("claim = (%d, %s), want 200", w.Code, w.Body.String())
+	}
+	var claimResp struct {
+		Lease string `json:"lease"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &claimResp)
+	if log, hidden := snapshotLog(); !hidden || len(log) != 2 || log[0] != "hide" || log[1] != "bring" {
+		t.Fatalf("successful claim overlay trace = (%v, hidden=%v), want [hide bring], hidden=true", log, hidden)
+	}
+
+	w = callCmd(takeoverCommand{Action: "refocus", Lease: claimResp.Lease})
+	if w.Code != http.StatusOK {
+		t.Fatalf("refocus = (%d, %s), want 200", w.Code, w.Body.String())
+	}
+	if log, hidden := snapshotLog(); !hidden || len(log) != 1 || log[0] != "bring" {
+		t.Fatalf("refocus overlay trace = (%v, hidden=%v), want [bring], hidden=true", log, hidden)
+	}
+
+	// 4. 409B DESKTOP_LOCKED reverts to pending and restores overlay.
+	backend.mu.Lock()
+	backend.probeState.DesktopLocked = true
+	backend.mu.Unlock()
+	w = callCmd(takeoverCommand{Action: "frame", Lease: claimResp.Lease})
+	if w.Code != http.StatusConflict || decodeErrCode(t, w) != "DESKTOP_LOCKED" {
+		t.Fatalf("locked frame = (%d, %s), want 409 DESKTOP_LOCKED", w.Code, w.Body.String())
+	}
+	if log, hidden := snapshotLog(); hidden || len(log) != 1 || log[0] != "show" {
+		t.Fatalf("409B restore trace = (%v, hidden=%v), want [show], hidden=false", log, hidden)
+	}
+
+	// 5. Unlock, re-claim, and return -> hides then restores cleanly.
+	backend.mu.Lock()
+	backend.probeState.DesktopLocked = false
+	backend.mu.Unlock()
+	w = callCmd(takeoverCommand{Action: "claim", ForceForeground: true})
+	if w.Code != http.StatusOK {
+		t.Fatalf("re-claim = (%d, %s), want 200", w.Code, w.Body.String())
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &claimResp)
+	_, _ = snapshotLog()
+	w = callCmd(takeoverCommand{Action: "return", Lease: claimResp.Lease})
+	if w.Code != http.StatusOK {
+		t.Fatalf("return = (%d, %s), want 200", w.Code, w.Body.String())
+	}
+	if log, hidden := snapshotLog(); hidden || len(log) != 1 || log[0] != "show" {
+		t.Fatalf("return restore trace = (%v, hidden=%v), want [show], hidden=false", log, hidden)
 	}
 }
