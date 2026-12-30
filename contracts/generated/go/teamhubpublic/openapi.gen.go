@@ -7899,6 +7899,25 @@ type CardChangedPayload struct {
 	Version   int64 `json:"version"`
 }
 
+// ChatGroup defines model for ChatGroup.
+type ChatGroup struct {
+	GroupId string `json:"group_id"`
+	Name    string `json:"name"`
+}
+
+// ChatLayout defines model for ChatLayout.
+type ChatLayout struct {
+	Groups     []ChatGroup     `json:"groups"`
+	Placements []ChatPlacement `json:"placements"`
+	Revision   int64           `json:"revision"`
+}
+
+// ChatPlacement defines model for ChatPlacement.
+type ChatPlacement struct {
+	GroupId *string `json:"group_id,omitempty"`
+	RoomId  string  `json:"room_id"`
+}
+
 // CompleteExternalConnectionAuthorizationRequest defines model for CompleteExternalConnectionAuthorizationRequest.
 type CompleteExternalConnectionAuthorizationRequest struct {
 	// ConnectedAccountId The connected account the Composio callback named, when it named one.
@@ -13646,6 +13665,13 @@ type UnifiedDocumentVersionRef struct {
 	VersionNumber int    `json:"version_number"`
 }
 
+// UpdateChatLayoutRequest defines model for UpdateChatLayoutRequest.
+type UpdateChatLayoutRequest struct {
+	ExpectedRevision int64           `json:"expected_revision"`
+	Groups           []ChatGroup     `json:"groups"`
+	Placements       []ChatPlacement `json:"placements"`
+}
+
 // UpdateMobileRelayNodeRequest defines model for UpdateMobileRelayNodeRequest.
 type UpdateMobileRelayNodeRequest struct {
 	Enabled bool `json:"enabled"`
@@ -15475,6 +15501,9 @@ type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalSkillsJSONRequestBody defines body for ScanLocalSkills for application/json ContentType.
 type ScanLocalSkillsJSONRequestBody = LocalSkillScanRequest
+
+// UpdateChatLayoutJSONRequestBody defines body for UpdateChatLayout for application/json ContentType.
+type UpdateChatLayoutJSONRequestBody = UpdateChatLayoutRequest
 
 // CreateTenantMyDocumentFolderJSONRequestBody defines body for CreateTenantMyDocumentFolder for application/json ContentType.
 type CreateTenantMyDocumentFolderJSONRequestBody = DocumentFolderCreateRequest

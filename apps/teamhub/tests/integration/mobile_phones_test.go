@@ -270,6 +270,7 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	if status != 200 || !strings.Contains(string(body), "alice@example.com") {
 		t.Fatalf("phone /v0/me = %d %s", status, body)
 	}
+	verifyMobileChatLayout(t, env, alice, phone)
 	if status, _, _ := phone.do(http.MethodPost, "/v0/account/email", map[string]any{"current_password": alicePassword, "new_email": "alice-next@example.com"}); status != http.StatusNotFound {
 		t.Fatalf("email change from a phone = %d", status)
 	}

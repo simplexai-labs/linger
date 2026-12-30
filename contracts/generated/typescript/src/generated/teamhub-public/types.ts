@@ -464,8 +464,8 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List every Agent Registration in an accessible Tenant.
-     * @description Returns complete Agent Registration records for every status. Product Clients use created_by and status to determine Sponsor-owned admission candidates.
+     * List visible active Agents, including those without a Direct Room.
+     * @description Includes Agents visible through shared membership. Use created_by and visibility_scope to limit chat suggestions to the caller's own and workspace-visible Agents.
      */
     get: operations["listTenantAgents"];
     put?: never;
@@ -1368,6 +1368,29 @@ export interface paths {
      */
     get: operations["searchTenantMessages"];
     put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/me/chat-layout": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** Read the calling Human's chat layout, initially empty at revision zero. */
+    get: operations["getChatLayout"];
+    /**
+     * Replace the calling Human's chat layout.
+     * @description Arrays define order. Use unique client-assigned group IDs and place each Room at most once. Omit group_id for ungrouped Rooms. Omitted Rooms are ungrouped and unranked. Omitting a group never deletes its chats. Inaccessible Rooms, unknown groups, duplicate IDs and blank names are rejected. On 409 CHAT_LAYOUT_CONFLICT reload before editing. A successful edit emits a personal chat-layout resource.invalidated hint.
+     */
+    put: operations["updateChatLayout"];
     post?: never;
     delete?: never;
     options?: never;
@@ -8243,6 +8266,26 @@ export interface components {
       items: components["schemas"]["MessageSearchHit"][];
       page: components["schemas"]["PageMeta"];
     };
+    ChatGroup: {
+      group_id: string;
+      name: string;
+    };
+    ChatPlacement: {
+      room_id: string;
+      group_id?: string;
+    };
+    ChatLayout: {
+      /** Format: int64 */
+      revision: number;
+      groups: components["schemas"]["ChatGroup"][];
+      placements: components["schemas"]["ChatPlacement"][];
+    };
+    UpdateChatLayoutRequest: {
+      /** Format: int64 */
+      expected_revision: number;
+      groups: components["schemas"]["ChatGroup"][];
+      placements: components["schemas"]["ChatPlacement"][];
+    };
     TenantRoomActivity: {
       /** @description Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
       running_room_ids: string[];
@@ -13944,6 +13987,60 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+    };
+  };
+  getChatLayout: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The current personal layout. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ChatLayout"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  updateChatLayout: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateChatLayoutRequest"];
+      };
+    };
+    responses: {
+      /** @description The current personal layout. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ChatLayout"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
     };
   };
   getTenantRoomActivity: {

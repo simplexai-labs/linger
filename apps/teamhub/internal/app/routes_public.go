@@ -253,6 +253,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPut, "/v0/tenants/:tenantId/personal-wiki/documents/:documentId", nil, session, a.bindDocumentToPersonalWiki),
 		route(http.MethodPost, "/v0/tenants/:tenantId/personal-wiki/documents/uploads", httpapi.UploadPersonalWikiDocumentParams{}, session, idempotencyKeyRequired, a.uploadPersonalWikiDocument),
 		route(http.MethodGet, "/v0/tenants/:tenantId/personal-wiki/graph", nil, session, a.getPersonalKnowledgeGraphVisualization),
+		route(http.MethodGet, "/v0/tenants/:tenantId/me/chat-layout", nil, session, a.getChatLayout),
+		route(http.MethodPut, "/v0/tenants/:tenantId/me/chat-layout", nil, session, a.updateChatLayout),
 		route(http.MethodGet, "/v0/tenants/:tenantId/room-activity", nil, session, a.getTenantRoomActivity),
 		route(http.MethodGet, "/v0/tenants/:tenantId/rooms", httpapi.ListRoomsParams{}, session, a.listRooms),
 		route(http.MethodPost, "/v0/tenants/:tenantId/rooms", nil, session, a.createRoom),

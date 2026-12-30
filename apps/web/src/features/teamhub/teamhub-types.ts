@@ -424,6 +424,7 @@ export type TeamHubInvalidationResource =
   | "directory"
   | "agents"
   | "another-me"
+  | "chat-layout"
   | "meetings"
   | "computers"
   | "connections"

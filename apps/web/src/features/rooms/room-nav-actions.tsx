@@ -22,7 +22,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { ActionMenu } from "@/components/ui/action-menu";
+import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -238,6 +238,7 @@ const frostedMenuSepClass = "room-nav-action-sep";
 /** Collaboration Room row menu: Pin/Unpin, Rename, and Delete Room. */
 export function RoomRowMenu({
   anchorPoint,
+  layoutItems = [],
   onOpenChange,
   onRequestDelete,
   onStartRename,
@@ -247,6 +248,7 @@ export function RoomRowMenu({
   tenantId,
 }: {
   anchorPoint?: ContextMenuPoint | null;
+  layoutItems?: ActionMenuItem[];
   onOpenChange: (open: boolean) => void;
   onRequestDelete: () => void;
   onStartRename: () => void;
@@ -288,6 +290,7 @@ export function RoomRowMenu({
           label: t(pinned ? roomListMessages.unpin : roomListMessages.pin),
           onSelect: onTogglePin,
         },
+        ...layoutItems,
         {
           disabled: !isOwner,
           icon: <Icon icon={PencilEdit02Icon} size={14} />,
@@ -318,6 +321,7 @@ export function RoomRowMenu({
 export function AgentRowMenu({
   agentId,
   anchorPoint,
+  layoutItems = [],
   anotherMeRoomId,
   name,
   onOpenChange,
@@ -330,6 +334,7 @@ export function AgentRowMenu({
 }: {
   agentId: string | undefined;
   anchorPoint?: ContextMenuPoint | null;
+  layoutItems?: ActionMenuItem[];
   anotherMeRoomId?: string;
   name: string;
   onOpenChange: (open: boolean) => void;
@@ -375,6 +380,7 @@ export function AgentRowMenu({
             label: t(pinned ? roomListMessages.unpin : roomListMessages.pin),
             onSelect: onTogglePin,
           },
+          ...layoutItems,
           {
             disabled: !canRename,
             icon: <Icon icon={PencilEdit02Icon} size={14} />,
