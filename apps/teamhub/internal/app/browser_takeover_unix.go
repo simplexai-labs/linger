@@ -3,6 +3,9 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -21,4 +24,11 @@ func privateTakeoverSocket(socket string) bool {
 		return ok && int(stat.Uid) == os.Geteuid() && (kind != os.ModeDir || info.Mode().Perm() == 0700)
 	}
 	return private(filepath.Dir(socket), os.ModeDir) && private(socket, os.ModeSocket)
+}
+
+func dialTakeoverBridge(ctx context.Context, socket string) (net.Conn, error) {
+	if !privateTakeoverSocket(socket) {
+		return nil, errors.New("invalid private browser takeover socket")
+	}
+	return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 }

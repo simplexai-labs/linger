@@ -1,14 +1,16 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   createWriteStream,
   mkdirSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { finished } from "node:stream";
+import { promisify } from "node:util";
 
 import {
   ENV_LOCALMODELS_UPDATE_CHANNEL,
@@ -107,6 +109,23 @@ export interface ComputerDaemonOptions {
       { python: string; module_dir: string } | undefined
     >;
   };
+  // Resolves the private IPC endpoint (Unix socket on macOS/Linux, Named Pipe
+  // on Windows) and shared secret used to bridge TeamHub and the local
+  // Computer Daemon for browser takeover and live computer viewport supervision.
+  readonly resolveBrowserTakeoverBridge?: (config: DesktopConfig) => Promise<
+    | Readonly<{
+        LINGER_BROWSER_TAKEOVER_SOCKET: string;
+        LINGER_BROWSER_TAKEOVER_SECRET: string;
+      }>
+    | undefined
+  >;
+  // Path to the daemon executable used by `spawn`, allowing Desktop to check
+  // capability compatibility before injecting platform-specific bridge env into
+  // an independently updated or rolled-back binary.
+  readonly daemonExecutable?: string;
+  readonly supportsBrowserTakeoverBridge?: (
+    daemonExecutable: string,
+  ) => Promise<boolean>;
   // Reconcile persisted Kit paths before writing computer/config.json on launch.
   readonly reconcileLocalmodelsRuntime?: (
     ctx: ModuleContext,
@@ -386,6 +405,7 @@ export class ComputerDaemonModule implements Module {
   readonly stopTimeoutMs = DAEMON_STOP_TIMEOUT_MS;
   readonly #options: ComputerDaemonOptions;
   #spawnOverride: SpawnDaemon | undefined;
+  #daemonExecutableOverride: string | undefined;
   #teamhubCliOverride: string | undefined;
   #extraEnv: Readonly<Record<string, string>> | undefined;
   #ctx: ModuleContext | undefined;
@@ -633,11 +653,15 @@ export class ComputerDaemonModule implements Module {
    */
   reloadBinary(options: {
     readonly spawn: SpawnDaemon;
+    readonly daemonExecutable?: string;
     readonly teamhubCliDirectory?: string;
     readonly extraEnv?: Readonly<Record<string, string>>;
     readonly whenIdle?: boolean;
   }): void {
     this.#spawnOverride = options.spawn;
+    if (options.daemonExecutable !== undefined) {
+      this.#daemonExecutableOverride = options.daemonExecutable;
+    }
     if (options.teamhubCliDirectory !== undefined) {
       this.#teamhubCliOverride = options.teamhubCliDirectory;
     }
@@ -884,6 +908,55 @@ export class ComputerDaemonModule implements Module {
         }
       }
       let env = this.#launchEnvironment(this.#env, config);
+      if (this.#options.resolveBrowserTakeoverBridge) {
+        delete env.LINGER_BROWSER_TAKEOVER_SOCKET;
+        delete env.LINGER_BROWSER_TAKEOVER_SECRET;
+        if (config.localServer !== false) {
+          const activeExecutable =
+            this.#daemonExecutableOverride ?? this.#options.daemonExecutable;
+          let bridgeSupported = true;
+          if (this.#options.supportsBrowserTakeoverBridge && activeExecutable) {
+            bridgeSupported = await this.#options
+              .supportsBrowserTakeoverBridge(activeExecutable)
+              .catch(() => false);
+            if (
+              this.#stopping ||
+              this.#child ||
+              this.#driver ||
+              generation !== this.#launchGeneration
+            )
+              return;
+            if (!bridgeSupported) {
+              ctx.log.warn(
+                "computer_daemon.takeover_bridge_unsupported_daemon",
+                {
+                  daemonExecutable: activeExecutable,
+                },
+              );
+            }
+          }
+          if (bridgeSupported) {
+            try {
+              const bridge =
+                await this.#options.resolveBrowserTakeoverBridge(config);
+              if (
+                this.#stopping ||
+                this.#child ||
+                this.#driver ||
+                generation !== this.#launchGeneration
+              )
+                return;
+              if (bridge) {
+                env = { ...env, ...bridge };
+              }
+            } catch (error) {
+              ctx.log.warn("computer_daemon.takeover_bridge_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+      }
       this.#launchedKitChannel = resolveConfiguredKitChannel(
         config.updateChannel,
         env,
@@ -1485,3 +1558,55 @@ export const protectWithDaemon =
         }),
       );
     });
+
+const execFileAsync = promisify(execFile);
+const takeoverBridgeCapabilityCache = new Map<string, boolean>();
+const MAX_CAPABILITY_CACHE_ENTRIES = 32;
+
+// Probes whether a daemon binary supports the browser takeover / live viewport
+// IPC bridge on `platform`. Older Windows and Linux daemons reject any nonempty
+// takeover bridge env at startup and crash; probing `capabilities` lets Desktop
+// safely omit those env vars when launching or rolling back to an older binary.
+export async function probeDaemonBrowserTakeoverBridgeSupport(
+  daemonExecutable: string,
+  platform: NodeJS.Platform = process.platform,
+  timeoutMs = 2_500,
+): Promise<boolean> {
+  if (platform === "darwin") return true;
+  if (platform !== "linux" && platform !== "win32") return false;
+  const targetOS = platform === "win32" ? "windows" : platform;
+  let cacheKey: string | undefined;
+  try {
+    const info = statSync(daemonExecutable);
+    cacheKey = `${daemonExecutable}\0${info.mtimeMs}\0${info.size}\0${targetOS}`;
+    const cached = takeoverBridgeCapabilityCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+  } catch {
+    return false;
+  }
+  let supported: boolean;
+  let cacheable = false;
+  try {
+    const { stdout } = await execFileAsync(daemonExecutable, ["capabilities"], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 16 * 1024,
+    });
+    const parsed = JSON.parse(stdout.trim()) as {
+      browserTakeoverBridge?: unknown;
+    };
+    supported =
+      Array.isArray(parsed.browserTakeoverBridge) &&
+      parsed.browserTakeoverBridge.includes(targetOS);
+    cacheable = true;
+  } catch {
+    supported = false;
+  }
+  if (cacheKey && cacheable) {
+    if (takeoverBridgeCapabilityCache.size >= MAX_CAPABILITY_CACHE_ENTRIES) {
+      takeoverBridgeCapabilityCache.clear();
+    }
+    takeoverBridgeCapabilityCache.set(cacheKey, supported);
+  }
+  return supported;
+}

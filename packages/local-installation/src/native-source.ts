@@ -22,10 +22,13 @@ import {
 } from "./source-checkout.js";
 import {
   INSTANCE_BUSY,
+  ensureBrowserTakeoverBridgeEnv,
   loadInstance,
   privateDirectory,
+  readBrowserTakeoverSecret,
   readLocalIdentityKey,
   withInstanceLock,
+  type BrowserTakeoverBridgeEnv,
   type Instance,
   type InstanceLockOptions,
 } from "./instance.js";
@@ -1488,6 +1491,21 @@ async function runNativeSource(
     if (!identityKey)
       throw new Error("The instance has no server identity key.");
     secrets.push(identityKey);
+    // Auto-generated takeover bridge credentials belong only to Desktop-managed
+    // instances (where Desktop launches the matching Computer Daemon with the
+    // same managed socket and secret). Standalone installations keep any
+    // explicit paired configuration supplied by the operator so TeamHub and
+    // the standalone Computer stay aligned.
+    const browserTakeover = options.externalComputer
+      ? await ensureBrowserTakeoverBridgeEnv(instance.root).catch(
+          () => undefined,
+        )
+      : resolveExplicitBrowserTakeoverBridgeEnv({
+          ...process.env,
+          ...configured.env,
+        });
+    if (browserTakeover)
+      secrets.push(browserTakeover.LINGER_BROWSER_TAKEOVER_SECRET);
     for (const message of configured.warnings)
       emit({ kind: "log", stage, message });
     const current = instance;
@@ -2181,10 +2199,12 @@ async function runNativeSource(
           ...configured.env,
           SIMPLEX_REGION: region,
         };
-        // Only TeamHub gets the identity key and pre-reserved voice tools bin
-        // (serviceOptions); no other service reads them.
+        // Only TeamHub gets the identity key, takeover bridge credentials, and
+        // pre-reserved voice tools bin (serviceOptions); no other service reads them.
         delete baseEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
         delete baseEnv.TEAMHUB_VOICE_TOOLS_BIN;
+        delete baseEnv.LINGER_BROWSER_TAKEOVER_SOCKET;
+        delete baseEnv.LINGER_BROWSER_TAKEOVER_SECRET;
         const buildEnv = (): NodeJS.ProcessEnv => ({
           ...baseEnv,
           ...(voice
@@ -2442,14 +2462,23 @@ async function runNativeSource(
             }
           : {};
         const nodeServicesSettings = JSON.stringify({ ...shared, ...proxied });
-        // TeamHub also restarts for a new identity key or search-tools state;
-        // the digest keeps the key itself out of the process record.
+        // TeamHub also restarts for a new identity key, takeover bridge, or
+        // search-tools state; the digests keep secrets out of the process record.
         const buildTeamhubSettings = () =>
           JSON.stringify({
             ...shared,
             ...proxied,
             ...(searchTools ? { search: searchTools.rustxng } : {}),
             identity: createHash("sha256").update(identityKey).digest("hex"),
+            ...(browserTakeover
+              ? {
+                  takeover: createHash("sha256")
+                    .update(
+                      `${browserTakeover.LINGER_BROWSER_TAKEOVER_SOCKET}\0${browserTakeover.LINGER_BROWSER_TAKEOVER_SECRET}`,
+                    )
+                    .digest("hex"),
+                }
+              : {}),
           });
         let teamhubSettings = buildTeamhubSettings();
         const storedBefore = await loadInstance({ name: current.name, home });
@@ -2642,6 +2671,7 @@ async function runNativeSource(
                       ...proxyEnv,
                       TEAMHUB_LOCAL_IDENTITY_KEY: identityKey,
                       TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
+                      ...(browserTakeover ?? {}),
                       ...(voice ? { TEAMHUB_VOICE_TOOLS_BIN: voice.bin } : {}),
                     },
                     parsedNativeEnv: env,
@@ -3672,6 +3702,18 @@ async function resolveCachedVoiceToolsBin(
   return undefined;
 }
 
+function resolveExplicitBrowserTakeoverBridgeEnv(
+  env: NodeJS.ProcessEnv,
+): BrowserTakeoverBridgeEnv | undefined {
+  const socket = env.LINGER_BROWSER_TAKEOVER_SOCKET?.trim();
+  const secret = env.LINGER_BROWSER_TAKEOVER_SECRET?.trim();
+  if (!socket || !secret) return undefined;
+  return {
+    LINGER_BROWSER_TAKEOVER_SOCKET: socket,
+    LINGER_BROWSER_TAKEOVER_SECRET: secret,
+  };
+}
+
 async function loadSwitchServiceEnvironment(
   instance: Instance,
   home: string,
@@ -3681,18 +3723,24 @@ async function loadSwitchServiceEnvironment(
   readonly parsedNativeEnv: Readonly<Record<string, string | undefined>>;
   readonly proxyEnv: Record<string, string>;
   readonly identityKey: string | undefined;
+  readonly browserTakeover: BrowserTakeoverBridgeEnv | undefined;
   readonly voiceBin: string | undefined;
 }> {
-  const [rawNativeEnv, userEnv, identityKey, liveKit, voiceBin] =
-    await Promise.all([
-      readPrivate(path.join(instance.root, "native.env")).catch(
-        () => undefined,
-      ),
-      readUserEnvironment(instance.root).catch(() => ({})),
-      readLocalIdentityKey(instance.root).catch(() => undefined),
-      readLiveKitSettings(instance.root).catch(() => undefined),
-      resolveCachedVoiceToolsBin(home, signal),
-    ]);
+  const [
+    rawNativeEnv,
+    userEnv,
+    identityKey,
+    existingTakeoverSecret,
+    liveKit,
+    voiceBin,
+  ] = await Promise.all([
+    readPrivate(path.join(instance.root, "native.env")).catch(() => undefined),
+    readUserEnvironment(instance.root).catch(() => ({})),
+    readLocalIdentityKey(instance.root).catch(() => undefined),
+    readBrowserTakeoverSecret(instance.root).catch(() => undefined),
+    readLiveKitSettings(instance.root).catch(() => undefined),
+    resolveCachedVoiceToolsBin(home, signal),
+  ]);
   const parsedNativeEnv: Record<string, string> = rawNativeEnv
     ? Object.fromEntries(
         Object.entries(parseEnv(rawNativeEnv)).filter(
@@ -3700,6 +3748,15 @@ async function loadSwitchServiceEnvironment(
         ),
       )
     : {};
+  const desktopManaged =
+    Boolean(existingTakeoverSecret) || instance.name === "desktop";
+  const browserTakeover = desktopManaged
+    ? await ensureBrowserTakeoverBridgeEnv(instance.root).catch(() => undefined)
+    : resolveExplicitBrowserTakeoverBridgeEnv({
+        ...process.env,
+        ...parsedNativeEnv,
+        ...userEnv,
+      });
   const region =
     parsedNativeEnv.SIMPLEX_REGION ||
     process.env.SIMPLEX_REGION ||
@@ -3724,8 +3781,17 @@ async function loadSwitchServiceEnvironment(
       : {}),
   };
   delete baseEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
+  delete baseEnv.LINGER_BROWSER_TAKEOVER_SOCKET;
+  delete baseEnv.LINGER_BROWSER_TAKEOVER_SECRET;
   const proxyEnv = systemProxyEnvironment(baseEnv);
-  return { baseEnv, parsedNativeEnv, proxyEnv, identityKey, voiceBin };
+  return {
+    baseEnv,
+    parsedNativeEnv,
+    proxyEnv,
+    identityKey,
+    browserTakeover,
+    voiceBin,
+  };
 }
 
 /**
@@ -3799,8 +3865,14 @@ export async function switchNativeRelease(
       );
     }
 
-    const { baseEnv, parsedNativeEnv, proxyEnv, identityKey, voiceBin } =
-      await loadSwitchServiceEnvironment(instance, home, signal);
+    const {
+      baseEnv,
+      parsedNativeEnv,
+      proxyEnv,
+      identityKey,
+      browserTakeover,
+      voiceBin,
+    } = await loadSwitchServiceEnvironment(instance, home, signal);
 
     const switchTeamhub = targetServices.has("teamhub");
     const switchNodeServices = targetServices.has("node-services");
@@ -3894,6 +3966,7 @@ export async function switchNativeRelease(
               ...(identityKey
                 ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey }
                 : {}),
+              ...(browserTakeover ?? {}),
               ...(voiceBin ? { TEAMHUB_VOICE_TOOLS_BIN: voiceBin } : {}),
             },
             effectiveNativeEnv,
@@ -3908,13 +3981,25 @@ export async function switchNativeRelease(
           args: [...teamhubCmd.args],
           cwd: teamhubCmd.cwd,
           env: teamhubEnv,
-          redactions: identityKey ? [identityKey] : [],
+          redactions: [
+            identityKey,
+            browserTakeover?.LINGER_BROWSER_TAKEOVER_SECRET,
+          ].filter((value): value is string => Boolean(value)),
           signal,
           settings: JSON.stringify({
             release: release.appVersion,
             artifactId: release.modules.backend.artifactId,
             proxy: proxyEnv.HTTPS_PROXY ?? "",
             documentPreviewOrigin: previewOrigin,
+            ...(browserTakeover
+              ? {
+                  takeover: createHash("sha256")
+                    .update(
+                      `${browserTakeover.LINGER_BROWSER_TAKEOVER_SOCKET}\0${browserTakeover.LINGER_BROWSER_TAKEOVER_SECRET}`,
+                    )
+                    .digest("hex"),
+                }
+              : {}),
           }),
           restartOnConfigurationChange: true,
           restartOnExit: SERVICE_RESTART_POLICY,
@@ -4126,12 +4211,15 @@ async function restoreBaselineServicesLocked(
     parsedNativeEnv,
     proxyEnv,
     identityKey,
+    browserTakeover,
     voiceBin,
   } = await loadSwitchServiceEnvironment(instance, home, signal);
   const baselineEnv: NodeJS.ProcessEnv = { ...loadedEnv };
   // Strip any V2-specific overrides so restored baseline services run cleanly
   // against the Shell's built-in `.simplexai-runtime` layout.
   delete baselineEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
+  delete baselineEnv.LINGER_BROWSER_TAKEOVER_SOCKET;
+  delete baselineEnv.LINGER_BROWSER_TAKEOVER_SECRET;
   delete baselineEnv.LINGER_NODE_DEPS_DIR;
   delete baselineEnv.LINGER_FALLBACK_NODE_DEPS_DIR;
   delete baselineEnv.LINGER_VOICE_RUNTIME_DIR;
@@ -4180,7 +4268,10 @@ async function restoreBaselineServicesLocked(
   }
 
   const restarted: SwitchableReleaseService[] = [];
-  const redactions = identityKey ? [identityKey] : [];
+  const redactions = [
+    identityKey,
+    browserTakeover?.LINGER_BROWSER_TAKEOVER_SECRET,
+  ].filter((value): value is string => Boolean(value));
 
   if (restoreBackend) {
     log?.("Stopping V2 backend services to restore Shell baseline.");
@@ -4210,6 +4301,7 @@ async function restoreBaselineServicesLocked(
           GIN_MODE: "release",
           TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
           ...(identityKey ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey } : {}),
+          ...(browserTakeover ?? {}),
           ...(voiceBin ? { TEAMHUB_VOICE_TOOLS_BIN: voiceBin } : {}),
         },
         effectiveNativeEnv,
@@ -4220,6 +4312,15 @@ async function restoreBaselineServicesLocked(
         release: releaseVersion,
         proxy: proxyEnv.HTTPS_PROXY ?? "",
         documentPreviewOrigin: previewOrigin,
+        ...(browserTakeover
+          ? {
+              takeover: createHash("sha256")
+                .update(
+                  `${browserTakeover.LINGER_BROWSER_TAKEOVER_SOCKET}\0${browserTakeover.LINGER_BROWSER_TAKEOVER_SECRET}`,
+                )
+                .digest("hex"),
+            }
+          : {}),
       });
       if (prebuiltTeamhub) {
         const teamhubCwd = existsSync(path.join(repo, "apps", "teamhub"))

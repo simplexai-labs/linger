@@ -361,7 +361,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 	if client != nil {
 		var watcher *windowShareWatcher
 		var sharedWatcher bool
-		if targetOS == "darwin" && op != nil {
+		if (targetOS == "darwin" || targetOS == "windows") && op != nil {
 			watcher = m.sharedWindowShare()
 			sharedWatcher = watcher != nil
 		}
@@ -1083,7 +1083,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		confirmed = pickConfirmed
 		return nil, err
 	}
-	if runtime.GOOS == "darwin" {
+	if c.targetOS() == "darwin" || c.targetOS() == "windows" {
 		if inBatch && batch.checked && batch.trackedPID != nil && batch.trackedWID != nil {
 			stepPID, stepWID := settlerWindowTarget(arguments)
 			if stepPID == 0 || stepWID == 0 || stepPID != *batch.trackedPID || stepWID != *batch.trackedWID {
@@ -3912,6 +3912,9 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 		return
 	}
 	bundleID, appName, _ := pidAppIdentity(ctx, pid)
+	if bundleID == "" && appName == "" && c.targetOS() == "windows" {
+		bundleID, appName = windowsViewportAppIdentity(pid, windowID)
+	}
 	if c.op != nil {
 		c.op.trackCuaOverlayWindow(c.windowShare, c.windowShareTaskID(), pid, bundleID, appName, windowID)
 		return
@@ -3919,6 +3922,30 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 	if c.windowShare != nil {
 		c.windowShare.watchWindowForTask(c.windowShareTaskID(), windowID, pid, appName, bundleID)
 	}
+}
+
+func windowsViewportAppIdentity(pid int, windowID uint32) (bundleID, appName string) {
+	var exe string
+	if windowID > 0 {
+		id := windowsInspectWindow(int64(pid), int64(windowID))
+		if trimmed := strings.TrimSpace(id.HostedExeBase); trimmed != "" {
+			exe = trimmed
+		} else if trimmed := strings.TrimSpace(id.ExeBase); trimmed != "" {
+			exe = trimmed
+		}
+	}
+	if exe == "" && pid > 0 {
+		exe = strings.TrimSpace(windowsProcessExeBase(int64(pid)))
+	}
+	if exe == "" {
+		return "", ""
+	}
+	exe = filepath.Base(strings.ReplaceAll(exe, `\`, `/`))
+	name := strings.TrimSuffix(exe, filepath.Ext(exe))
+	if name == "" {
+		name = exe
+	}
+	return exe, name
 }
 
 func (c *cuaSession) windowShareTaskID() string {

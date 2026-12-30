@@ -253,13 +253,20 @@ or it answers 400 `PUSH_SERVICE_NOT_ALLOWED`.
 
 ### Browser takeover
 
-A paired phone can control a waiting task tab on a Mac running both TeamHub
-and the Computer Daemon. This feature is off by default. Set
-`LINGER_BROWSER_TAKEOVER_SOCKET` to the same absolute Unix socket path in both
-processes. The socket (0600) and its parent directory (0700) must belong to
-the current user. Supply an independent random `LINGER_BROWSER_TAKEOVER_SECRET`
-of at least 32 bytes to both processes. Keep it out of the phone and Agent
-environment.
+A paired phone can control a waiting task tab on a macOS, Windows, or Linux
+host running both TeamHub and the Computer Daemon. Linger Desktop wires
+`LINGER_BROWSER_TAKEOVER_SOCKET` and `LINGER_BROWSER_TAKEOVER_SECRET`
+automatically for its local installation on macOS, Windows, and Linux once the
+active daemon binary advertises support via `capabilities` (using a private
+`0700` Unix socket directory on macOS/Linux, a secret-keyed HMAC-SHA256
+owner-only Named Pipe `\\.\pipe\linger-bt-<32hex>` verified by server owner SID
+on Windows so other local users cannot predict or squat the pipe name, and an
+instance-scoped private random secret kept outside `services.env`,
+`native.env`, and all Agent environments). Standalone deployments can enable
+it manually by setting `LINGER_BROWSER_TAKEOVER_SOCKET` to the same private
+Unix socket path (macOS/Linux) or `\\.\pipe\linger-bt-<hex>` Named Pipe name
+(Windows) and supplying the same random `LINGER_BROWSER_TAKEOVER_SECRET` of at
+least 32 bytes to both TeamHub and the Computer Daemon.
 
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
@@ -356,8 +363,9 @@ receipt. The only at-most-once input guard is the consumed frame version.
 
 ## Live computer viewport supervision
 
-A paired macOS Computer with the private authenticated Daemon socket
-configured also exposes read-only live computer supervision over the same
+Paired macOS, Windows, and Linux Computers also expose read-only live computer
+supervision over the same private authenticated Daemon IPC bridge (Unix socket
+on macOS/Linux, owner-verified Named Pipe on Windows) and
 `ListBrowserTakeoverRuns` authorization path:
 
 - `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
@@ -369,31 +377,48 @@ configured also exposes read-only live computer supervision over the same
   `null` for backwards compatibility. When a browser-takeover blocker is
   pending or controlled for an authorized Run in the Room, `mode` switches to
   `"takeover"` and includes the current `BrowserTakeover` object (with
-  `hasCover`). When the bridge is unconfigured, TeamHub returns `404`.
+  `decisionId` and `hasCover`) so the phone can upgrade in place (or save the
+  static cover and settle via `done`/`skipped` when `source: "user_chrome"` has
+  `canTakeover: false`). `user_chrome` reports `canObserveFrame: true` once an
+  extension-owned tab session is active on macOS or Windows and captures
+  strictly that owned tab through the active Playwright MCP relay without
+  capturing unrelated Chrome windows. Linux supports browser live viewport and
+  takeover/blocker flows in graphical sessions (including Wayland sessions
+  where X11 desktop automation is unavailable), while Linux native desktop
+  window capture remains unsupported (`canObserveFrame: false`). When the bridge
+  is unconfigured (for example on older Daemons or standalone hosts without
+  paired bridge env), TeamHub returns `404`.
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
   (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
   never modifies viewport metrics or interrupts Playwright), a connected
   everyday Chrome session (`user_chrome`, via the internal read-only in-memory
   `browser_observe_screenshot` Playwright tool strictly scoped to the Agent's
-  owned extension tab, serialized under `holdBrowserCalls -> browserLane ->
-holdBrowserFocus -> viewportCaptureSlot` with a 10 s page-generation-keyed
-  cache fallback while the browser lane is busy), or a native macOS desktop
-  window (`desktop_window`, via the bundled `LingerWindowShare.app`
-  `capture_frame` ScreenCaptureKit command, gated on binary capability probing
-  so older Desktop Shells degrade cleanly to `canObserveFrame: false`, serialized
-  to at most 2 concurrent captures with screen-lock checks before and after
-  pixel capture, and bounded with a 10 s waiter recycle deadline so a wedged
-  helper recovers cleanly). Supports `If-None-Match` and optional `sinceVersion`
-  returning `304 Not Modified` when the frame content is unchanged, or `200
-image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
-  `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
-  and temporarily unobservable, mid-navigation, or takeover-active states return
-  `409` (never `404`, so clients do not cache a capability downgrade).
+  owned extension tab, serialized under
+  `holdBrowserCalls -> browserLane -> holdBrowserFocus -> viewportCaptureSlot`
+  with a 10 s page-generation-keyed cache fallback while the browser lane is
+  busy), a native macOS desktop window (`desktop_window`, via the bundled
+  `LingerWindowShare.app` `capture_frame` ScreenCaptureKit command, gated on
+  binary capability probing so older Desktop Shells degrade cleanly to
+  `canObserveFrame: false`, serialized to at most 2 concurrent captures with
+  screen-lock checks before and after pixel capture, and bounded with a 10 s
+  waiter recycle deadline so a wedged helper recovers cleanly), or a native
+  Windows desktop window (`PrintWindow(..., PW_RENDERFULLCONTENT)` with
+  `flags=0` fallback, bound to the tracked PID before and after capture and
+  refusing frames whenever Windows is locked or on a secure desktop). Supports
+  `If-None-Match` and optional `sinceVersion` returning `304 Not Modified` when
+  the frame content is unchanged, or `200 image/jpeg` with `ETag`,
+  `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Version`, and
+  `Cache-Control: no-store`. Ended sessions return `410` and temporarily
+  unobservable, mid-navigation, or takeover-active states return `409` (never
+  `404`, so clients do not cache a capability downgrade).
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
   `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
-  Operation's `pauseGate`, forwards `{"paused": bool}` to `windowShareWatcher`
-  on macOS for compatibility with older desktop PiP helpers, and returns
+  Operation's cross-platform `pauseGate` (active on macOS, Windows, and Linux
+  whenever the bridge is enabled, decoupled from the macOS desktop floating PiP
+  toggle), forwards `{"paused": bool}` to `windowShareWatcher` on macOS for
+  compatibility with older desktop PiP helpers (the current buttonless
+  `FloatingPIP.setExternalPaused` is a no-op), and returns
   `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
   budgets or non-pausable states return `409`; ended sessions return `410`.
 
