@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"math"
 	"net/url"
@@ -83,6 +84,8 @@ type takeoverPage struct {
 	seq                         uint64
 	release                     func()
 	seen                        takeoverView
+	seenKeyOnly                 bool
+	seenLayout                  float64
 	viewportWidth               int
 	desktopWidth, desktopHeight int
 	measured                    takeoverView
@@ -94,7 +97,7 @@ type takeoverPage struct {
 
 type takeoverView struct {
 	loader, url                                    string
-	layout, contentWidth                           float64
+	contentWidth, contentHeight                    float64
 	ClientWidth, ClientHeight, PageX, PageY, Scale float64
 }
 
@@ -177,7 +180,7 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 	}
 	p.sessionID = attached.SessionID
 	if p.call(ctx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
-		p.call(ctx, "Performance.enable", nil, nil) != nil || p.validate(ctx) != nil {
+		p.validate(ctx) != nil {
 		return nil, errTakeoverPageLost
 	}
 	op.pages.setReturnedTarget(p.targetID, p.origin)
@@ -381,7 +384,7 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 	}
 	var metrics struct {
 		CSSVisualViewport takeoverView
-		CSSContentSize    struct{ Width float64 }
+		CSSContentSize    struct{ Width, Height float64 }
 	}
 	if p.checkTarget(ctx, true) != nil || p.call(ctx, "Page.getFrameTree", nil, &tree) != nil || p.call(ctx, "Page.getLayoutMetrics", nil, &metrics) != nil {
 		return takeoverView{}, errTakeoverPageLost
@@ -391,24 +394,9 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 		v.ClientHeight <= 0 || v.ClientWidth <= 0 || v.Scale != 1 {
 		return takeoverView{}, errTakeoverPageLost
 	}
-	// A page can move its controls without changing its URL or viewport.
-	var perf struct {
-		Metrics []struct {
-			Name  string
-			Value float64
-		}
-	}
-	if p.call(ctx, "Performance.getMetrics", nil, &perf) != nil {
-		return takeoverView{}, errTakeoverPageLost
-	}
-	for _, metric := range perf.Metrics {
-		if metric.Name == "LayoutCount" {
-			v.loader, v.url, v.layout = f.LoaderID, f.URL, metric.Value
-			v.contentWidth = metrics.CSSContentSize.Width
-			return v, nil
-		}
-	}
-	return takeoverView{}, errTakeoverPageLost
+	v.loader, v.url = f.LoaderID, f.URL
+	v.contentWidth, v.contentHeight = metrics.CSSContentSize.Width, metrics.CSSContentSize.Height
+	return v, nil
 }
 
 const phoneViewportWidth = 430
@@ -437,7 +425,7 @@ func (p *takeoverPage) setPhoneViewport(ctx context.Context) error {
 }
 
 func (p *takeoverPage) resizeViewport(ctx context.Context, before takeoverView, width, height int) (takeoverView, error) {
-	p.seen = takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	// A lost reply may mean the resize took effect. close must undo it too.
 	p.viewportWidth = width
 	// A phone-width desktop viewport at 1x blurs small type on Retina screens.
@@ -562,7 +550,7 @@ func (p *takeoverPage) measure(ctx context.Context, loader, expression string, f
 	}
 	if p.call(ctx, "Runtime.evaluate", map[string]any{
 		"expression": expression, "contextId": p.worldID, "returnByValue": true,
-		"silent": true, "timeout": 250, "allowUnsafeEvalBlockedByCSP": false,
+		"silent": true, "timeout": 500, "allowUnsafeEvalBlockedByCSP": false,
 	}, &response) != nil {
 		return 0, errTakeoverPageLost
 	}
@@ -573,7 +561,7 @@ func (p *takeoverPage) measure(ctx context.Context, loader, expression string, f
 }
 
 func (p *takeoverPage) clearViewport(ctx context.Context) error {
-	p.seen, p.measured = takeoverView{}, takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout, p.measured = takeoverView{}, false, 0, takeoverView{}
 	p.focus = ""
 	if p.viewportWidth == 0 {
 		return nil
@@ -605,10 +593,375 @@ func (p *takeoverPage) validate(ctx context.Context) error {
 	return err
 }
 
+// takeoverLayoutHelperJS defines the shared isolated-world hit-test,
+// visibility, and modal-dialog helpers used across layout snapshot and
+// verification scripts so all three checks apply identical geometry rules.
+const takeoverLayoutHelperJS = `
+		const normalizeSvg = (el) => {
+			if (!el) return el;
+			// Normalize to the outermost <svg> ancestor in this tree so nested
+			// <svg> icons match snapshotLayout's skip-svg-descendants rule.
+			let topSvg = null;
+			for (let cur = el; cur; cur = cur.parentElement) {
+				if ((cur.localName || "").toLowerCase() === "svg") topSvg = cur;
+			}
+			return topSvg || el;
+		};
+		const deepHit = (x, y) => {
+			let el = document.elementFromPoint(x, y);
+			for (let d = 0; el && d < 12; d++) {
+				const sr = el.shadowRoot;
+				if (!sr || typeof sr.elementFromPoint !== "function") break;
+				const inner = sr.elementFromPoint(x, y);
+				if (!inner || inner === el) break;
+				el = inner;
+			}
+			return normalizeSvg(el);
+		};
+		const hitTestable = (cs) =>
+			cs.display !== "none" &&
+			cs.visibility !== "hidden" &&
+			cs.visibility !== "collapse" &&
+			cs.pointerEvents !== "none";
+		const hitVisible = (cs) =>
+			hitTestable(cs) &&
+			parseFloat(cs.opacity) > 0;
+		const collectDialogs = (vw, vh, onDialog) => {
+			const out = [];
+			const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+			for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
+				const d = dialogNodes[i];
+				const r = d.getBoundingClientRect();
+				if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
+				const cs = getComputedStyle(d);
+				if (!hitVisible(cs)) continue;
+				if (onDialog) onDialog(d);
+				out.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+			}
+			return out;
+		};`
+
+// snapshotLayout records visible viewport element geometry, a 5x5 hit-test
+// grid, and visible modal dialogs inside the isolated world before a frame
+// capture. Only a monotonic generation number crosses CDP; no text, selectors,
+// or form values leave the page.
+func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float64, error) {
+	const snapshot = `(() => {
+		const state = globalThis[Symbol.for("linger-layout")] ??= {generation: 0};
+		const vw = innerWidth, vh = innerHeight;
+		if (vw <= 0 || vh <= 0) return 0;
+		const deadline = performance.now() + 120;` + takeoverLayoutHelperJS + `
+		const rects = new WeakMap();
+		const boxes = [];
+		let domOrder = 0;
+		const record = (el) => {
+			if (!el) return false;
+			if (rects.has(el)) return true;
+			const r = el.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return false;
+			const cs = getComputedStyle(el);
+			if (!hitTestable(cs)) return false;
+			const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: 0};
+			rects.set(el, rec);
+			boxes.push(rec);
+			return true;
+		};
+		const skip = {head: 1, script: 1, style: 1, noscript: 1, template: 1, meta: 1, link: 1};
+		const seenSeed = new WeakSet();
+		let seedVisited = 0;
+		const walkSeedRoot = (root, perRootLimit, totalLimit, boxLimit) => {
+			if (!root || seenSeed.has(root) || boxes.length >= boxLimit || seedVisited >= totalLimit) return;
+			const localStack = [root];
+			let localVisited = 0;
+			while (localStack.length > 0 && boxes.length < boxLimit && seedVisited < totalLimit && localVisited < perRootLimit) {
+				if ((seedVisited & 31) === 31 && performance.now() >= deadline) break;
+				const el = localStack.pop();
+				if (!el || seenSeed.has(el)) continue;
+				seenSeed.add(el);
+				seedVisited++;
+				localVisited++;
+				const tag = el.localName;
+				if (skip[tag]) continue;
+				const r = el.getBoundingClientRect();
+				const onScreen = r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+				if (onScreen) {
+					const cs = getComputedStyle(el);
+					if (cs.display === "none") continue;
+					if (hitTestable(cs) && !rects.has(el)) {
+						const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: 0};
+						rects.set(el, rec);
+						boxes.push(rec);
+					}
+				} else if (r.width === 0 && r.height === 0) {
+					if (getComputedStyle(el).display === "none") continue;
+				}
+				if (tag === "svg") continue;
+				if (el.shadowRoot) {
+					const sc = el.shadowRoot.children;
+					for (let i = sc.length - 1; i >= 0; i--) localStack.push(sc[i]);
+				}
+				const ch = el.children;
+				for (let i = ch.length - 1; i >= 0; i--) localStack.push(ch[i]);
+			}
+		};
+		const dialogRootSet = new WeakSet();
+		const dialogRoots = [];
+		const addDialogRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el)) return;
+			dialogRootSet.add(el);
+			dialogRoots.push(el);
+		};
+		// Walk visible dialog subtrees FIRST (before interactive and grid passes)
+		// so a dense background page or SPA #root can never squeeze or starve modals.
+		const dialogs = collectDialogs(vw, vh, (d) => {
+			record(d);
+			addDialogRoot(d);
+		});
+		for (let i = 0; i < dialogRoots.length; i++) {
+			walkSeedRoot(dialogRoots[i], 300, 900, 900);
+		}
+		const nearSeedSet = new WeakSet();
+		const nearSeedRoots = [];
+		const addNearSeedRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el) || nearSeedSet.has(el)) return;
+			nearSeedSet.add(el);
+			nearSeedRoots.push(el);
+		};
+		const outerSeedSet = new WeakSet();
+		const outerSeedRoots = [];
+		const addOuterSeedRoot = (el) => {
+			if (!el || el === document.documentElement || el === document.body || dialogRootSet.has(el) || nearSeedSet.has(el) || outerSeedSet.has(el)) return;
+			outerSeedSet.add(el);
+			outerSeedRoots.push(el);
+		};
+		const grid = [];
+		// Sample center-outward so centered non-ARIA modals/portals seed ahead of
+		// corner background wrappers like an SPA #root painting (0.1, 0.1).
+		const frac = [0.5, 0.3, 0.7, 0.1, 0.9];
+		for (let i = 0; i < frac.length; i++) {
+			for (let j = 0; j < frac.length; j++) {
+				const gx = Math.min(vw - 1, Math.max(0, frac[i] * (vw - 1)));
+				const gy = Math.min(vh - 1, Math.max(0, frac[j] * (vh - 1)));
+				const el = deepHit(gx, gy);
+				let l = 0, t = 0;
+				if (el) {
+					record(el);
+					const r = el.getBoundingClientRect();
+					l = r.left;
+					t = r.top;
+					if (el.children.length > 0 || el.shadowRoot) addNearSeedRoot(el);
+					let anc = el;
+					for (let up = 0; anc && up < 5; up++) {
+						if (anc === document.body || anc === document.documentElement) break;
+						let parent = anc.parentElement;
+						if (!parent) {
+							const root = anc.getRootNode && anc.getRootNode();
+							if (root && root.host) parent = root.host;
+						}
+						// Seed closer containers (up <= 2) ahead of outer wrappers so
+						// an in-#root modal/portal is walked before #root itself.
+						if (up >= 1 && up <= 2) addNearSeedRoot(anc);
+						if (!parent || parent === document.body || parent === document.documentElement || parent.children.length > 64) {
+							addOuterSeedRoot(anc);
+							break;
+						}
+						anc = parent;
+					}
+					if (anc && anc !== document.body && anc !== document.documentElement) addOuterSeedRoot(anc);
+				}
+				if (typeof document.elementsFromPoint === "function") {
+					const hits = document.elementsFromPoint(gx, gy);
+					for (let h = 0; h < Math.min(hits.length, 6); h++) {
+						const hit = normalizeSvg(hits[h]);
+						if (!hit || hit === document.body || hit === document.documentElement) continue;
+						record(hit);
+						if (h <= 2 && (hit.children.length > 0 || hit.shadowRoot)) addNearSeedRoot(hit);
+						const parent = hit.parentElement;
+						if (parent === document.body || (parent && parent.children.length > 64)) addOuterSeedRoot(hit);
+					}
+				}
+				grid.push({x: gx, y: gy, el, l, t});
+			}
+		}
+		// Walk closer hit containers ahead of background interactive nodes and outer wrappers.
+		for (let i = 0; i < nearSeedRoots.length; i++) {
+			walkSeedRoot(nearSeedRoots[i], 80, 1600, 1600);
+		}
+		const interactive = document.querySelectorAll('a,button,input,textarea,select,label,[role],[tabindex]');
+		let interactiveRecorded = 0;
+		for (let i = 0; i < interactive.length && interactiveRecorded < 512 && boxes.length < 2100; i++) {
+			if ((i & 63) === 63 && performance.now() >= deadline) break;
+			const el = normalizeSvg(interactive[i]);
+			if (!record(el)) continue;
+			interactiveRecorded++;
+			if ((el.localName || "").toLowerCase() === "svg") continue;
+			const inner = el.children;
+			for (let k = 0; k < inner.length && k < 16 && boxes.length < 2100; k++) {
+				const child = normalizeSvg(inner[k]);
+				record(child);
+				if ((child.localName || "").toLowerCase() === "svg") continue;
+				const grand = child.children;
+				for (let m = 0; m < grand.length && m < 8 && boxes.length < 2100; m++) {
+					record(normalizeSvg(grand[m]));
+				}
+			}
+		}
+		for (let i = 0; i < outerSeedRoots.length; i++) {
+			walkSeedRoot(outerSeedRoots[i], 80, 2000, 2250);
+		}
+		const seenDFS = new WeakSet();
+		const stack = [];
+		if (document.documentElement) stack.push(document.documentElement);
+		let visited = 0;
+		const maxVisited = 8000;
+		while (stack.length > 0 && boxes.length < 2500 && visited < maxVisited) {
+			if ((visited & 63) === 63 && performance.now() >= deadline) break;
+			const el = stack.pop();
+			if (!el || seenDFS.has(el)) continue;
+			seenDFS.add(el);
+			visited++;
+			const tag = el.localName;
+			if (skip[tag]) continue;
+			const r = el.getBoundingClientRect();
+			const onScreen = r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+			if (onScreen) {
+				const cs = getComputedStyle(el);
+				if (cs.display === "none") continue;
+				if (hitTestable(cs)) {
+					const existing = rects.get(el);
+					if (existing) {
+						existing.ord = ++domOrder;
+					} else {
+						const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
+						rects.set(el, rec);
+						boxes.push(rec);
+					}
+				}
+			} else if (r.width === 0 && r.height === 0) {
+				// Prune display:none subtrees without calling getComputedStyle on
+				// every offscreen non-zero-rect node.
+				if (getComputedStyle(el).display === "none") continue;
+			}
+			if (tag === "svg") continue;
+			if (el.shadowRoot) {
+				const sc = el.shadowRoot.children;
+				for (let i = sc.length - 1; i >= 0; i--) stack.push(sc[i]);
+			}
+			const ch = el.children;
+			for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i]);
+		}
+		state.generation++;
+		state.rects = rects;
+		state.boxes = boxes;
+		state.grid = grid;
+		state.dialogs = dialogs;
+		return state.generation;
+	})()`
+	return p.measure(ctx, loader, snapshot, 0)
+}
+
+// verifyFrameLayout confirms after screenshot capture that the 5x5 hit-test
+// grid and visible dialogs did not shift or gain a covering overlay mid-capture,
+// while tolerating benign in-place repaints such as countdown ticks.
+func (p *takeoverPage) verifyFrameLayout(ctx context.Context, loader string, gen float64) (bool, error) {
+	expr := fmt.Sprintf(`((expected) => {
+		const state = globalThis[Symbol.for("linger-layout")];
+		if (!state || state.generation !== expected) return 0;
+		const vw = innerWidth, vh = innerHeight;`+takeoverLayoutHelperJS+`
+		for (let i = 0; i < state.grid.length; i++) {
+			const g = state.grid[i];
+			const cur = deepHit(g.x, g.y);
+			if (cur !== g.el) return 0;
+			if (cur) {
+				const r = cur.getBoundingClientRect();
+				if (Math.abs(r.left - g.l) > 2 || Math.abs(r.top - g.t) > 2) return 0;
+			}
+		}
+		const curDialogs = collectDialogs(vw, vh, null);
+		if (curDialogs.length !== state.dialogs.length) return 0;
+		for (let i = 0; i < curDialogs.length; i++) {
+			const a = state.dialogs[i], b = curDialogs[i];
+			if (a.el !== b.el || Math.abs(a.l - b.l) > 2 || Math.abs(a.t - b.t) > 2 || Math.abs(a.r - b.r) > 2 || Math.abs(a.b - b.b) > 2) return 0;
+		}
+		return 1;
+	})(%.0f)`, gen)
+	ok, err := p.measure(ctx, loader, expr, 0)
+	if err != nil {
+		return false, err
+	}
+	return ok == 1, nil
+}
+
+// verifyPointerLayout verifies that every target coordinate of a pointer
+// gesture (tap, scroll, drag start/end) still hits the same visible element
+// with unchanged geometry/stacking and that no element covering that point
+// shifted away or was covered by a fixed overlay, even when viewport and
+// document dimensions did not change.
+func (p *takeoverPage) verifyPointerLayout(ctx context.Context, loader string, gen float64, points [][2]float64) (bool, error) {
+	var pts strings.Builder
+	pts.WriteByte('[')
+	for i, pt := range points {
+		if i > 0 {
+			pts.WriteByte(',')
+		}
+		fmt.Fprintf(&pts, "[%.2f,%.2f]", pt[0], pt[1])
+	}
+	pts.WriteByte(']')
+	expr := fmt.Sprintf(`((expected, points) => {
+		const state = globalThis[Symbol.for("linger-layout")];
+		if (!state || state.generation !== expected) return 0;
+		const vw = innerWidth, vh = innerHeight;`+takeoverLayoutHelperJS+`
+		const sameBox = (r, rec) =>
+			Math.abs(r.left - rec.l) <= 2 &&
+			Math.abs(r.top - rec.t) <= 2 &&
+			Math.abs(r.right - rec.r) <= 2 &&
+			Math.abs(r.bottom - rec.b) <= 2;
+		const curDialogs = collectDialogs(vw, vh, null);
+		if (curDialogs.length !== state.dialogs.length) return 0;
+		for (let i = 0; i < curDialogs.length; i++) {
+			const a = state.dialogs[i], b = curDialogs[i];
+			if (a.el !== b.el || Math.abs(a.l - b.l) > 2 || Math.abs(a.t - b.t) > 2 || Math.abs(a.r - b.r) > 2 || Math.abs(a.b - b.b) > 2) return 0;
+		}
+		for (let i = 0; i < points.length; i++) {
+			const px = points[i][0], py = points[i][1];
+			const cur = deepHit(px, py);
+			if (!cur) return 0;
+			const rec = state.rects.get(cur);
+			if (!rec) return 0;
+			const cr = cur.getBoundingClientRect();
+			const ccs = getComputedStyle(cur);
+			if (!hitTestable(ccs) || ccs.zIndex !== rec.zi || ccs.position !== rec.pos || !sameBox(cr, rec)) return 0;
+			for (let j = 0; j < state.boxes.length; j++) {
+				const box = state.boxes[j];
+				if (px < box.l || px > box.r || py < box.t || py > box.b) continue;
+				if (!box.el.isConnected) return 0;
+				const br = box.el.getBoundingClientRect();
+				const bcs = getComputedStyle(box.el);
+				if (!hitTestable(bcs) || bcs.zIndex !== box.zi || bcs.position !== box.pos || !sameBox(br, box)) return 0;
+				if (box.el !== cur && box.ord > 0 && rec.ord > 0) {
+					const rel = cur.compareDocumentPosition(box.el);
+					// Only compare DOM order when both nodes share a root (skip
+					// cross-shadow-root disconnected bit 1, which is order-arbitrary).
+					if ((rel & 1) === 0) {
+						if ((rel & 4) && box.ord < rec.ord) return 0;
+						if ((rel & 2) && box.ord > rec.ord) return 0;
+					}
+				}
+			}
+		}
+		return 1;
+	})(%.0f, %s)`, gen, pts.String())
+	ok, err := p.measure(ctx, loader, expr, 0)
+	if err != nil {
+		return false, err
+	}
+	return ok == 1, nil
+}
+
 func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.seen = takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	v, err := p.view(ctx)
 	if err != nil {
 		return takeoverFrame{}, err
@@ -620,6 +973,16 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	focus, err := p.currentFocus(ctx, v.loader)
 	if err != nil {
 		return takeoverFrame{}, err
+	}
+	layoutGen, err := p.snapshotLayout(ctx, v.loader)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return takeoverFrame{}, errTakeoverStale
+		}
+		return takeoverFrame{}, err
+	}
+	if layoutGen <= 0 {
+		return takeoverFrame{}, errTakeoverStale
 	}
 	var shot struct{ Data []byte }
 	params := map[string]any{"format": "jpeg", "quality": 84, "fromSurface": true, "captureBeyondViewport": false}
@@ -634,9 +997,10 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if err != nil {
 		return takeoverFrame{}, err
 	}
-	// Keep the original layout count in seen so a moving target can never
-	// receive a coordinate gesture based on this image.
-	if v != after && (focus == "" || !v.sameViewport(after)) {
+	// Reject frames whose document, viewport, or content geometry shifted
+	// during capture so coordinate gestures never land on a moved target.
+	// Benign DOM repaints/countdown ticks that preserve geometry stay valid.
+	if v != after && (focus == "" || !v.sameKeyViewport(after)) {
 		return takeoverFrame{}, errTakeoverStale
 	}
 	current, err := p.currentFocus(ctx, v.loader)
@@ -646,52 +1010,91 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if current != focus {
 		return takeoverFrame{}, errTakeoverStale
 	}
-	p.seen = v
+	sameLayout, err := p.verifyFrameLayout(ctx, v.loader, layoutGen)
+	if err != nil {
+		return takeoverFrame{}, err
+	}
+	if !sameLayout {
+		return takeoverFrame{}, errTakeoverStale
+	}
+	p.seen, p.seenKeyOnly, p.seenLayout = v, false, layoutGen
 	return takeoverFrame{Image: shot.Data, Width: dim.Width, Height: dim.Height, Focus: focus}, nil
 }
 
-// A background reflow cannot retarget a key. The document, viewport
-// and exact editor generation must still match at dispatch.
-func (v takeoverView) sameViewport(other takeoverView) bool {
-	v.layout = other.layout
+// Vertical content growth (for example an expanding multiline text area) cannot
+// retarget a keystroke. The document, viewport, horizontal layout and exact
+// editor generation must still match at dispatch.
+func (v takeoverView) sameKeyViewport(other takeoverView) bool {
+	v.contentHeight = other.contentHeight
 	return v == other
 }
 
 func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY float64, text string) error {
+	_, _, err := p.dispatchInput(ctx, action, x, y, toX, toY, text)
+	return err
+}
+
+func (p *takeoverPage) keyInputKeepFocus(ctx context.Context, action, text string) (string, bool, error) {
+	return p.dispatchInput(ctx, action, 0, 0, 0, 0, text)
+}
+
+func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, toX, toY float64, text string) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	seen, focus := p.seen, p.focus
-	p.seen = takeoverView{}
+	seen, seenKeyOnly, seenLayout, focus := p.seen, p.seenKeyOnly, p.seenLayout, p.focus
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	v, err := p.view(ctx)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	keyInput := action == "text" || action == "backspace" || action == "enter"
-	if v != seen && (!keyInput || !v.sameViewport(seen)) {
-		return errTakeoverStale
+	if keyInput {
+		if !v.sameKeyViewport(seen) {
+			return "", false, errTakeoverStale
+		}
+	} else if seenKeyOnly || v != seen {
+		return "", false, errTakeoverStale
 	}
 	if keyInput {
 		current, err := p.currentFocus(ctx, v.loader)
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		if focus == "" || current != focus {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
 	}
 	for _, n := range []float64{x, y, toX, toY} {
 		if n < 0 || n > 1 || math.IsNaN(n) {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
 	}
 	x, y = x*(v.ClientWidth-1), y*(v.ClientHeight-1)
 	toX, toY = toX*(v.ClientWidth-1), toY*(v.ClientHeight-1)
+	if !keyInput && (action == "tap" || action == "drag" || action == "scroll") {
+		if seenLayout <= 0 {
+			return "", false, errTakeoverStale
+		}
+		points := [][2]float64{{x, y}}
+		if action == "drag" {
+			points = append(points, [2]float64{toX, toY})
+		}
+		sameLayout, err := p.verifyPointerLayout(ctx, v.loader, seenLayout, points)
+		if err != nil {
+			return "", false, err
+		}
+		if !sameLayout {
+			return "", false, errTakeoverStale
+		}
+	}
 	switch action {
 	case "text":
 		if text == "" || len(text) > 1024 || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\r\n") {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
-		return p.call(ctx, "Input.insertText", map[string]any{"text": text}, nil)
+		if err := p.call(ctx, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
+			return "", false, err
+		}
 	case "enter", "backspace":
 		key, code := "Enter", 13
 		if action == "backspace" {
@@ -702,30 +1105,49 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 			params["text"] = "\r"
 		}
 		if p.call(ctx, "Input.dispatchKeyEvent", params, nil) != nil {
-			return errTakeoverPageLost
+			return "", false, errTakeoverPageLost
 		}
 		delete(params, "text")
 		params["type"] = "keyUp"
-		return p.call(ctx, "Input.dispatchKeyEvent", params, nil)
+		if err := p.call(ctx, "Input.dispatchKeyEvent", params, nil); err != nil {
+			return "", false, err
+		}
 	case "scroll":
-		return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)
+		return "", false, p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)
 	case "tap", "drag":
 		mouse := func(kind string, px, py float64, buttons int) error {
 			return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": kind, "x": px, "y": py, "button": "left", "buttons": buttons, "clickCount": 1}, nil)
 		}
 		if mouse("mousePressed", x, y, 1) != nil {
-			return errTakeoverPageLost
+			return "", false, errTakeoverPageLost
 		}
 		if action == "drag" {
 			for i := 1; i <= 12; i++ {
 				if mouse("mouseMoved", x+(toX-x)*float64(i)/12, y+(toY-y)*float64(i)/12, 1) != nil {
-					return errTakeoverPageLost
+					return "", false, errTakeoverPageLost
 				}
 			}
 			x, y = toX, toY
 		}
-		return mouse("mouseReleased", x, y, 0)
+		return "", false, mouse("mouseReleased", x, y, 0)
 	default:
-		return errTakeoverStale
+		return "", false, errTakeoverStale
 	}
+	// After a successful keyboard command, re-verify the viewport and active
+	// editor generation. When focus stays on the exact same editable control,
+	// re-arm seen so subsequent keystrokes can proceed without a full JPEG
+	// screenshot round-trip. Any navigation, scroll, blur, or focus jump leaves
+	// seen cleared so the client must fetch a fresh frame first.
+	if keyInput {
+		after, afterErr := p.view(ctx)
+		if afterErr == nil && after.sameKeyViewport(seen) {
+			afterFocus, focusErr := p.currentFocus(ctx, after.loader)
+			if focusErr == nil && afterFocus != "" && afterFocus == focus {
+				p.seen = after
+				p.seenKeyOnly = true
+				return afterFocus, true, nil
+			}
+		}
+	}
+	return "", false, nil
 }

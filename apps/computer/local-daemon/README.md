@@ -2716,10 +2716,16 @@ Each frame includes an opaque `focus` token for the active editable input,
 textarea or contenteditable element. An empty string means no editor has
 focus. Older Daemons omit the field. The token contains no form values or
 element identifiers. Blurring, changing editors or navigating invalidates
-it even when the image is unchanged. Text, Backspace and Enter consume
-the frame version and require the same editor at dispatch. A layout pass
-alone invalidates coordinate input but keeps that editor usable. When a code
-field advances automatically, the next digit needs a fresh frame.
+it even when the image is unchanged. Text, Backspace and Enter consume the
+frame version and require the same editor at dispatch; when focus stays on the
+same editable control afterwards, the bridge advances the version and re-arms
+keyboard-only readiness (`keyReady`) so continuous typing proceeds without a
+full JPEG screenshot round-trip per keystroke (pointer gestures still require a
+fresh frame, and an auto-advancing code field changes focus and needs a fresh
+frame). Pointer gestures verify target hit-test identity, viewport geometry,
+visible dialogs, and stacking order inside an isolated world before dispatch,
+tolerating benign in-place repaints while rejecting same-size DOM shifts or
+overlays with HTTP 409.
 
 After return the Agent must read the original tab without navigating,
 verify the check cleared and observe actual results after submission.

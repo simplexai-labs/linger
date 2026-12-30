@@ -22,28 +22,30 @@ func (b *takeoverBridge) appendEndedToSnapshotLocked(snap *takeoverLifecycleSnap
 	}
 }
 
-func (b *takeoverBridge) lifecycleSnapshotLocked(previousSeq uint64, hasPrev bool) takeoverLifecycleSnapshot {
-	snap := takeoverLifecycleSnapshot{Sequence: b.lifecycleSeq}
+func (b *takeoverBridge) lifecycleSnapshot(previousSeq uint64, hasPrev bool) takeoverLifecycleSnapshot {
+	b.mu.Lock()
 	h := b.current
+	now := time.Now()
+	if h != nil && h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+	} else if h != nil && h.isInactiveLocked(now) {
+		b.mu.Unlock()
+		if h.opMu.TryLock() {
+			b.releaseInactiveWithOpLock(h)
+			h.opMu.Unlock()
+		}
+		b.mu.Lock()
+		now = time.Now()
+	}
+	defer b.mu.Unlock()
+	snap := takeoverLifecycleSnapshot{Sequence: b.lifecycleSeq}
+	h = b.current
 	if h == nil {
 		b.appendEndedToSnapshotLocked(&snap, previousSeq, hasPrev)
 		return snap
 	}
-	now := time.Now()
 	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 		b.finishHandoffLocked(h, "expired", false)
-		snap.Sequence = b.lifecycleSeq
-		b.appendEndedToSnapshotLocked(&snap, previousSeq, hasPrev)
-		return snap
-	}
-	wasControlled := h.status == "controlled"
-	h.releaseInactive(now)
-	if wasControlled && h.status == "pending" {
-		b.notifyPending()
-		b.notifyLifecycleLocked()
-		snap.Sequence = b.lifecycleSeq
-	} else if wasControlled && h.status == "lost" {
-		b.recordEndedLocked(h, false)
 		snap.Sequence = b.lifecycleSeq
 		b.appendEndedToSnapshotLocked(&snap, previousSeq, hasPrev)
 		return snap
@@ -183,60 +185,114 @@ func (b *takeoverBridge) serveDecisionSettle(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		b.mu.Unlock()
 		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
 		return
 	}
 	h := b.current
 	if h == nil || h.id != req.ID || h.run.RunID != req.RunID || (h.allowsInteractiveControl() && h.page == nil) {
+		b.mu.Unlock()
 		writeTakeoverDecisionGone(w, "expired", false)
 		return
 	}
+	b.mu.Unlock()
+
+	h.opMu.Lock()
+	defer h.opMu.Unlock()
+
+	b.releaseInactiveWithOpLock(h)
+
+	b.mu.Lock()
 	now := time.Now()
+	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
+		return
+	}
 	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
 		writeTakeoverDecisionGone(w, "expired", false)
-		return
-	}
-	wasControlled := h.status == "controlled"
-	h.releaseInactive(now)
-	if wasControlled && h.status == "pending" {
-		b.notifyPending()
-		b.notifyLifecycleLocked()
-	} else if wasControlled && h.status == "lost" {
-		b.recordEndedLocked(h, false)
-		writeTakeoverDecisionGone(w, "lost", false)
 		return
 	}
 	if h.status == "controlled" {
+		b.mu.Unlock()
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	if h.status != "pending" {
-		writeTakeoverDecisionGone(w, h.status, false)
+		status := h.status
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, status, false)
 		return
 	}
-	if req.Action == "return" {
-		deadline := now.Add(8 * time.Second)
-		if h.expires.Before(deadline) {
-			deadline = h.expires
-		}
-		work, cancel := context.WithDeadline(h.ctx, deadline)
-		err := h.validate(work)
-		cancel()
-		if err != nil {
-			b.finishHandoffLocked(h, "lost", false)
-			writeTakeoverDecisionGone(w, "lost", false)
-			return
-		}
-		b.finishHandoffLocked(h, "returned", false)
-	} else {
+	if req.Action != "return" {
 		b.finishHandoffLocked(h, "cancelled", false)
+		status := h.status
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": status})
+		return
 	}
+	page := h.page
+	validateFn := h.validateFn
+	interactive := h.allowsInteractiveControl()
+	baseCtx := h.workBase()
+	deadline := now.Add(8 * time.Second)
+	if h.expires.Before(deadline) {
+		deadline = h.expires
+	}
+	b.mu.Unlock()
+
+	work, cancel := context.WithDeadline(baseCtx, deadline)
+	var validateErr error
+	if page != nil {
+		validateErr = page.validate(work)
+	} else if validateFn != nil {
+		validateErr = validateFn(work)
+	} else if interactive {
+		validateErr = errTakeoverPageLost
+	}
+	cancel()
+
+	b.mu.Lock()
+	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
+		return
+	}
+	if h.status == "controlled" {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if h.status != "pending" {
+		status := h.status
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, status, false)
+		return
+	}
+	if h.ctx != nil && (h.ctx.Err() != nil || !time.Now().Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, "expired", false)
+		return
+	}
+	if validateErr != nil {
+		b.finishHandoffLocked(h, "lost", false)
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, "lost", false)
+		return
+	}
+	b.finishHandoffLocked(h, "returned", false)
+	status := h.status
+	b.mu.Unlock()
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": h.status})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status})
 }
 
 func (b *takeoverBridge) serveDecisionStatus(w http.ResponseWriter, r *http.Request) {
@@ -246,49 +302,86 @@ func (b *takeoverBridge) serveDecisionStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	// Check immutable ended history before inspecting b.current so a completed
 	// or user-stopped takeover that remains in b.current never gets reported as
 	// expired (or loses stoppedByUser) once its original deadline passes.
 	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		b.mu.Unlock()
 		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
 		return
 	}
 	h := b.current
-	if h != nil && h.id == req.ID && (req.RunID == "" || h.run.RunID == req.RunID) {
+	if h == nil || h.id != req.ID || (req.RunID != "" && h.run.RunID != req.RunID) {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	now := time.Now()
+	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
+		writeTakeoverDecisionGone(w, "expired", false)
+		return
+	}
+	needRelease := h.isInactiveLocked(now)
+	needValidate := h.status == "pending" && !h.allowsInteractiveControl() && h.validateFn != nil
+	if !needRelease && !needValidate {
 		if h.status != "pending" && h.status != "controlled" {
-			writeTakeoverDecisionGone(w, h.status, false)
+			status := h.status
+			b.mu.Unlock()
+			writeTakeoverDecisionGone(w, status, false)
 			return
 		}
-		now := time.Now()
-		if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
-			b.finishHandoffLocked(h, "expired", false)
-			writeTakeoverDecisionGone(w, "expired", false)
-			return
-		}
-		wasControlled := h.status == "controlled"
-		h.releaseInactive(now)
-		if wasControlled && h.status == "pending" {
-			b.notifyPending()
-			b.notifyLifecycleLocked()
-		} else if wasControlled && h.status == "lost" {
-			b.recordEndedLocked(h, false)
-			writeTakeoverDecisionGone(w, "lost", false)
-			return
-		}
-		if h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
-			b.finishHandoffLocked(h, "lost", false)
-			writeTakeoverDecisionGone(w, "lost", false)
-			return
-		}
-		if h.status == "pending" || h.status == "controlled" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "status": h.status})
-			return
-		}
+		status := h.status
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "status": status})
+		return
+	}
+	validateFn := h.validateFn
+	baseCtx := h.workBase()
+	expires := h.expires
+	beforeLock := b.testBeforeOpLock
+	b.mu.Unlock()
+	if beforeLock != nil {
+		beforeLock()
+	}
+
+	h.opMu.Lock()
+	defer h.opMu.Unlock()
+	if needRelease {
+		b.releaseInactiveWithOpLock(h)
+	}
+	var validateErr error
+	if needValidate && validateFn != nil {
+		valCtx, valCancel := context.WithDeadline(baseCtx, expires)
+		validateErr = validateFn(valCtx)
+		valCancel()
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now = time.Now()
+	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
+		return
+	}
+	if h.status != "pending" && h.status != "controlled" {
 		writeTakeoverDecisionGone(w, h.status, false)
 		return
 	}
-	w.WriteHeader(http.StatusNotFound)
+	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+		writeTakeoverDecisionGone(w, "expired", false)
+		return
+	}
+	if needValidate && h.status == "pending" && validateErr != nil {
+		b.finishHandoffLocked(h, "lost", false)
+		writeTakeoverDecisionGone(w, "lost", false)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "status": h.status})
 }

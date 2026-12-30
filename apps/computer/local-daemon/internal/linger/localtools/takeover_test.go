@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type handoffFixture struct {
@@ -394,6 +399,664 @@ func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
 		}
 		if got, ok := body.Takeover["hasCover"].(bool); !ok || !got {
 			t.Fatalf("opted-in caller hasCover = %#v, want true", body.Takeover["hasCover"])
+		}
+	})
+}
+
+type continuousKeyFixture struct {
+	handoffFixture
+	mu        sync.Mutex
+	keepReady bool
+	nextFocus string
+	texts     []string
+}
+
+func (f *continuousKeyFixture) keyInputKeepFocus(_ context.Context, action, text string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes++
+	f.texts = append(f.texts, action+":"+text)
+	return f.nextFocus, f.keepReady, nil
+}
+
+func TestTakeoverContinuousKeyboardAdvancesVersionAndPreventsReplay(t *testing.T) {
+	b, _, r := testHandoff(t)
+	page := &continuousKeyFixture{
+		handoffFixture: handoffFixture{focus: "ed1"},
+		keepReady:      true,
+		nextFocus:      "ed1",
+	}
+	b.current.page = page
+
+	if _, code := b.handle(t.Context(), r); code != 200 {
+		t.Fatalf("claim failed: %d", code)
+	}
+	lease := b.current.lease
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	reply, code := b.handle(t.Context(), r)
+	frame, ok := reply.(takeoverFrame)
+	if code != 200 || !ok || frame.Version != 1 || frame.Focus != "ed1" {
+		t.Fatalf("unexpected initial frame: code=%d reply=%#v", code, reply)
+	}
+
+	// First text advances version to 2 and keeps the handoff ready on the same focus.
+	r.Command = &takeoverCommand{Lease: lease, Action: "text", Text: "138", Version: 1}
+	reply, code = b.handle(t.Context(), r)
+	inRes, ok := reply.(takeoverInputResult)
+	if code != 200 || !ok || inRes.Version != 2 || inRes.Focus != "ed1" {
+		t.Fatalf("first text reply: code=%d reply=%#v", code, reply)
+	}
+
+	// Replaying version 1 must still be rejected with 409.
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("replayed text version 1: got %d, want 409", code)
+	}
+
+	// Consecutive text using version 2 succeeds immediately without a frame poll.
+	r.Command = &takeoverCommand{Lease: lease, Action: "text", Text: "985", Version: 2}
+	reply, code = b.handle(t.Context(), r)
+	inRes, ok = reply.(takeoverInputResult)
+	if code != 200 || !ok || inRes.Version != 3 || inRes.Focus != "ed1" {
+		t.Fatalf("second text reply: code=%d reply=%#v", code, reply)
+	}
+
+	// Pointer gestures (tap/drag/scroll) must still require a fresh frame even
+	// while continuous keyboard typing is active on version 3.
+	tapX, tapY := 0.5, 0.5
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: 3, X: &tapX, Y: &tapY}
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("tap during keyboard-only ready state got %d, want 409", code)
+	}
+
+	// When a keystroke blurs focus (keepReady=false), ready resets to false.
+	page.mu.Lock()
+	page.keepReady = false
+	page.nextFocus = ""
+	page.mu.Unlock()
+	r.Command = &takeoverCommand{Lease: lease, Action: "enter", Version: 3}
+	reply, code = b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("enter reply: code=%d reply=%#v", code, reply)
+	}
+	if _, isInputRes := reply.(takeoverInputResult); isInputRes {
+		t.Fatalf("blurring enter must not return a continuation version: %#v", reply)
+	}
+	r.Command = &takeoverCommand{Lease: lease, Action: "text", Text: "after", Version: 3}
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("text after focus blur got %d, want 409", code)
+	}
+
+	// Coordinate tap still clears ready and requires a fresh frame.
+	page.mu.Lock()
+	page.keepReady = true
+	page.nextFocus = "ed1"
+	page.mu.Unlock()
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	reply, code = b.handle(t.Context(), r)
+	frame, ok = reply.(takeoverFrame)
+	if code != 200 || !ok {
+		t.Fatalf("frame before tap failed: %d", code)
+	}
+	x, y := 0.5, 0.5
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: frame.Version, X: &x, Y: &y}
+	if _, code = b.handle(t.Context(), r); code != 200 {
+		t.Fatalf("tap failed: %d", code)
+	}
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("second tap without frame got %d, want 409", code)
+	}
+}
+
+type blockingFramePage struct {
+	mu           sync.Mutex
+	image        []byte
+	focus        string
+	frameStart   chan struct{}
+	frameUnblock chan struct{}
+	taps         int
+}
+
+func (p *blockingFramePage) frame(ctx context.Context) (takeoverFrame, error) {
+	p.mu.Lock()
+	start := p.frameStart
+	unblock := p.frameUnblock
+	p.mu.Unlock()
+	if start != nil {
+		close(start)
+	}
+	if unblock != nil {
+		select {
+		case <-unblock:
+		case <-ctx.Done():
+			return takeoverFrame{}, errTakeoverPageLost
+		}
+	}
+	p.mu.Lock()
+	img := append([]byte(nil), p.image...)
+	focus := p.focus
+	p.mu.Unlock()
+	return takeoverFrame{Image: img, Width: 800, Height: 600, Focus: focus}, nil
+}
+
+func (p *blockingFramePage) input(context.Context, string, float64, float64, float64, float64, string) error {
+	p.mu.Lock()
+	p.taps++
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *blockingFramePage) validate(context.Context) error { return nil }
+
+func TestTakeoverSlowFrameDoesNotBlockBridgeAndPreservesSameImageTap(t *testing.T) {
+	b, _, r := testHandoff(t)
+	opCtx, opCancel := context.WithCancel(t.Context())
+	defer opCancel()
+	b.current.opCtx = opCtx
+	b.current.opCancel = opCancel
+	b.current.coverJPEG = []byte("cover")
+	b.current.coverWidth = 100
+	b.current.coverHeight = 80
+	page := &blockingFramePage{image: []byte("img-v1"), focus: "f1"}
+	b.current.page = page
+
+	if _, code := b.handle(t.Context(), r); code != 200 {
+		t.Fatalf("claim failed: %d", code)
+	}
+	lease := b.current.lease
+
+	// Initial frame establishes version 1.
+	frameReq := r
+	frameReq.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	reply, code := b.handle(t.Context(), frameReq)
+	firstFrame := reply.(takeoverFrame)
+	if code != 200 || firstFrame.Version != 1 {
+		t.Fatalf("initial frame: code=%d version=%d", code, firstFrame.Version)
+	}
+
+	// Start a slow periodic frame that returns the exact same image.
+	page.mu.Lock()
+	page.frameStart = make(chan struct{})
+	page.frameUnblock = make(chan struct{})
+	page.mu.Unlock()
+
+	frameDone := make(chan int, 1)
+	go func() {
+		_, c := b.handle(t.Context(), frameReq)
+		frameDone <- c
+	}()
+	<-page.frameStart
+
+	// While frame is blocked in CDP I/O, bridge metadata queries must NOT block.
+	pollDone := make(chan int, 1)
+	go func() {
+		statusReq := r
+		statusReq.Command = nil
+		_, c := b.handle(t.Context(), statusReq)
+		pollDone <- c
+	}()
+	select {
+	case c := <-pollDone:
+		if c != 200 {
+			t.Fatalf("status poll during slow frame: %d", c)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("status poll blocked behind slow frame screenshot")
+	}
+
+	// A concurrent tap on version 1 waits on h.opMu and succeeds once the
+	// identical frame completes.
+	x, y := 0.5, 0.5
+	tapReq := r
+	tapReq.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: 1, X: &x, Y: &y}
+	tapWaiting := make(chan struct{})
+	b.mu.Lock()
+	b.testBeforeOpLock = func() {
+		select {
+		case <-tapWaiting:
+		default:
+			close(tapWaiting)
+		}
+	}
+	b.mu.Unlock()
+	tapDone := make(chan int, 1)
+	go func() {
+		_, c := b.handle(t.Context(), tapReq)
+		tapDone <- c
+	}()
+	<-tapWaiting
+	b.mu.Lock()
+	b.testBeforeOpLock = nil
+	b.mu.Unlock()
+	close(page.frameUnblock)
+	if c := <-frameDone; c != 200 {
+		t.Fatalf("slow identical frame: %d", c)
+	}
+	if c := <-tapDone; c != 200 {
+		t.Fatalf("tap during identical frame got %d, want 200", c)
+	}
+
+	// Re-arm on version 1 (wait: after tap, pull frame -> version 2), then start
+	// a slow frame returning a CHANGED image: tap on stale version must get 409.
+	page.mu.Lock()
+	page.frameStart = nil
+	page.frameUnblock = nil
+	page.mu.Unlock()
+	reply, code = b.handle(t.Context(), frameReq)
+	v2 := reply.(takeoverFrame).Version
+	if code != 200 {
+		t.Fatalf("frame after tap failed: %d", code)
+	}
+
+	page.mu.Lock()
+	page.image = []byte("img-v2-changed")
+	page.frameStart = make(chan struct{})
+	page.frameUnblock = make(chan struct{})
+	page.mu.Unlock()
+	go func() {
+		_, c := b.handle(t.Context(), frameReq)
+		frameDone <- c
+	}()
+	<-page.frameStart
+	tapWaiting2 := make(chan struct{})
+	b.mu.Lock()
+	b.testBeforeOpLock = func() {
+		select {
+		case <-tapWaiting2:
+		default:
+			close(tapWaiting2)
+		}
+	}
+	b.mu.Unlock()
+	tapReq.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v2, X: &x, Y: &y}
+	go func() {
+		_, c := b.handle(t.Context(), tapReq)
+		tapDone <- c
+	}()
+	<-tapWaiting2
+	b.mu.Lock()
+	b.testBeforeOpLock = nil
+	b.mu.Unlock()
+	close(page.frameUnblock)
+	if c := <-frameDone; c != 200 {
+		t.Fatalf("changed frame failed: %d", c)
+	}
+	if c := <-tapDone; c != 409 {
+		t.Fatalf("tap during changed frame got %d, want 409", c)
+	}
+
+	// Revoke during a blocked frame must return immediately and cancel the frame.
+	page.mu.Lock()
+	page.frameStart = make(chan struct{})
+	page.frameUnblock = make(chan struct{})
+	page.mu.Unlock()
+	go func() {
+		_, c := b.handle(t.Context(), frameReq)
+		frameDone <- c
+	}()
+	<-page.frameStart
+	revokeDone := make(chan struct{})
+	go func() {
+		b.revoke()
+		close(revokeDone)
+	}()
+	select {
+	case <-revokeDone:
+	case <-time.After(time.Second):
+		t.Fatal("revoke blocked behind slow frame")
+	}
+	if c := <-frameDone; c != 410 {
+		t.Fatalf("revoked frame got %d, want 410", c)
+	}
+	b.mu.Lock()
+	status := b.current.status
+	b.mu.Unlock()
+	if status != "cancelled" {
+		t.Fatalf("status after revoke = %q, want cancelled", status)
+	}
+}
+
+func TestTakeoverBridgeReturns409OnSameSizeLayoutShift(t *testing.T) {
+	jpegB64 := makeTestTakeoverJPEG(t)
+	var mu sync.Mutex
+	layoutShifted := false
+	mouseCalls := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer socket.Close()
+		for {
+			var command struct {
+				ID                uint64
+				Method, SessionID string
+				Params            json.RawMessage
+			}
+			if socket.ReadJSON(&command) != nil {
+				return
+			}
+			var result any
+			switch command.Method {
+			case "Target.getTargets":
+				result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "targetId": "tab", "url": "https://app.example", "attached": true}}}
+			case "Page.getFrameTree":
+				result = map[string]any{"frameTree": map[string]any{"frame": map[string]string{"id": "tab", "loaderId": "doc1", "url": "https://app.example", "securityOrigin": "https://app.example"}}}
+			case "Page.getLayoutMetrics":
+				result = map[string]any{
+					"cssVisualViewport": map[string]any{"clientWidth": 600, "clientHeight": 400, "scale": 1},
+					"cssContentSize":    map[string]any{"width": 600, "height": 800},
+				}
+			case "Page.createIsolatedWorld":
+				result = map[string]any{"executionContextId": 7}
+			case "Page.captureScreenshot":
+				result = map[string]any{"data": jpegB64}
+			case "Runtime.evaluate":
+				var params struct{ Expression string }
+				_ = json.Unmarshal(command.Params, &params)
+				val := 1.0
+				mu.Lock()
+				shifted := layoutShifted
+				mu.Unlock()
+				if strings.Contains(params.Expression, "linger-editor") {
+					val = 0
+				} else if strings.Contains(params.Expression, "state.rects.get") && shifted {
+					val = 0
+				}
+				result = map[string]any{"result": map[string]any{"type": "number", "value": val}}
+			case "Input.dispatchMouseEvent":
+				mu.Lock()
+				mouseCalls++
+				mu.Unlock()
+				result = map[string]any{}
+			case "Emulation.clearDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled":
+				result = map[string]any{}
+			default:
+				t.Errorf("unexpected CDP method %s", command.Method)
+				return
+			}
+			if socket.WriteJSON(map[string]any{"id": command.ID, "sessionId": command.SessionID, "result": result}) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &takeoverPage{origin: "https://app.example", targetID: "tab", sessionID: "session", ws: ws, viewportWidth: 600}
+	defer page.close()
+
+	b, _, r := testHandoff(t)
+	b.current.page = page
+
+	claimRes, code := b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("claim failed: %d", code)
+	}
+	lease := claimRes.(map[string]string)["lease"]
+
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	frameRes, code := b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("initial frame failed: %d", code)
+	}
+	v1 := frameRes.(takeoverFrame).Version
+
+	// Simulate same-size element displacement / fixed overlay before tap: bridge must return 409 without dispatching mouse input.
+	mu.Lock()
+	layoutShifted = true
+	mu.Unlock()
+	x, y := 0.5, 0.5
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v1, X: &x, Y: &y}
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("tap after same-size layout shift got HTTP %d, want 409", code)
+	}
+	mu.Lock()
+	gotMouse := mouseCalls
+	mu.Unlock()
+	if gotMouse != 0 {
+		t.Fatalf("expected 0 mouse events on 409, got %d", gotMouse)
+	}
+
+	// Fetching a fresh frame re-arms layout and allows the subsequent tap.
+	mu.Lock()
+	layoutShifted = false
+	mu.Unlock()
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	frameRes, code = b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("refresh frame failed: %d", code)
+	}
+	v2 := frameRes.(takeoverFrame).Version
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v2, X: &x, Y: &y}
+	if _, code = b.handle(t.Context(), r); code != 200 {
+		t.Fatalf("tap after fresh frame got HTTP %d, want 200", code)
+	}
+	mu.Lock()
+	gotMouse = mouseCalls
+	mu.Unlock()
+	if gotMouse != 2 {
+		t.Fatalf("expected mousePressed + mouseReleased (2 calls), got %d", gotMouse)
+	}
+}
+
+type failingRestoreHandoffPage struct {
+	fakeHandoffPage
+}
+
+func (f *failingRestoreHandoffPage) restoreViewport(context.Context) error {
+	return errors.New("viewport restore failed")
+}
+
+func TestExpiredInactiveHandoffFinishesExpiredNotLostOrPending(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drive func(b *takeoverBridge, h *handoff)
+	}{
+		{
+			name: "releaseInactiveWithOpLock",
+			drive: func(b *takeoverBridge, h *handoff) {
+				h.opMu.Lock()
+				b.releaseInactiveWithOpLock(h)
+				h.opMu.Unlock()
+			},
+		},
+		{
+			name: "lifecycleSnapshot",
+			drive: func(b *takeoverBridge, _ *handoff) {
+				snap := b.lifecycleSnapshot(0, false)
+				if snap.Active != nil {
+					t.Errorf("expired handoff still reported active: %+v", snap.Active)
+				}
+			},
+		},
+		{
+			name: "decisionStatus",
+			drive: func(b *takeoverBridge, h *handoff) {
+				w := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+					ID: h.id, RunID: h.run.RunID,
+				}, true)
+				if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"expired"`) {
+					t.Errorf("decision-status = (%d, %q), want 410 expired", w.Code, w.Body.String())
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &takeoverBridge{secret: strings.Repeat("s", 32)}
+			pendingCh := make(chan struct{})
+			b.pending = pendingCh
+			h := &handoff{
+				ctx:       t.Context(),
+				run:       takeoverRun{RunID: "run_exp", ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+				id:        "to_exp_" + tc.name,
+				origin:    "https://example.com",
+				kind:      "login_required",
+				status:    "controlled",
+				lease:     "lease_1",
+				last:      time.Now().Add(-phoneConnectionLimit - time.Second),
+				lastInput: time.Now().Add(-phoneIdleLimit - time.Second),
+				expires:   time.Now().Add(-time.Second),
+				done:      make(chan struct{}),
+				page:      &failingRestoreHandoffPage{},
+			}
+			b.current = h
+
+			tc.drive(b, h)
+
+			b.mu.Lock()
+			gotStatus := h.status
+			ev, hasEnded := b.findEndedLocked(h.id)
+			b.mu.Unlock()
+			if gotStatus != "expired" || !hasEnded || ev.Status != "expired" {
+				t.Fatalf("status=%q ended=(%v,%+v), want expired", gotStatus, hasEnded, ev)
+			}
+			select {
+			case <-pendingCh:
+				t.Fatal("expired handoff unexpectedly fired notifyPending")
+			default:
+			}
+		})
+	}
+}
+
+type blockingRestorePage struct {
+	handoffFixture
+	entered    chan struct{}
+	release    chan struct{}
+	restoreErr error
+}
+
+func (p *blockingRestorePage) setPhoneViewport(context.Context) error { return nil }
+
+func (p *blockingRestorePage) restoreViewport(ctx context.Context) error {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return p.restoreErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestExpiryCrossingDuringRestoreViewportAndOpMuWait(t *testing.T) {
+	t.Run("restoreViewport_crosses_expires", func(t *testing.T) {
+		for _, retErr := range []error{nil, errors.New("restore failed")} {
+			name := "ok"
+			if retErr != nil {
+				name = "err"
+			}
+			t.Run(name, func(t *testing.T) {
+				b := &takeoverBridge{secret: strings.Repeat("s", 32)}
+				pendingCh := make(chan struct{})
+				b.pending = pendingCh
+				page := &blockingRestorePage{
+					entered:    make(chan struct{}),
+					release:    make(chan struct{}),
+					restoreErr: retErr,
+				}
+				h := &handoff{
+					ctx:       t.Context(),
+					run:       takeoverRun{RunID: "run_cross_" + name, ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+					id:        "to_cross_" + name,
+					origin:    "https://example.com",
+					kind:      "login_required",
+					status:    "controlled",
+					lease:     "lease_1",
+					last:      time.Now().Add(-phoneConnectionLimit - time.Second),
+					lastInput: time.Now().Add(-phoneIdleLimit - time.Second),
+					expires:   time.Now().Add(40 * time.Millisecond),
+					done:      make(chan struct{}),
+					page:      page,
+				}
+				b.current = h
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					h.opMu.Lock()
+					b.releaseInactiveWithOpLock(h)
+					h.opMu.Unlock()
+				}()
+
+				<-page.entered
+				time.Sleep(60 * time.Millisecond)
+				close(page.release)
+				<-done
+
+				b.mu.Lock()
+				gotStatus := h.status
+				ev, hasEnded := b.findEndedLocked(h.id)
+				b.mu.Unlock()
+				if gotStatus != "expired" || !hasEnded || ev.Status != "expired" {
+					t.Fatalf("status=%q ended=(%v,%+v), want expired", gotStatus, hasEnded, ev)
+				}
+				select {
+				case <-pendingCh:
+					t.Fatal("expired handoff unexpectedly fired notifyPending")
+				default:
+				}
+			})
+		}
+	})
+
+	t.Run("decisionStatus_waits_on_opMu_across_expires", func(t *testing.T) {
+		reachedOpLock := make(chan struct{})
+		b := &takeoverBridge{
+			secret: strings.Repeat("s", 32),
+			testBeforeOpLock: func() {
+				close(reachedOpLock)
+			},
+		}
+		var validateCalled atomic.Bool
+		h := &handoff{
+			ctx:            t.Context(),
+			run:            takeoverRun{RunID: "run_opmu_exp", ContextKey: "ctx_1", TenantID: "t1", OwnerActorID: "u1", ComputerID: "c1", AgentID: "a1"},
+			id:             "to_opmu_exp",
+			origin:         "https://example.com",
+			kind:           "login_required",
+			status:         "pending",
+			expires:        time.Now().Add(150 * time.Millisecond),
+			done:           make(chan struct{}),
+			nonInteractive: true,
+			validateFn: func(ctx context.Context) error {
+				validateCalled.Store(true)
+				return ctx.Err()
+			},
+		}
+		b.current = h
+
+		// Hold h.opMu until serveDecisionStatus confirms it passed the pre-opMu
+		// expiry check and reached h.opMu.Lock(), then wait past h.expires.
+		h.opMu.Lock()
+		respCh := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			respCh <- postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+				ID: h.id, RunID: h.run.RunID,
+			}, true)
+		}()
+		select {
+		case <-reachedOpLock:
+		case <-time.After(2 * time.Second):
+			h.opMu.Unlock()
+			t.Fatal("serveDecisionStatus did not reach h.opMu.Lock() before expiry")
+		}
+		if rem := time.Until(h.expires); rem > 0 {
+			time.Sleep(rem + 25*time.Millisecond)
+		}
+		h.opMu.Unlock()
+
+		w := <-respCh
+		if !validateCalled.Load() {
+			t.Fatal("serveDecisionStatus exited before reaching post-opMu path")
+		}
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"expired"`) {
+			t.Fatalf("decision-status after opMu crossed expires = (%d, %q), want 410 expired", w.Code, w.Body.String())
 		}
 	})
 }
