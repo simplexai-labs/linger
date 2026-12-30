@@ -56,6 +56,13 @@ on:
         description: Allow prerelease localmodels_version (e.g. 0.2.5rc1) during build-time override (fail-closed false by default)
         type: boolean
         default: false
+      macos_runner:
+        description: macOS runner selection for build-helper and macos-smoke (auto uses self-hosted macos-m5 on simplexai-labs/linger; macos-15 forces GitHub-hosted)
+        type: choice
+        options:
+          - auto
+          - macos-15
+        default: auto
 
 permissions:
   contents: read
@@ -112,6 +119,7 @@ jobs:
       localmodels_allow_prerelease: ${{ steps.version.outputs.localmodels_allow_prerelease }}
       localmodels_manifest_sha256: ${{ steps.localmodels_manifest.outputs.manifest_sha256 }}
       localmodels_distributions_changed: ${{ steps.localmodels_manifest.outputs.distributions_changed || 'false' }}
+      macos_runner: ${{ steps.version.outputs.macos_runner }}
     steps:
       - uses: actions/checkout@v7
       - id: version
@@ -126,6 +134,7 @@ jobs:
           INPUT_URGENT: ${{ inputs.urgent }}
           INPUT_LOCALMODELS_VERSION: ${{ inputs.localmodels_version }}
           INPUT_ALLOW_PRERELEASE_LOCALMODELS: ${{ inputs.allow_prerelease_localmodels }}
+          INPUT_MACOS_RUNNER: ${{ inputs.macos_runner }}
           HAS_RELEASE_TOKEN: ${{ secrets.LINGER_RELEASE_TOKEN != '' }}
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
@@ -156,6 +165,7 @@ jobs:
             urgent="false"
             localmodels_version=""
             allow_prerelease_localmodels="false"
+            macos_runner="auto"
           else
             min_shell_input="$(printf '%s' "${INPUT_MIN_SHELL:-auto}" | tr -d '[:space:]')"
             [ -n "$min_shell_input" ] || min_shell_input="auto"
@@ -164,6 +174,8 @@ jobs:
             urgent="${INPUT_URGENT:-false}"
             localmodels_version="$(printf '%s' "${INPUT_LOCALMODELS_VERSION:-}" | tr -d '[:space:]')"
             allow_prerelease_localmodels="${INPUT_ALLOW_PRERELEASE_LOCALMODELS:-false}"
+            macos_runner="$(printf '%s' "${INPUT_MACOS_RUNNER:-auto}" | tr -d '[:space:]')"
+            [ -n "$macos_runner" ] || macos_runner="auto"
           fi
           min_shell_re='^(auto|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?)$'
           if ! [[ "$min_shell_input" =~ $min_shell_re ]]; then
@@ -172,6 +184,10 @@ jobs:
           fi
           if ! [[ "$rollout_percent" =~ ^[0-9]+$ ]] || [ "$rollout_percent" -lt 0 ] || [ "$rollout_percent" -gt 100 ]; then
             echo "::error::rollout_percent must be an integer between 0 and 100 (got $rollout_percent)"
+            exit 1
+          fi
+          if [ "$macos_runner" != "auto" ] && [ "$macos_runner" != "macos-15" ]; then
+            echo "::error::Invalid macos_runner '$macos_runner' (expected 'auto' or 'macos-15')"
             exit 1
           fi
           if [ -n "$localmodels_version" ]; then
@@ -224,8 +240,9 @@ jobs:
             echo "has_update_key=$HAS_UPDATE_KEY"
             echo "localmodels_version=$localmodels_version"
             echo "localmodels_allow_prerelease=$allow_prerelease_localmodels"
+            echo "macos_runner=$macos_runner"
           } >>"$GITHUB_OUTPUT"
-          echo "Release repository: $RELEASE_REPO (channel=$channel, publish=$PUBLISH, localmodels_version=${localmodels_version:-<committed>})"
+          echo "Release repository: $RELEASE_REPO (channel=$channel, publish=$PUBLISH, macos_runner=$macos_runner, localmodels_version=${localmodels_version:-<committed>})"
       - name: Resolve and verify signed localmodels manifest
         id: localmodels_manifest
         if: steps.version.outputs.localmodels_version != ''
@@ -305,13 +322,14 @@ jobs:
   build-macos-window-share:
     name: build-helper (darwin-arm64)
     needs: prepare
-    runs-on: macos-15
+    runs-on: ${{ github.repository == 'simplexai-labs/linger' && needs.prepare.outputs.macos_runner != 'macos-15' && fromJSON('["self-hosted", "macOS", "ARM64", "macos-m5"]') || fromJSON('["macos-15"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - name: Compile macOS ScreenCaptureKit window-share helper
         run: |
           set -euo pipefail
+          rm -rf "$RUNNER_TEMP/window-share"
           mkdir -p "$RUNNER_TEMP/window-share"
           swiftc -O -target arm64-apple-macos14.0 \
             apps/desktop/packaging/mac/linger-window-share.swift \
@@ -329,6 +347,9 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
+      - name: Clean temporary window-share output
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/window-share"
 
   build:
     needs: [prepare, build-macos-window-share]
@@ -472,12 +493,14 @@ jobs:
 
   macos-smoke:
     needs: [prepare, build]
-    runs-on: macos-15
+    runs-on: ${{ github.repository == 'simplexai-labs/linger' && needs.prepare.outputs.macos_runner != 'macos-15' && fromJSON('["self-hosted", "macOS", "ARM64", "macos-m5"]') || fromJSON('["macos-15"]') }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Clean stale macOS smoke directories
+        run: rm -rf candidate "$RUNNER_TEMP/macos-smoke"
       - uses: actions/download-artifact@v8
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
@@ -501,6 +524,7 @@ jobs:
           DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
+          rm -rf "$RUNNER_TEMP/macos-smoke"
           mkdir -p "$RUNNER_TEMP/macos-smoke"
           /usr/bin/tar -xzf "candidate/Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" -C "$RUNNER_TEMP/macos-smoke"
       - name: Smoke the packaged macOS app, signature, installer security, and Pi RPC
@@ -520,6 +544,9 @@ jobs:
             args+=(--require-notarized)
           fi
           "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node" "${args[@]}"
+      - name: Clean macOS smoke candidate and unpacked app
+        if: always()
+        run: rm -rf candidate "$RUNNER_TEMP/macos-smoke"
 
   linux-smoke:
     needs: [prepare, build]
