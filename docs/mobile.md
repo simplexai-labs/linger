@@ -625,6 +625,12 @@ does not need it: every phone uses the official Push Service.
    expiry 30 days out, and is useless to anyone without the service. The
    phone asks again when its interface language changes; a grant without a
    language, or with one the service has no text for, gets English alerts.
+   Issuing a grant also records that computer as the phone's sole active push
+   host in memory (keyed by SHA-256 of the Expo token, expiring with the grant).
+   When a phone switches to an offline computer, disables notifications, or
+   unpairs its last computer while offline, it can update or clear (`""`) that
+   active host directly without issuing a grant via
+   `PUT <push>/v1/push/active-host {"expo_token","host_id"}` → `204`.
 2. The phone gives the grant and the Push Service's https origin, never the
    raw token, to its computer: `PUT /v0/me/phone/push-grant
 {"grant","service_url","push_public_key"?,"language"?}`. A phone that
@@ -643,11 +649,14 @@ does not need it: every phone uses the official Push Service.
    - ChaCha20-Poly1305 with AAD `host_id|room_id|event_id|kind`. A `410` or
      `401` answer drops the grant; a `429` drops that alert.
 4. The Push Service checks the grant, that its Host ID matches the handle,
-   its expiry, the optional `ciphertext` shape (without inspecting or logging
-   it), and quotas per device, whatever grant names it (30 a minute, 300 a
-   day), and sends a generic fallback alert through Expo with enhanced push
-   security on. When `ciphertext` is present, the Push Service attaches it as
-   `data.ct` and sets `mutableContent: true` so the phone's Notification
+   its expiry, that its Host ID matches the device's current active host in
+   memory when one is recorded (returning `410 GRANT_SUPERSEDED` otherwise so
+   superseded computers drop their stored grant without spending the device's
+   quota), the optional `ciphertext` shape (without inspecting or logging it),
+   and quotas per device, whatever grant names it (30 a minute, 300 a day),
+   and sends a generic fallback alert through Expo with enhanced push security
+   on. When `ciphertext` is present, the Push Service attaches it as `data.ct`
+   and sets `mutableContent: true` so the phone's Notification
    Service Extension / native messaging service decrypts and replaces the alert
    locally without contacting the computer; older builds and failures fall back
    to the generic text. Message alerts set `collapseId` and Android `tag` to

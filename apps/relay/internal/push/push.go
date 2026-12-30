@@ -125,11 +125,17 @@ type Options struct {
 
 // Service handles /v1/push/*.
 type Service struct {
-	key      []byte
-	options  Options
-	mu       sync.Mutex
-	counters map[string]*counter
-	grants   map[string]*counter
+	key         []byte
+	options     Options
+	mu          sync.Mutex
+	counters    map[string]*counter
+	grants      map[string]*counter
+	activeHosts map[string]activeHostEntry
+}
+
+type activeHostEntry struct {
+	hostID    string
+	expiresAt int64
 }
 
 type counter struct {
@@ -166,12 +172,14 @@ func New(options Options) (*Service, error) {
 		options.Logger = slog.Default()
 	}
 	return &Service{key: append([]byte(nil), options.SealKey...), options: options,
-		counters: map[string]*counter{}, grants: map[string]*counter{}}, nil
+		counters: map[string]*counter{}, grants: map[string]*counter{},
+		activeHosts: map[string]activeHostEntry{}}, nil
 }
 
 // Register mounts the Push Service routes.
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/push/grants", s.handleGrant)
+	mux.HandleFunc("PUT /v1/push/active-host", s.handleActiveHost)
 	mux.HandleFunc("POST /v1/push/send", s.handleSend)
 }
 
@@ -211,7 +219,32 @@ func (s *Service) handleGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR")
 		return
 	}
+	s.setActiveHost(request.ExpoToken, request.HostID, expires.Unix())
 	writeJSON(w, http.StatusOK, map[string]any{"grant": grant, "expires_at": expires.Format(time.RFC3339)})
+}
+
+// handleActiveHost sets or clears ("") the sole computer allowed to push to
+// this device without issuing a new grant, covering offline switches, disabled
+// notifications, and unpairing the last offline computer.
+func (s *Service) handleActiveHost(w http.ResponseWriter, r *http.Request) {
+	if !s.allow(s.counters, "grant:"+s.options.ClientAddress(r), GrantsPerMinute, 0) {
+		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
+		return
+	}
+	var request struct {
+		ExpoToken string  `json:"expo_token"`
+		HostID    *string `json:"host_id"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&request) != nil ||
+		!expoToken.MatchString(request.ExpoToken) ||
+		request.HostID == nil ||
+		(*request.HostID != "" && !hostIDRE.MatchString(*request.HostID)) {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
+	expires := s.options.Now().Add(GrantLifetime).UTC().Truncate(time.Second)
+	s.setActiveHost(request.ExpoToken, *request.HostID, expires.Unix())
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type sendRequest struct {
@@ -248,12 +281,17 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "GRANT_INVALID")
 		return
 	}
-	if s.options.Now().Unix() > grant.ExpiresAt {
+	now := s.options.Now().Unix()
+	if now > grant.ExpiresAt {
 		writeError(w, http.StatusGone, "GRANT_EXPIRED")
 		return
 	}
-	digest := sha256.Sum256([]byte(grant.Token))
-	if !s.allow(s.grants, hex.EncodeToString(digest[:]), PerDevicePerMinute, PerDevicePerDay) {
+	key := tokenDigest(grant.Token)
+	if s.isSupersededHost(key, grant.HostID, now) {
+		writeError(w, http.StatusGone, "GRANT_SUPERSEDED")
+		return
+	}
+	if !s.allow(s.grants, key, PerDevicePerMinute, PerDevicePerDay) {
 		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
@@ -387,6 +425,38 @@ func (s *Service) open(encoded string) (sealedGrant, error) {
 		return sealedGrant{}, errGrant
 	}
 	return grant, nil
+}
+
+func tokenDigest(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+func (s *Service) setActiveHost(token, hostID string, expiresAt int64) {
+	now := s.options.Now().Unix()
+	key := tokenDigest(token)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, entry := range s.activeHosts {
+		if entry.expiresAt < now {
+			delete(s.activeHosts, k)
+		}
+	}
+	s.activeHosts[key] = activeHostEntry{hostID: hostID, expiresAt: expiresAt}
+}
+
+func (s *Service) isSupersededHost(tokenKey, hostID string, now int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.activeHosts[tokenKey]
+	if !ok {
+		return false
+	}
+	if entry.expiresAt < now {
+		delete(s.activeHosts, tokenKey)
+		return false
+	}
+	return entry.hostID != hostID
 }
 
 // allow counts one event under key against a per-minute and, when perDay is

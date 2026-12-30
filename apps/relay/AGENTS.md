@@ -21,9 +21,11 @@ self-host it; see `README.md`.
 - `internal/relay`: HTTP routes, host proof, splice, rate limits.
 - `deploy`: the official nodes' systemd unit, provisioning user data,
   `deploy.sh`, `healthcheck.sh`, and the runbook `OPERATIONS.md`.
-- `internal/push`: the Push Service (`/v1/push/grants`, `/v1/push/send`),
-  mounted only when `RELAY_PUSH_SEAL_KEY` is set. It seals push grants with
-  XChaCha20-Poly1305 and sends content-free alerts through Expo.
+- `internal/push`: the Push Service (`/v1/push/grants`, `/v1/push/active-host`,
+  `/v1/push/send`), mounted only when `RELAY_PUSH_SEAL_KEY` is set. It seals
+  push grants with XChaCha20-Poly1305, tracks each device's single active
+  `host_id` in memory by hashed Expo token, and sends content-free alerts
+  through Expo.
 
 ## Invariants
 
@@ -41,9 +43,10 @@ self-host it; see `README.md`.
   links per host, 60 phone dials and 20 host dials per minute per client
   address, 10-second pings, 25-second silence timeout, 10-second hello timeout,
   4-second open timeout, and 3-second active control probe timeout.
-- The Push Service stores nothing either: a grant carries the Expo token,
-  Host ID and expiry sealed under the service key, and quotas live in memory.
-  Alert text names only the event kind. Never log tokens or grants.
+- The Push Service stores nothing on disk either: a grant carries the Expo
+  token, Host ID and expiry sealed under the service key, while quotas and the
+  single active `host_id` per hashed Expo token live only in memory. Alert text
+  names only the event kind. Never log tokens or grants.
 - Close codes: `4404` host offline, `4408` host did not answer, `4413` message
   too large, `4429` too many phone links. Rate-limited dials get HTTP 429 before
   the upgrade.
