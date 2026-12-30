@@ -62,6 +62,14 @@ clean tool completions and the next call, until a narrative beat or Run stop.
   `desktop-local-models-storage.ts` and shown on local Desktop computers.
   External imported model rows display copy-only paths (never calling
   `revealPath`) and non-destructive remove copy.
+- The Messages sidebar searches sessions by Room ID and title, including
+  Threads, and matches visible Agents by handle, name and localized name. A
+  match without a Direct Room opens one on demand. The personal chat layout
+  comes from TeamHub. Before the first edit, chats follow message activity.
+  Afterward each group and the ungrouped list keep manual order. Pins lead
+  their own section, newest pin first. New unplaced chats follow in creation
+  order. Another Me and Channels keep their dedicated sections. A personal
+  `chat-layout` hint refreshes the layout, and a 409 reloads it before retry.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
   Agent chats have a separate Room per Side or Fork session. A Fork shows
   read-only history and checks source access on each jump. Deleting a session

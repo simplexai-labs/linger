@@ -176,6 +176,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   in canonical order before writing placement events. Moving in Shared
   with me only changes the Human's private mappings. Trashing affects the
   originals and must use the same lifecycle as single-Document trash.
+- `internal/collaboration` owns the Human's personal chat layout. Desktop and
+  the paired Mobile App use `GET/PUT /v0/tenants/{tenantId}/me/chat-layout`.
+  The ordered groups and placements replace one snapshot at `expected_revision`.
+  Only visible Room placements survive a read. A stale write returns 409 and
+  must be reloaded. Removing a group changes only the layout. The committed
+  `chat-layout` invalidation uses the same Account filter as personal Meetings.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.

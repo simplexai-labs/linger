@@ -69,6 +69,10 @@ export function anotherMeQueryKey(tenantId: string) {
   return [...teamHubQueryRoot, tenantId, "another-me"] as const;
 }
 
+export function chatLayoutQueryKey(tenantId: string) {
+  return [...teamHubQueryRoot, tenantId, "chat-layout"] as const;
+}
+
 export function tenantRoomsQueryKey(tenantId: string) {
   return [...teamHubQueryRoot, tenantId, "rooms"] as const;
 }
