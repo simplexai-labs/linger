@@ -69,6 +69,46 @@ type takeoverDecisionStatusBridgeResponse struct {
 	Status string `json:"status"`
 }
 
+type takeoverBridgeError struct {
+	Code    string `json:"code"`
+	Message string `json:"message,omitempty"`
+}
+
+var (
+	takeoverConflictErrorMessages = map[string]string{
+		"FRAME_STALE":                       "Check the latest screen before acting",
+		"WINDOW_NOT_FRONT":                  "Target window is not in front",
+		"SECURE_INPUT_BLOCKED":              "Protected password input cannot be typed remotely",
+		"SYSTEM_PROMPT_BLOCKED":             "Complete the system confirmation prompt on your computer",
+		"ELEVATED_WINDOW_BLOCKED":           "Target window requires administrator privileges on your computer",
+		"DESKTOP_USER_ACTIVE":               "Recent keyboard or mouse activity was detected on your computer",
+		"TAKEOVER_BUSY":                     "Another takeover session is already active",
+		"DESKTOP_LOCKED":                    "Your computer is locked; unlock it and retry",
+		"ACCESSIBILITY_PERMISSION_REQUIRED": "Grant accessibility permission in Linger on your computer",
+	}
+	takeoverGoneErrorMessages = map[string]string{
+		"WINDOW_CLOSED":         "Target window was closed",
+		"BROWSER_TAKEOVER_GONE": "This page is no longer available",
+	}
+)
+
+func (a *App) writeTakeoverBridgeError(c *gin.Context, status int, bridgeErr takeoverBridgeError, defaultCode, defaultMessage string) {
+	code := strings.TrimSpace(bridgeErr.Code)
+	switch status {
+	case http.StatusConflict:
+		if msg, ok := takeoverConflictErrorMessages[code]; ok {
+			a.writeError(c, status, code, msg)
+			return
+		}
+	case http.StatusGone:
+		if msg, ok := takeoverGoneErrorMessages[code]; ok {
+			a.writeError(c, status, code, msg)
+			return
+		}
+	}
+	a.writeError(c, status, defaultCode, defaultMessage)
+}
+
 func (a *App) browserTakeover(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
@@ -107,7 +147,7 @@ func (a *App) browserTakeover(c *gin.Context) {
 		return
 	}
 	req.Runs = runs
-	result, status := callTakeover(ctx, cfg, req)
+	result, status, bridgeErr := callTakeover(ctx, cfg, req)
 	switch status {
 	case http.StatusOK:
 		if req.Command == nil {
@@ -135,9 +175,9 @@ func (a *App) browserTakeover(c *gin.Context) {
 	case http.StatusForbidden:
 		a.writeError(c, status, "BROWSER_TAKEOVER_DENIED", "Reopen the request on your paired phone")
 	case http.StatusConflict:
-		a.writeError(c, status, "BROWSER_TAKEOVER_CONFLICT", "Check the latest page before acting")
+		a.writeTakeoverBridgeError(c, status, bridgeErr, "BROWSER_TAKEOVER_CONFLICT", "Check the latest page before acting")
 	case http.StatusGone, http.StatusNotFound:
-		a.writeError(c, http.StatusGone, "BROWSER_TAKEOVER_GONE", "This page is no longer available")
+		a.writeTakeoverBridgeError(c, http.StatusGone, bridgeErr, "BROWSER_TAKEOVER_GONE", "This page is no longer available")
 	default:
 		a.writeError(c, http.StatusServiceUnavailable, "BROWSER_TAKEOVER_UNAVAILABLE", "The browser is unavailable")
 	}
@@ -280,7 +320,7 @@ func validTakeoverCommand(cmd httpapi.BrowserTakeoverCommand) bool {
 		return false
 	}
 	switch cmd.Action {
-	case httpapi.BrowserTakeoverFrame, httpapi.BrowserTakeoverRelease:
+	case httpapi.BrowserTakeoverFrame, httpapi.BrowserTakeoverRelease, httpapi.BrowserTakeoverRefocus:
 		return true
 	}
 	if cmd.Version == nil || *cmd.Version < 1 {
@@ -294,26 +334,26 @@ func validTakeoverCommand(cmd httpapi.BrowserTakeoverCommand) bool {
 		return normalized(cmd.X) && normalized(cmd.Y)
 	case httpapi.BrowserTakeoverText:
 		return cmd.Text != nil && *cmd.Text != ""
-	case httpapi.BrowserTakeoverEnter, httpapi.BrowserTakeoverBackspace:
+	case httpapi.BrowserTakeoverEnter, httpapi.BrowserTakeoverBackspace, httpapi.BrowserTakeoverEscape:
 		return true
 	}
 	return false
 }
 
-func callTakeover(ctx context.Context, cfg config.MobileConfig, req takeoverRequest) (any, int) {
+func callTakeover(ctx context.Context, cfg config.MobileConfig, req takeoverRequest) (any, int, takeoverBridgeError) {
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return nil, http.StatusBadRequest
+		return nil, http.StatusBadRequest, takeoverBridgeError{}
 	}
 	var result any = &httpapi.BrowserTakeoverResult{}
 	if req.Command == nil {
 		result = &httpapi.BrowserTakeoverState{}
 	}
-	status := takeoverExchange(ctx, cfg, http.MethodPost, "/browser-takeover", bytes.NewReader(payload), result, "")
+	status, bridgeErr := takeoverExchangeWithError(ctx, cfg, http.MethodPost, "/browser-takeover", bytes.NewReader(payload), result, "X-Previous-Takeover", "")
 	if status != http.StatusOK {
-		return nil, status
+		return nil, status, bridgeErr
 	}
-	return result, status
+	return result, status, bridgeErr
 }
 
 type takeoverBridgeJPEG struct {
@@ -352,6 +392,9 @@ func doTakeoverBridgeRequest(
 	}
 	if path == "/browser-takeover" {
 		request.Header.Set("X-Takeover-Has-Cover", "1")
+	}
+	if path == "/browser-takeover" || path == "/live-viewport" {
+		request.Header.Set("X-Takeover-Desktop-Fields", "1")
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)
@@ -532,22 +575,34 @@ func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path
 }
 
 func takeoverExchangeWithHeader(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any, headerName, headerValue string) int {
+	status, _ := takeoverExchangeWithError(ctx, cfg, method, path, body, result, headerName, headerValue)
+	return status
+}
+
+func takeoverExchangeWithError(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any, headerName, headerValue string) (int, takeoverBridgeError) {
 	timeout := 8 * time.Second
 	if path == takeoverWaitPath || path == takeoverLifecycleWaitPath {
 		timeout += time.Minute
 	}
 	response, cancel, status := doTakeoverBridgeRequest(ctx, cfg, method, path, body, timeout, headerName, headerValue)
 	if response == nil {
-		return status
+		return status, takeoverBridgeError{}
 	}
 	defer cancel()
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return response.StatusCode
+		var bridgeErr takeoverBridgeError
+		if response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusGone {
+			raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+			if len(raw) > 0 {
+				_ = json.Unmarshal(raw, &bridgeErr)
+			}
+		}
+		return response.StatusCode, bridgeErr
 	}
 	reader := &io.LimitedReader{R: response.Body, N: 4 << 20}
 	if decodeStrictJSON(reader, result, "invalid response") != nil || reader.N == 0 {
-		return http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable, takeoverBridgeError{}
 	}
-	return http.StatusOK
+	return http.StatusOK, takeoverBridgeError{}
 }

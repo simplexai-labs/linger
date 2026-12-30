@@ -567,6 +567,74 @@ func (c *cuaSession) reportBlocker(args json.RawMessage) (json.RawMessage, error
 	return c.op.reportBlocker(args)
 }
 
+var requestTakeoverKinds = map[string]bool{
+	"user_requested": true,
+	"login_required": true,
+	"verification":   true,
+	"captcha":        true,
+}
+
+const requestTakeoverDescription = "Hand control of the active isolated browser tab or native desktop window to the user's paired phone. Use kind: user_requested (when the user explicitly asks to control the window/page themselves), login_required, verification, or captcha. Optional url identifies a browser page; optional pid and window_id identify a native desktop window (defaults to the current observed window/tab). Wait for the tool result; only on explicit takeover=returned re-observe the page or window and continue."
+
+func requestTakeoverSchema() json.RawMessage {
+	encoded, _ := json.Marshal(schema(map[string]any{
+		"kind":      map[string]any{"type": "string", "enum": []string{"user_requested", "login_required", "verification", "captcha"}},
+		"reason":    map[string]any{"type": "string"},
+		"url":       map[string]any{"type": "string"},
+		"pid":       map[string]any{"type": "integer"},
+		"window_id": map[string]any{"type": "integer"},
+	}))
+	return encoded
+}
+
+type takeoverRequestParams struct {
+	Kind     string `json:"kind"`
+	Reason   string `json:"reason"`
+	URL      string `json:"url"`
+	PID      int    `json:"pid"`
+	WindowID uint32 `json:"window_id"`
+}
+
+func parseTakeoverRequestParams(args json.RawMessage) (takeoverRequestParams, bool) {
+	var p takeoverRequestParams
+	if len(args) > 0 && json.Unmarshal(args, &p) != nil {
+		return takeoverRequestParams{}, false
+	}
+	p.Kind = strings.TrimSpace(p.Kind)
+	if p.Kind == "" {
+		p.Kind = "user_requested"
+	}
+	if !requestTakeoverKinds[p.Kind] {
+		return takeoverRequestParams{}, false
+	}
+	return p, true
+}
+
+func phoneTakeoverRequest(args json.RawMessage) bool {
+	_, ok := parseTakeoverRequestParams(args)
+	return ok
+}
+
+func (op *operation) requestTakeoverFallback(args json.RawMessage) (json.RawMessage, error) {
+	params, ok := parseTakeoverRequestParams(args)
+	if !ok {
+		return nil, errors.New("request_takeover takes kind: user_requested, login_required, verification or captcha")
+	}
+	text := "No paired phone handoff is currently available for this window. Tell the user in chat that they can operate the window directly on their computer and reply once ready."
+	if params.Kind != "user_requested" && params.URL != "" {
+		if site := siteOf(params.URL); site != "" {
+			op.mu.Lock()
+			op.chromeBlocked = params.Kind
+			op.addChromeSites([]string{site})
+			op.mu.Unlock()
+		}
+	}
+	return json.Marshal(map[string]any{
+		"content":           []map[string]string{{"type": "text", "text": text}},
+		"structuredContent": map[string]string{"takeover": "unavailable"},
+	})
+}
+
 // addChromeSites records sites this task opened in the Computer's own
 // browser. Callers hold op.mu.
 func (op *operation) addChromeSites(sites []string) {

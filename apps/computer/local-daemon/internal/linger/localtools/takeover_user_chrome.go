@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// UserChromeBlockerGuide describes the report_blocker handoff flow when the
-// Agent drives the owner's connected everyday Chrome via extension-backed ui.page
-// with a paired phone. Native-window ui.humanPage sessions do not emit this card.
-const UserChromeBlockerGuide = "Paired phone mode (extension-connected ui.page in everyday Chrome): on sign-in walls, QR login dialogs, verification, or CAPTCHA inside a ui.page tab, return await v.reportBlocker(kind) with login_required, verification, or captcha so the owner receives an in-chat checkpoint card with a screenshot to save/scan or complete in Chrome; wait for the tool, and only on explicit takeover=returned read ui.page() without a URL, verify the gate cleared, and continue there (report a remaining gate again). Native-window ui.humanPage sessions do not emit this checkpoint card—report the blocker, explain what the page asks for, and stop. Never solve checks, share codes, or bypass rate limits."
+// UserChromeBlockerGuide describes the report_blocker and request_takeover
+// handoff flow when the Agent drives the owner's connected everyday Chrome via
+// extension-backed ui.page or native desktop windows with a paired phone.
+const UserChromeBlockerGuide = "Paired phone mode (extension-connected ui.page in everyday Chrome): on sign-in walls, QR login dialogs, verification, or CAPTCHA inside a ui.page tab, return await v.reportBlocker(kind) with login_required, verification, or captcha so the owner receives an in-chat checkpoint card with a screenshot to save/scan or complete in Chrome; wait for the tool, and only on explicit takeover=returned read ui.page() without a URL, verify the gate cleared, and continue there (report a remaining gate again). For native desktop app windows (ui.window / ui.app), when the user asks to control the window or an in-app login/verification/authorization prompt appears, return await v.requestTakeover({kind}) to hand that desktop window to the paired phone and re-observe only on explicit takeover=returned. Native-window ui.humanPage sessions do not emit an interactive Chrome card—report the blocker, explain what the page asks for, and stop. Never solve checks, share codes, or bypass rate limits."
 
 func (op *operation) isUserChromeBlockerEligible() bool {
 	if op == nil || op.live || op.manager == nil || op.manager.takeover == nil {
@@ -28,7 +28,7 @@ func (op *operation) isUserChromeBlockerEligible() bool {
 // offerUserChromeBlocker publishes a non-interactive static-cover checkpoint
 // card (canTakeover=false) for an everyday-Chrome sign-in, QR, or verification
 // blocker while keeping the owner's Chrome tab intact and never holding desktopLane.
-func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL string, run takeoverRun, expires time.Time) (json.RawMessage, bool) {
+func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL string, run takeoverRun, expires time.Time, reportBusy bool) (json.RawMessage, bool) {
 	b := op.manager.takeover
 	origin := takeoverOrigin(rawURL)
 	if b == nil || origin == "" || op.live {
@@ -41,6 +41,9 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 	}
 	b.mu.Unlock()
 	if occupied {
+		if reportBusy {
+			return op.takeoverBusyResult(), true
+		}
 		return nil, false
 	}
 	published := false
@@ -190,9 +193,11 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 			op.chromeBlocked = ""
 		}
 		text = "takeover=returned. The user confirmed they finished the sign-in or verification in Chrome. Verification is not confirmed yet. Read the current page with ui.page() without a URL. If still blocked, report the check again. Otherwise continue this task on that tab."
-	} else {
+	} else if kind != "user_requested" {
 		op.takeoverStopped = true
 		op.chromeBlocked = kind
+	} else {
+		text = "takeover=" + state + ". The user did not complete the requested handoff in Chrome. Report this clearly and ask how to proceed."
 	}
 	op.mu.Unlock()
 	result, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "structuredContent": map[string]string{"takeover": state}})

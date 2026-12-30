@@ -3,6 +3,7 @@ package localtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -54,16 +55,21 @@ func (b *takeoverBridge) lifecycleSnapshot(previousSeq uint64, hasPrev bool) tak
 	if h.status != "pending" && h.status != "controlled" {
 		return snap
 	}
+	source := h.effectiveSource()
 	sessionID := h.sessionID
 	if sessionID == "" {
 		sessionID = "vp_" + h.id
 	}
 	appName := h.appName
 	if appName == "" {
-		appName = "Google Chrome"
+		if source == liveViewportSourceDesktopWindow {
+			appName = "Desktop"
+		} else {
+			appName = "Google Chrome"
+		}
 	}
 	bundleID := h.bundleID
-	if bundleID == "" {
+	if bundleID == "" && source != liveViewportSourceDesktopWindow {
 		bundleID = "com.google.Chrome"
 	}
 	snap.Active = &takeoverLifecycleActive{
@@ -71,7 +77,7 @@ func (b *takeoverBridge) lifecycleSnapshot(previousSeq uint64, hasPrev bool) tak
 		RunID:       h.run.RunID,
 		Origin:      h.origin,
 		Kind:        h.kind,
-		Source:      h.effectiveSource(),
+		Source:      source,
 		AppName:     appName,
 		BundleID:    bundleID,
 		SessionID:   sessionID,
@@ -281,6 +287,16 @@ func (b *takeoverBridge) serveDecisionSettle(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if validateErr != nil {
+		if berr, ok := asTakeoverBridgeErr(validateErr); ok && berr.HTTPStatus == http.StatusConflict {
+			b.mu.Unlock()
+			writeTakeoverBridgeResponse(w, http.StatusConflict, berr)
+			return
+		}
+		if errors.Is(validateErr, errTakeoverStale) {
+			b.mu.Unlock()
+			writeTakeoverBridgeResponse(w, http.StatusConflict, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting"))
+			return
+		}
 		b.finishHandoffLocked(h, "lost", false)
 		b.mu.Unlock()
 		writeTakeoverDecisionGone(w, "lost", false)

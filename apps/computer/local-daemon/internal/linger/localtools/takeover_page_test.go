@@ -916,3 +916,85 @@ func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
 		t.Fatalf("dialog Shadow DOM clicks = %.0f, want 1", got)
 	}
 }
+
+func TestTakeoverPageEscapeKeyDispatchWithoutFocusAndNoKeyReadyRearm(t *testing.T) {
+	var mu sync.Mutex
+	var keyEvents []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer socket.Close()
+		for {
+			var command struct {
+				ID                uint64
+				Method, SessionID string
+				Params            map[string]any
+			}
+			if socket.ReadJSON(&command) != nil {
+				return
+			}
+			var result any
+			switch command.Method {
+			case "Target.getTargets":
+				result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "targetId": "tab", "url": "https://app.example", "attached": true}}}
+			case "Page.getFrameTree":
+				result = map[string]any{"frameTree": map[string]any{"frame": map[string]string{"id": "tab", "loaderId": "doc", "url": "https://app.example", "securityOrigin": "https://app.example"}}}
+			case "Page.getLayoutMetrics":
+				result = map[string]any{
+					"cssVisualViewport": map[string]any{"clientWidth": 600, "clientHeight": 400, "pageY": 0, "scale": 1},
+					"cssContentSize":    map[string]any{"width": 600, "height": 800},
+				}
+			case "Input.dispatchKeyEvent":
+				mu.Lock()
+				keyEvents = append(keyEvents, command.Params)
+				mu.Unlock()
+				result = map[string]any{}
+			default:
+				t.Errorf("unexpected CDP command during escape: %s", command.Method)
+				return
+			}
+			if socket.WriteJSON(map[string]any{"id": command.ID, "sessionId": command.SessionID, "result": result}) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &takeoverPage{
+		origin:    "https://app.example",
+		targetID:  "tab",
+		sessionID: "session",
+		ws:        ws,
+		focus:     "", // No editable control focused; escape must still dispatch.
+		seen: takeoverView{
+			ClientWidth: 600, ClientHeight: 400, Scale: 1, loader: "doc", url: "https://app.example", contentWidth: 600, contentHeight: 800,
+		},
+	}
+	defer page.close()
+
+	newFocus, keepReady, err := page.keyInputKeepFocus(t.Context(), "escape", "")
+	if err != nil {
+		t.Fatalf("escape dispatch failed: %v", err)
+	}
+	if newFocus != "" || keepReady {
+		t.Fatalf("escape returned (focus=%q, keepReady=%v), want (\"\", false)", newFocus, keepReady)
+	}
+	mu.Lock()
+	gotEvents := append([]map[string]any(nil), keyEvents...)
+	mu.Unlock()
+	if len(gotEvents) != 2 {
+		t.Fatalf("escape dispatched %d key events, want 2 (keyDown + keyUp)", len(gotEvents))
+	}
+	for i, wantType := range []string{"keyDown", "keyUp"} {
+		ev := gotEvents[i]
+		if ev["type"] != wantType || ev["key"] != "Escape" || ev["windowsVirtualKeyCode"] != float64(27) {
+			t.Fatalf("event[%d] = %+v, want type=%s key=Escape code=27", i, ev, wantType)
+		}
+	}
+}

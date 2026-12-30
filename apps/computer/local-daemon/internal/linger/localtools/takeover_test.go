@@ -305,6 +305,7 @@ func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
 	b.mu.Lock()
 	h := b.current
 	h.origin = "https://github.com"
+	h.appName = "Google Chrome"
 	b.mu.Unlock()
 
 	for _, path := range []string{"/browser-takeover/pending", "/browser-takeover/wait"} {
@@ -316,12 +317,17 @@ func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", rec.Code)
 			}
-			var notice map[string]string
-			if err := json.Unmarshal(rec.Body.Bytes(), &notice); err != nil {
-				t.Fatal(err)
+			var legacy struct {
+				ID    string `json:"id"`
+				RunID string `json:"runId"`
 			}
-			if len(notice) != 2 || notice["id"] != h.id || notice["runId"] != h.run.RunID {
-				t.Fatalf("legacy caller must receive only {id,runId}, got %v", notice)
+			dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&legacy); err != nil {
+				t.Fatalf("legacy strict decode failed: %v (body=%s)", err, rec.Body.String())
+			}
+			if legacy.ID != h.id || legacy.RunID != h.run.RunID {
+				t.Fatalf("legacy caller notice = %+v, want {id:%q runId:%q}", legacy, h.id, h.run.RunID)
 			}
 		})
 		t.Run("optin_"+path, func(t *testing.T) {
@@ -337,23 +343,49 @@ func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &notice); err != nil {
 				t.Fatal(err)
 			}
-			if len(notice) != 3 || notice["id"] != h.id || notice["runId"] != h.run.RunID || notice["origin"] != "https://github.com" {
-				t.Fatalf("opted-in caller notice = %v, want id/runId/origin", notice)
+			if len(notice) != 4 || notice["id"] != h.id || notice["runId"] != h.run.RunID ||
+				notice["origin"] != "https://github.com" || notice["appName"] != "Google Chrome" {
+				t.Fatalf("opted-in caller notice = %v, want id/runId/origin/appName", notice)
 			}
 		})
 	}
 }
 
 func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
-	b, _, _ := testHandoff(t)
-
+	b, m, op, run := testLiveViewportFixture(t)
+	m.desktopBusyFn = func(context.Context) bool { return true }
+	page := &handoffFixture{focus: "ed1"}
+	h := &handoff{
+		ctx:                t.Context(),
+		run:                op.takeoverRunKey(),
+		id:                 "to_compat_1",
+		kind:               "login_required",
+		origin:             "https://github.com",
+		status:             "pending",
+		expires:            time.Now().Add(time.Minute),
+		done:               make(chan struct{}),
+		page:               page,
+		sessionID:          op.viewportSessionID,
+		source:             liveViewportSourceDesktopWindow,
+		appName:            "Calculator",
+		bundleID:           "com.apple.calculator",
+		allowBlindKeyboard: true,
+		coverJPEG:          []byte{0xff, 0xd8, 0xff, 0xd9},
+	}
 	b.mu.Lock()
-	h := b.current
-	h.coverJPEG = []byte{0xff, 0xd8, 0xff, 0xd9}
-	run := h.run
+	b.current = h
 	b.mu.Unlock()
 
-	payload, err := json.Marshal(takeoverRequest{
+	takeoverPayload, err := json.Marshal(takeoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewportPayload, err := json.Marshal(liveViewportRequest{
 		PhoneID:   "phone_1",
 		SessionID: "sess_1",
 		RoomID:    "room_1",
@@ -363,29 +395,87 @@ func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("legacy_omits_hasCover", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(payload))
+	t.Run("legacy_browser_takeover_strict_decode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(takeoverPayload))
 		req.Header.Set("Authorization", "Bearer "+b.secret)
 		rec := httptest.NewRecorder()
 		b.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		var body struct {
-			Takeover map[string]any `json:"takeover"`
+		var legacy struct {
+			Takeover *struct {
+				ID        string    `json:"id"`
+				Origin    string    `json:"origin"`
+				Kind      string    `json:"kind"`
+				Status    string    `json:"status"`
+				ExpiresAt time.Time `json:"expiresAt"`
+				TaskID    string    `json:"taskId"`
+			} `json:"takeover"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatal(err)
+		dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacy); err != nil {
+			t.Fatalf("legacy /browser-takeover strict decode failed: %v (body=%s)", err, rec.Body.String())
 		}
-		if _, exists := body.Takeover["hasCover"]; exists {
-			t.Fatalf("legacy caller must not receive hasCover field, got %v", body.Takeover)
+		if legacy.Takeover == nil || legacy.Takeover.ID != h.id {
+			t.Fatalf("legacy /browser-takeover = %+v, want id %q", legacy.Takeover, h.id)
 		}
 	})
 
-	t.Run("optin_includes_hasCover", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(payload))
+	t.Run("legacy_live_viewport_strict_decode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/live-viewport", bytes.NewReader(viewportPayload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		type legacyTakeover struct {
+			ID        string    `json:"id"`
+			Origin    string    `json:"origin"`
+			Kind      string    `json:"kind"`
+			Status    string    `json:"status"`
+			ExpiresAt time.Time `json:"expiresAt"`
+			TaskID    string    `json:"taskId"`
+			HasCover  bool      `json:"hasCover"`
+		}
+		type legacyViewport struct {
+			Mode                    string          `json:"mode"`
+			SessionID               string          `json:"sessionId"`
+			RunID                   string          `json:"runId"`
+			TaskID                  string          `json:"taskId"`
+			AgentActorID            string          `json:"agentActorId"`
+			Source                  string          `json:"source"`
+			AppName                 string          `json:"appName"`
+			BundleID                string          `json:"bundleId"`
+			Summary                 string          `json:"summary"`
+			Paused                  bool            `json:"paused"`
+			PauseBudgetRemainingSec int             `json:"pauseBudgetRemainingSec"`
+			CanPause                bool            `json:"canPause"`
+			CanObserveFrame         bool            `json:"canObserveFrame"`
+			CanTakeover             bool            `json:"canTakeover"`
+			Takeover                *legacyTakeover `json:"takeover"`
+		}
+		var legacy struct {
+			Viewport  *legacyViewport  `json:"viewport"`
+			Viewports []legacyViewport `json:"viewports"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacy); err != nil {
+			t.Fatalf("legacy /live-viewport strict decode failed: %v (body=%s)", err, rec.Body.String())
+		}
+		if legacy.Viewport == nil || legacy.Viewport.Takeover == nil || !legacy.Viewport.Takeover.HasCover {
+			t.Fatalf("legacy /live-viewport missing expected takeover/hasCover: %+v", legacy.Viewport)
+		}
+	})
+
+	t.Run("optin_includes_hasCover_and_desktop_fields", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(takeoverPayload))
 		req.Header.Set("Authorization", "Bearer "+b.secret)
 		req.Header.Set("X-Takeover-Has-Cover", "1")
+		req.Header.Set("X-Takeover-Desktop-Fields", "1")
 		rec := httptest.NewRecorder()
 		b.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -397,10 +487,110 @@ func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := body.Takeover["hasCover"].(bool); !ok || !got {
-			t.Fatalf("opted-in caller hasCover = %#v, want true", body.Takeover["hasCover"])
+		if body.Takeover["hasCover"] != true ||
+			body.Takeover["source"] != liveViewportSourceDesktopWindow ||
+			body.Takeover["appName"] != "Calculator" ||
+			body.Takeover["bundleId"] != "com.apple.calculator" ||
+			body.Takeover["allowBlindKeyboard"] != true ||
+			body.Takeover["desktopBusy"] != true {
+			t.Fatalf("opted-in /browser-takeover missing desktop fields: %#v", body.Takeover)
+		}
+
+		vReq := httptest.NewRequest(http.MethodPost, "/live-viewport", bytes.NewReader(viewportPayload))
+		vReq.Header.Set("Authorization", "Bearer "+b.secret)
+		vReq.Header.Set("X-Takeover-Desktop-Fields", "1")
+		vRec := httptest.NewRecorder()
+		b.ServeHTTP(vRec, vReq)
+		if vRec.Code != http.StatusOK {
+			t.Fatalf("live-viewport status = %d, want 200", vRec.Code)
+		}
+		var vBody liveViewportResponse
+		if err := json.Unmarshal(vRec.Body.Bytes(), &vBody); err != nil {
+			t.Fatal(err)
+		}
+		if vBody.Viewport == nil || !vBody.Viewport.AllowBlindKeyboard || !vBody.Viewport.DesktopBusy ||
+			vBody.Viewport.Takeover == nil || vBody.Viewport.Takeover.Source != liveViewportSourceDesktopWindow ||
+			vBody.Viewport.Takeover.AppName != "Calculator" || vBody.Viewport.Takeover.BundleID != "com.apple.calculator" ||
+			!vBody.Viewport.Takeover.AllowBlindKeyboard || !vBody.Viewport.Takeover.DesktopBusy {
+			t.Fatalf("opted-in /live-viewport missing desktop fields: %+v", vBody.Viewport)
 		}
 	})
+
+	t.Run("frame_inputBlocked_requires_optin_header", func(t *testing.T) {
+		b.mu.Lock()
+		h.page = &blockedFrameFixture{handoffFixture: handoffFixture{focus: "ed1"}, blocked: "window_not_front"}
+		b.mu.Unlock()
+		claimPayload, _ := json.Marshal(takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: h.id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "claim"},
+		})
+		claimReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(claimPayload))
+		claimReq.Header.Set("Authorization", "Bearer "+b.secret)
+		claimRec := httptest.NewRecorder()
+		b.ServeHTTP(claimRec, claimReq)
+		if claimRec.Code != http.StatusOK {
+			t.Fatalf("claim status = %d, want 200", claimRec.Code)
+		}
+		var claimed struct {
+			Lease string `json:"lease"`
+		}
+		if err := json.Unmarshal(claimRec.Body.Bytes(), &claimed); err != nil {
+			t.Fatal(err)
+		}
+
+		framePayload, _ := json.Marshal(takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: h.id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "frame", Lease: claimed.Lease},
+		})
+		// Legacy caller without X-Takeover-Desktop-Fields must omit inputBlocked.
+		legacyReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(framePayload))
+		legacyReq.Header.Set("Authorization", "Bearer "+b.secret)
+		legacyRec := httptest.NewRecorder()
+		b.ServeHTTP(legacyRec, legacyReq)
+		if legacyRec.Code != http.StatusOK {
+			t.Fatalf("legacy frame status = %d, want 200", legacyRec.Code)
+		}
+		var legacyFrame struct {
+			Image   string `json:"image"`
+			Width   int    `json:"width"`
+			Height  int    `json:"height"`
+			Version uint64 `json:"version"`
+			Focus   string `json:"focus"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(legacyRec.Body.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&legacyFrame); err != nil {
+			t.Fatalf("legacy frame strict decode failed: %v (body=%s)", err, legacyRec.Body.String())
+		}
+
+		// Opted-in caller receives inputBlocked.
+		optReq := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(framePayload))
+		optReq.Header.Set("Authorization", "Bearer "+b.secret)
+		optReq.Header.Set("X-Takeover-Desktop-Fields", "1")
+		optRec := httptest.NewRecorder()
+		b.ServeHTTP(optRec, optReq)
+		if optRec.Code != http.StatusOK {
+			t.Fatalf("opt-in frame status = %d, want 200", optRec.Code)
+		}
+		var optFrame takeoverFrame
+		if err := json.Unmarshal(optRec.Body.Bytes(), &optFrame); err != nil {
+			t.Fatal(err)
+		}
+		if optFrame.InputBlocked != "window_not_front" {
+			t.Fatalf("opted-in frame inputBlocked = %q, want window_not_front", optFrame.InputBlocked)
+		}
+	})
+}
+
+type blockedFrameFixture struct {
+	handoffFixture
+	blocked string
+}
+
+func (f *blockedFrameFixture) frame(ctx context.Context) (takeoverFrame, error) {
+	fr, err := f.handoffFixture.frame(ctx)
+	fr.InputBlocked = f.blocked
+	return fr, err
 }
 
 type continuousKeyFixture struct {

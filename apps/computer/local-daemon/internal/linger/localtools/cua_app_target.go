@@ -442,6 +442,8 @@ func (op *operation) resolveAppTarget(ctx context.Context, tool string, args jso
 			}
 		}
 		return target
+	case "request_takeover":
+		return op.resolveRequestTakeoverTarget(ctx, payload)
 	case "run_actions":
 		return op.resolveRunActionsTarget(ctx, payload)
 	case "run_script":
@@ -701,6 +703,30 @@ func hasNonEmptyField(step map[string]any, keys ...string) bool {
 
 func (op *operation) resolveStepAppTarget(ctx context.Context, step map[string]any) *permission.Desktop {
 	return op.resolveStepAppTargetWithOptions(ctx, step, false)
+}
+
+func (op *operation) resolveRequestTakeoverTarget(ctx context.Context, payload map[string]any) *permission.Desktop {
+	resolved := op.resolveRequestTakeover(ctx, payload)
+	if resolved.denyCode != "" {
+		return &permission.Desktop{
+			DenyCode:   resolved.denyCode,
+			DenyReason: resolved.denyReason,
+		}
+	}
+	switch resolved.mode {
+	case "browser":
+		return &permission.Desktop{AppAgnostic: true}
+	case "desktop":
+		if resolved.desktopTarget != nil {
+			return resolved.desktopTarget
+		}
+		if resolved.bundleID != "" {
+			return &permission.Desktop{BundleID: resolved.bundleID, App: resolved.appName}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step map[string]any, allowAppHints bool) *permission.Desktop {

@@ -60,6 +60,10 @@ components:
           type: boolean
         canTakeover:
           type: boolean
+        allowBlindKeyboard:
+          type: boolean
+        desktopBusy:
+          type: boolean
         takeover:
           $ref: "./browser-takeover.yaml#/components/schemas/BrowserTakeover"
     LiveViewportResponse:

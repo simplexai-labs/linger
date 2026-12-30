@@ -14,10 +14,11 @@ import (
 )
 
 type liveViewportRequest struct {
-	PhoneID   string        `json:"phoneId"`
-	SessionID string        `json:"sessionId"`
-	RoomID    string        `json:"roomId"`
-	Runs      []takeoverRun `json:"runs"`
+	PhoneID              string        `json:"phoneId"`
+	SessionID            string        `json:"sessionId"`
+	RoomID               string        `json:"roomId"`
+	Runs                 []takeoverRun `json:"runs"`
+	includeDesktopFields bool
 }
 
 type liveViewportFrameRequest struct {
@@ -42,13 +43,18 @@ type liveViewportControlRequest struct {
 }
 
 type liveViewportTakeover struct {
-	ID        string    `json:"id"`
-	Origin    string    `json:"origin"`
-	Kind      string    `json:"kind"`
-	Status    string    `json:"status"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	TaskID    string    `json:"taskId,omitempty"`
-	HasCover  bool      `json:"hasCover,omitempty"`
+	ID                 string    `json:"id"`
+	Origin             string    `json:"origin,omitempty"`
+	Kind               string    `json:"kind"`
+	Status             string    `json:"status"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+	TaskID             string    `json:"taskId,omitempty"`
+	HasCover           bool      `json:"hasCover,omitempty"`
+	Source             string    `json:"source,omitempty"`
+	AppName            string    `json:"appName,omitempty"`
+	BundleID           string    `json:"bundleId,omitempty"`
+	AllowBlindKeyboard bool      `json:"allowBlindKeyboard,omitempty"`
+	DesktopBusy        bool      `json:"desktopBusy,omitempty"`
 }
 
 type liveViewportState struct {
@@ -66,6 +72,8 @@ type liveViewportState struct {
 	CanPause                bool                  `json:"canPause"`
 	CanObserveFrame         bool                  `json:"canObserveFrame"`
 	CanTakeover             bool                  `json:"canTakeover"`
+	AllowBlindKeyboard      bool                  `json:"allowBlindKeyboard,omitempty"`
+	DesktopBusy             bool                  `json:"desktopBusy,omitempty"`
 	Takeover                *liveViewportTakeover `json:"takeover,omitempty"`
 }
 
@@ -166,28 +174,25 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 		if normalizeRunKey(run) != h.run {
 			continue
 		}
+		source := h.effectiveSource()
 		sessionID := h.sessionID
 		if sessionID == "" {
 			sessionID = "vp_" + h.id
 		}
 		appName := h.appName
-		if appName == "" {
-			appName = "Google Chrome"
-		}
 		bundleID := h.bundleID
-		if bundleID == "" {
-			bundleID = "com.google.Chrome"
-		}
 		summary := ""
 		remainingSec := 0
 		if op := b.findOperationForRun(h.run); op != nil {
 			snap := op.viewportSnapshot()
 			sessionID = snap.sessionID
-			if snap.appName != "" {
-				appName = snap.appName
-			}
-			if snap.bundleID != "" {
-				bundleID = snap.bundleID
+			if snap.source == source {
+				if appName == "" && snap.appName != "" {
+					appName = snap.appName
+				}
+				if bundleID == "" && snap.bundleID != "" {
+					bundleID = snap.bundleID
+				}
 			}
 			summary = snap.summary
 			if op.pauseGate != nil {
@@ -197,14 +202,28 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 				}
 			}
 		}
+		if appName == "" {
+			if source == liveViewportSourceDesktopWindow {
+				appName = "Desktop"
+			} else {
+				appName = "Google Chrome"
+			}
+		}
+		if bundleID == "" && source != liveViewportSourceDesktopWindow {
+			bundleID = "com.google.Chrome"
+		}
 		takeover := &liveViewportTakeover{
-			ID:        h.id,
-			Origin:    h.origin,
-			Kind:      h.kind,
-			Status:    h.status,
-			ExpiresAt: h.expires.UTC(),
-			TaskID:    run.TaskID,
-			HasCover:  len(h.coverJPEG) > 0,
+			ID:                 h.id,
+			Origin:             h.origin,
+			Kind:               h.kind,
+			Status:             h.status,
+			ExpiresAt:          h.expires.UTC(),
+			TaskID:             run.TaskID,
+			HasCover:           len(h.coverJPEG) > 0,
+			Source:             source,
+			AppName:            appName,
+			BundleID:           bundleID,
+			AllowBlindKeyboard: h.allowBlindKeyboard,
 		}
 		return &liveViewportState{
 			Mode:                    liveViewportModeTakeover,
@@ -212,7 +231,7 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 			RunID:                   run.RunID,
 			TaskID:                  run.TaskID,
 			AgentActorID:            run.AgentActorID,
-			Source:                  h.effectiveSource(),
+			Source:                  source,
 			AppName:                 appName,
 			BundleID:                bundleID,
 			Summary:                 summary,
@@ -221,6 +240,7 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 			CanPause:                false,
 			CanObserveFrame:         false,
 			CanTakeover:             h.allowsInteractiveControl(),
+			AllowBlindKeyboard:      h.allowBlindKeyboard,
 			Takeover:                takeover,
 		}, h
 	}
@@ -228,9 +248,46 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 }
 
 func (b *takeoverBridge) resolveViewportState(req liveViewportRequest) liveViewportResponse {
+	return b.resolveViewportStateCtx(context.Background(), req)
+}
+
+func (b *takeoverBridge) resolveViewportStateCtx(ctx context.Context, req liveViewportRequest) liveViewportResponse {
 	viewports := make([]liveViewportState, 0)
 	var takeoverRunKey *takeoverRun
+	desktopBusyCached := false
+	desktopBusyChecked := false
+	checkDesktopBusy := func() bool {
+		if desktopBusyChecked {
+			return desktopBusyCached
+		}
+		desktopBusyChecked = true
+		if b.manager != nil {
+			busyCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			desktopBusyCached = b.manager.isDesktopBusyForTakeover(busyCtx)
+			cancel()
+		}
+		return desktopBusyCached
+	}
 	if state, h := b.activeTakeoverForRuns(req.Runs); state != nil {
+		if req.includeDesktopFields {
+			if state.Source == liveViewportSourceDesktopWindow {
+				busy := checkDesktopBusy()
+				state.DesktopBusy = busy
+				if state.Takeover != nil {
+					state.Takeover.DesktopBusy = busy
+				}
+			}
+		} else {
+			state.AllowBlindKeyboard = false
+			state.DesktopBusy = false
+			if state.Takeover != nil {
+				state.Takeover.Source = ""
+				state.Takeover.AppName = ""
+				state.Takeover.BundleID = ""
+				state.Takeover.AllowBlindKeyboard = false
+				state.Takeover.DesktopBusy = false
+			}
+		}
 		viewports = append(viewports, *state)
 		if h != nil {
 			key := h.run
@@ -374,7 +431,8 @@ func (b *takeoverBridge) serveLiveViewport(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	resp := b.resolveViewportState(req)
+	req.includeDesktopFields = r.Header.Get("X-Takeover-Desktop-Fields") == "1"
+	resp := b.resolveViewportStateCtx(r.Context(), req)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)

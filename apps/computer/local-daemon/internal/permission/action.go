@@ -74,6 +74,9 @@ type Desktop struct {
 	// DenyReason is a host-local refusal (for example a mixed-app batch) that
 	// Reviewer returns directly without sending to TeamHub.
 	DenyReason string `json:"-"`
+	// AppAgnostic marks a resolved call (such as a browser-only request_takeover
+	// with no native desktop window target) as exempt from per-app macOS approval.
+	AppAgnostic bool `json:"-"`
 }
 
 // DesktopTarget is the element one element token names.

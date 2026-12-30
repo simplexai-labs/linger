@@ -854,8 +854,12 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`, and
   `GET /v0/rooms/:roomId/browser-takeover/:id/cover` (read-only static cover
   JPEG without claiming). Metadata discovery never triggers frame capture;
-  `/frame` and `/control` return `410` for ended sessions and `409` for
-  transient capture/budget/takeover conflicts (reserving `404` strictly for
+  `/frame`, `/control`, and `/browser-takeover/:id` return `410` for ended
+  sessions/closed windows and `409` for transient capture/budget/takeover
+  conflicts (passing through allowlisted structured `{ code, message }` bridge
+  errors such as `DESKTOP_USER_ACTIVE`, `DESKTOP_LOCKED`, `WINDOW_NOT_FRONT`,
+  `SECURE_INPUT_BLOCKED`, `SYSTEM_PROMPT_BLOCKED`, `ELEVATED_WINDOW_BLOCKED`,
+  and `ACCESSIBILITY_PERMISSION_REQUIRED`, while reserving `404` strictly for
   unconfigured/unsupported hosts so mobile `WeakSet` downgrade caches are never
   poisoned). Frame and cover responses are bounded to 2 MiB and never
   persisted or cached (`Cache-Control: no-store`).
@@ -864,11 +868,12 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `internal/app/browser_takeover_alerts.go`): a single lifecycle consumer watches
   `/browser-takeover/lifecycle/wait` (tracking `syncedSeq` and
   `lastEnsuredActiveID` so idle 60 s waits are no-ops), creates one idempotent
-  `browser_takeover` Decision Card per takeover ID (indexed by
-  `idx_decisions_browser_takeover_id`), suppresses duplicate `mobilepush` alerts
-  for the same takeover, and reconciles terminal states (`returned` / `cancelled`
-  / `expired` / `lost` / `stopped_by_user`) through a shared
-  `applyBrowserTakeoverSettlementInTx` helper. `agent_runtime_state.sql`
+  `browser_takeover` Decision Card per takeover ID (supporting `user_requested`,
+  indexed by `idx_decisions_browser_takeover_id`), suppresses duplicate
+  `mobilepush` alerts for the same takeover, and reconciles terminal states
+  (`returned` / `cancelled` / `expired` / `lost` / `stopped_by_user`) through a
+  shared `applyBrowserTakeoverSettlementInTx` helper (preserving `pending` cards
+  when `/decision-settle` returns `409`). `agent_runtime_state.sql`
   explicitly excludes `decision.kind = 'browser_takeover'` from
   `GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so
   takeover cards never satisfy a Run's reply obligation.
