@@ -1705,7 +1705,10 @@ helperSha256`), then delegates full parallel tree verification
   reused from `~/.cache/linger-desktop` or `PWSH_MIRROR`) into
   `resources/runtime/pwsh/` and a pinned PortableGit runtime
   (`PortableGit-2.56.0.4-64-bit.7z.exe`, verified by SHA-256 and reused from
-  `~/.cache/linger-desktop` or `GIT_BASH_MIRROR`, with GUI/doc files pruned)
+  `~/.cache/linger-desktop` or `GIT_BASH_MIRROR`, with GUI/doc files and
+  `git-credential-helper-selector.exe` pruned and
+  `[credential] helper = helper-selector` rewritten to `helper = manager` in
+  bundled `etc/gitconfig`)
   into `resources/runtime/git-bash/`; the Daemon appends those directories to
   the end of Windows Runtime `PATH` (and sets `MSYS_NO_PATHCONV=1`) so Agents
   resolve `pwsh.exe` and `bash.exe` without overriding user installs or system

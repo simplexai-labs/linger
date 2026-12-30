@@ -251,3 +251,51 @@ func TestCodexContextCLIArgsForwardWindowsAgentDefaultsWithoutTeamHubConfig(t *t
 		t.Fatalf("codexContextCLIArgsForOS(linux without TEAMHUB_CONFIG) = %q, want nil", gotLinux)
 	}
 }
+
+func TestCodexContextCLIArgsForwardGitConfigNoSystemOnWindowsOnly(t *testing.T) {
+	withUpper := codexContextCLIArgsForOS(map[string]string{
+		"TEAMHUB_CONFIG":      `C:\work\.teamhub\cli\config.json`,
+		"GIT_CONFIG_NOSYSTEM": "1",
+	}, "windows")
+	wantUpper := []string{
+		"-c", `shell_environment_policy.set.TEAMHUB_CONFIG="C:\\work\\.teamhub\\cli\\config.json"`,
+		"-c", `shell_environment_policy.set.GIT_CONFIG_NOSYSTEM="1"`,
+	}
+	if !slices.Equal(withUpper, wantUpper) {
+		t.Fatalf("windows uppercase GIT_CONFIG_NOSYSTEM = %q, want %q", withUpper, wantUpper)
+	}
+
+	withLower := codexContextCLIArgsForOS(map[string]string{
+		"git_config_nosystem": "1",
+	}, "windows")
+	wantLower := []string{
+		"-c", `shell_environment_policy.set.GIT_CONFIG_NOSYSTEM="1"`,
+	}
+	if !slices.Equal(withLower, wantLower) {
+		t.Fatalf("windows lowercase git_config_nosystem = %q, want %q", withLower, wantLower)
+	}
+
+	whenAbsent := codexContextCLIArgsForOS(map[string]string{
+		"TEAMHUB_CONFIG":      `C:\work\.teamhub\cli\config.json`,
+		"GIT_CONFIG_NOSYSTEM": "",
+	}, "windows")
+	wantAbsent := []string{
+		"-c", `shell_environment_policy.set.TEAMHUB_CONFIG="C:\\work\\.teamhub\\cli\\config.json"`,
+	}
+	if !slices.Equal(whenAbsent, wantAbsent) {
+		t.Fatalf("windows empty GIT_CONFIG_NOSYSTEM = %q, want %q", whenAbsent, wantAbsent)
+	}
+
+	for _, goos := range []string{"linux", "darwin"} {
+		got := codexContextCLIArgsForOS(map[string]string{
+			"TEAMHUB_CONFIG":      "/private/runtime/teamhub/config.json",
+			"GIT_CONFIG_NOSYSTEM": "1",
+		}, goos)
+		want := []string{
+			"-c", `shell_environment_policy.set.TEAMHUB_CONFIG="/private/runtime/teamhub/config.json"`,
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("codexContextCLIArgsForOS(%s) = %q, want %q", goos, got, want)
+		}
+	}
+}

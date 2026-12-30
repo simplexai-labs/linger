@@ -51,6 +51,12 @@ delete process.env.LINGER_PI_SHELL_TEXT_HOOK;
 // child processes never inherit it and WSL System32\bash.exe cannot hijack Pi.
 const windowsGitBashPath = process.env.LINGER_PI_GIT_BASH_PATH;
 delete process.env.LINGER_PI_GIT_BASH_PATH;
+// One-shot flag from the Daemon indicating the resolved Windows Git Bash
+// etc/gitconfig still configures credential helper-selector; consumed at load
+// so child processes never inherit this internal control variable.
+const managedPiGitBashSkipSystemConfig =
+  process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG === "1";
+delete process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG;
 // One-shot prefix warm-up options consumed at extension load; cleared
 // immediately so child processes never observe it.
 const warmupEnvRaw = process.env.LINGER_PI_PREFIX_WARMUP;
@@ -258,17 +264,25 @@ const WINDOWS_BASH_ENV_KEYS_LOWER = new Set(
   Object.keys(WINDOWS_BASH_ENV).map((key) => key.toLowerCase()),
 );
 
-export function applyWindowsBashEnv(env) {
+export function applyWindowsBashEnv(env, { skipSystemGitConfig = false } = {}) {
   const defaulted = applyWindowsAgentDefaultEnv(env);
   const cleaned = {};
+  let hasGitSystemConfigOverride = false;
   for (const [key, value] of Object.entries(defaulted)) {
-    if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(key.toLowerCase())) {
+    const lower = key.toLowerCase();
+    if (lower === "git_config_nosystem" || lower === "git_config_system") {
+      hasGitSystemConfigOverride = true;
+    }
+    if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(lower)) {
       cleaned[key] = value;
     }
   }
   return {
     ...cleaned,
     ...WINDOWS_BASH_ENV,
+    ...(skipSystemGitConfig && !hasGitSystemConfigOverride
+      ? { GIT_CONFIG_NOSYSTEM: "1" }
+      : {}),
   };
 }
 
@@ -293,6 +307,7 @@ export function registerWindowsBashTool(
     cwd = process.cwd(),
     createToolDefinition = createBashToolDefinition,
     shellPath = windowsGitBashPath,
+    skipSystemGitConfig = managedPiGitBashSkipSystemConfig,
     operations,
   } = {},
 ) {
@@ -313,7 +328,7 @@ export function registerWindowsBashTool(
     ...(operations ? { operations } : {}),
     spawnHook: (context) => ({
       ...context,
-      env: applyWindowsBashEnv(context.env),
+      env: applyWindowsBashEnv(context.env, { skipSystemGitConfig }),
     }),
   });
   pi.registerTool({

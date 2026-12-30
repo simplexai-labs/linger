@@ -314,8 +314,8 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	}
 	if p.profile.ManagedMCPExtension != "" {
 		piExtensionNodePath(env, p.profile.ManagedMCPExtension)
-		if p.goos() == "windows" && strings.TrimSpace(p.profile.WindowsGitBashPath) != "" {
-			env[piGitBashPathEnvKey] = strings.TrimSpace(p.profile.WindowsGitBashPath)
+		if p.goos() == "windows" {
+			setPiWindowsGitBashEnv(env, p.profile.WindowsGitBashPath)
 		}
 	}
 	if p.guardsShellText(spec) {

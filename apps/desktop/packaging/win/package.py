@@ -31,6 +31,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,16 +63,29 @@ GIT_BASH_VERSION = "2.56.0.4"
 GIT_BASH_TAG = "v2.56.0.windows.4"
 GIT_BASH_ARCHIVE = f"PortableGit-{GIT_BASH_VERSION}-64-bit.7z.exe"
 GIT_BASH_SHA256 = "b1f3e52216e2ed6882d1bebfd4d3fdf319bec40d2edbbf9fd26ec4fd3fce7ed1"
-GIT_BASH_ARCHIVE_ENTRY = "Linger/resources/runtime/git-bash/bin/bash.exe"
+GIT_BASH_ARCHIVE_PREFIX = "Linger/resources/runtime/git-bash/"
+GIT_BASH_ARCHIVE_ENTRY = GIT_BASH_ARCHIVE_PREFIX + "bin/bash.exe"
+GIT_BASH_ARCHIVE_CONFIG_ENTRY = GIT_BASH_ARCHIVE_PREFIX + "etc/gitconfig"
 GIT_BASH_DEFAULT_MIRROR = "https://github.com/git-for-windows/git/releases/download/"
 GIT_BASH_PRUNE_PATHS = (
     "mingw64/share/doc",
     "mingw64/libexec/git-core/git-gui",
     "mingw64/libexec/git-core/git-gui--askpass",
     "mingw64/libexec/git-core/gitk",
+    "ucrt64/bin/git-credential-helper-selector.exe",
+    "mingw64/bin/git-credential-helper-selector.exe",
+    "ucrt64/libexec/git-core/git-credential-helper-selector.exe",
+    "mingw64/libexec/git-core/git-credential-helper-selector.exe",
     "cmd/git-gui.exe",
     "git-bash.exe",
     "ReleaseNotes.html",
+)
+_GIT_CONFIG_SECTION_RE = re.compile(
+    r'^\s*\[\s*([^\s\]"]+)(?:\s+"[^"]*")?\s*\]\s*(?:[#;].*)?$'
+)
+_GIT_CREDENTIAL_SELECTOR_RE = re.compile(
+    r'^(\s*helper\s*=\s*)(?:"helper-selector"|helper-selector)(\s*(?:[#;].*)?)$',
+    re.IGNORECASE,
 )
 
 
@@ -126,9 +140,40 @@ def verify_pwsh_archive(archive):
     _verify_archive_entry(archive, PWSH_ARCHIVE_ENTRY)
 
 
+def _git_config_has_credential_helper_selector(text):
+    """Reports whether gitconfig text configures [credential] helper = helper-selector."""
+    in_credential = False
+    for raw_line in text.lstrip("\ufeff").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        section = _GIT_CONFIG_SECTION_RE.match(raw_line)
+        if section:
+            in_credential = section.group(1).lower() == "credential"
+        elif in_credential and _GIT_CREDENTIAL_SELECTOR_RE.match(raw_line):
+            return True
+    return False
+
+
 def verify_git_bash_archive(archive):
-    """Exits unless the finished zip holds a non-empty bundled Git Bash bash.exe."""
+    """Exits unless the finished zip holds bundled bash.exe and no credential helper-selector."""
     _verify_archive_entry(archive, GIT_BASH_ARCHIVE_ENTRY)
+    with zipfile.ZipFile(archive) as source:
+        for info in source.infolist():
+            if info.is_dir():
+                continue
+            normalized = info.filename.replace("\\", "/")
+            if not normalized.startswith(GIT_BASH_ARCHIVE_PREFIX):
+                continue
+            if normalized.lower().endswith("/git-credential-helper-selector.exe"):
+                sys.exit(f"{os.path.basename(archive)} must not contain {normalized}")
+            if normalized.lower() == GIT_BASH_ARCHIVE_CONFIG_ENTRY.lower():
+                config_text = source.read(info).decode("utf-8", errors="replace")
+                if _git_config_has_credential_helper_selector(config_text):
+                    sys.exit(
+                        f"{os.path.basename(archive)}: {normalized} must not configure "
+                        "credential helper-selector"
+                    )
 
 
 def run(*args, **kwargs):
@@ -233,6 +278,41 @@ def _unpack_7z(archive_path, destination):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _sanitize_git_bash_config(destination):
+    """Rewrites PortableGit's GUI credential helper-selector to headless-safe manager."""
+    config_path = os.path.join(destination, "etc", "gitconfig")
+    if not os.path.isfile(config_path):
+        return
+    with open(config_path, "r", encoding="utf-8", newline="") as source:
+        lines = source.read().splitlines(keepends=True)
+    in_credential = False
+    changed = False
+    updated = []
+    for raw_line in lines:
+        if raw_line.endswith("\r\n"):
+            body, eol = raw_line[:-2], "\r\n"
+        elif raw_line.endswith("\n"):
+            body, eol = raw_line[:-1], "\n"
+        elif raw_line.endswith("\r"):
+            body, eol = raw_line[:-1], "\r"
+        else:
+            body, eol = raw_line, ""
+        stripped = body.strip()
+        if stripped and not stripped.startswith(("#", ";")):
+            section = _GIT_CONFIG_SECTION_RE.match(body)
+            if section:
+                in_credential = section.group(1).lower() == "credential"
+            elif in_credential:
+                replaced, count = _GIT_CREDENTIAL_SELECTOR_RE.subn(r"\1manager\2", body, count=1)
+                if count:
+                    body = replaced
+                    changed = True
+        updated.append(body + eol)
+    if changed:
+        with open(config_path, "w", encoding="utf-8", newline="") as out:
+            out.write("".join(updated))
+
+
 def extract_git_bash(archive_path, destination):
     """Extracts the SHA-256-verified PortableGit archive, trims GUI/docs, and verifies bash.exe."""
     os.makedirs(destination, exist_ok=True)
@@ -243,6 +323,7 @@ def extract_git_bash(archive_path, destination):
             shutil.rmtree(target)
         elif os.path.exists(target):
             os.remove(target)
+    _sanitize_git_bash_config(destination)
     for required in (("bin", "bash.exe"), ("usr", "bin", "bash.exe")):
         exe = os.path.join(destination, *required)
         if not os.path.isfile(exe) or os.path.getsize(exe) <= 0:

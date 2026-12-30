@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
 const (
@@ -20,6 +21,9 @@ const (
 	piShellTextHookEnvKey = "LINGER_PI_SHELL_TEXT_HOOK"
 	// The resolved non-WSL Git Bash executable on Windows passed to Pi's bash tool.
 	piGitBashPathEnvKey = "LINGER_PI_GIT_BASH_PATH"
+	// One-shot flag telling the managed Pi extension that the resolved Windows
+	// Git Bash etc/gitconfig still configures credential helper-selector.
+	piGitBashSkipSystemConfigEnvKey = "LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG"
 	// Canonical UI rollout flags consumed once by the managed Pi extension.
 	piUIFeaturesEnvKey = "LINGER_PI_UI_FEATURES"
 	// PiUIBudgetEnvKey binds the current Kit's UI budget option to one model selector.
@@ -34,6 +38,17 @@ const (
 	SkydivePriorityForeground = "foreground"
 	SkydivePriorityBackground = "background"
 )
+
+func setPiWindowsGitBashEnv(env map[string]string, gitBashPath string) {
+	trimmed := strings.TrimSpace(gitBashPath)
+	if trimmed == "" {
+		return
+	}
+	env[piGitBashPathEnvKey] = trimmed
+	if localworkspace.GitInstallUsesCredentialHelperSelector(trimmed) {
+		env[piGitBashSkipSystemConfigEnvKey] = "1"
+	}
+}
 
 // NormalizeSkydivePriority returns "foreground" or "background", or "" when
 // raw is empty or unrecognized.

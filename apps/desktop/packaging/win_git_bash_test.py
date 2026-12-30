@@ -66,9 +66,28 @@ class WindowsGitBashPackagingTest(unittest.TestCase):
                 ("usr/bin/bash.exe", b"MZ-bash"),
                 ("usr/bin/grep.exe", b"MZ-grep"),
                 ("mingw64/share/doc/git-doc/index.html", b"doc"),
+                ("ucrt64/bin/git-credential-helper-selector.exe", b"MZ-selector"),
+                ("mingw64/bin/git-credential-helper-selector.exe", b"MZ-selector"),
+                ("ucrt64/libexec/git-core/git-credential-helper-selector.exe", b"MZ-selector"),
+                ("mingw64/libexec/git-core/git-credential-helper-selector.exe", b"MZ-selector"),
                 ("cmd/git-gui.exe", b"MZ-gui"),
                 ("git-bash.exe", b"MZ-mintty"),
                 ("ReleaseNotes.html", b"notes"),
+                (
+                    "etc/gitconfig",
+                    (
+                        "[core]\r\n"
+                        "\tautocrlf = true\r\n"
+                        "\thelper = helper-selector\r\n"
+                        "[credential]\r\n"
+                        "\t# helper = helper-selector\r\n"
+                        "\thelper = helper-selector  # default\r\n"
+                        '[credential "https://example.com"]\r\n'
+                        '\thelper = "helper-selector"\r\n'
+                        '[filter "lfs"]\r\n'
+                        "\tclean = git-lfs clean -- %f\r\n"
+                    ).encode("utf-8"),
+                ),
             ):
                 full = os.path.join(target, *relative.split("/"))
                 os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -82,9 +101,46 @@ class WindowsGitBashPackagingTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(dest, "usr", "bin", "bash.exe")))
         self.assertTrue(os.path.isfile(os.path.join(dest, "usr", "bin", "grep.exe")))
         self.assertFalse(os.path.exists(os.path.join(dest, "mingw64", "share", "doc")))
+        for pruned in (
+            ("ucrt64", "bin", "git-credential-helper-selector.exe"),
+            ("mingw64", "bin", "git-credential-helper-selector.exe"),
+            ("ucrt64", "libexec", "git-core", "git-credential-helper-selector.exe"),
+            ("mingw64", "libexec", "git-core", "git-credential-helper-selector.exe"),
+        ):
+            self.assertFalse(os.path.exists(os.path.join(dest, *pruned)))
         self.assertFalse(os.path.exists(os.path.join(dest, "cmd", "git-gui.exe")))
         self.assertFalse(os.path.exists(os.path.join(dest, "git-bash.exe")))
         self.assertFalse(os.path.exists(os.path.join(dest, "ReleaseNotes.html")))
+        expected_config = (
+            "[core]\r\n"
+            "\tautocrlf = true\r\n"
+            "\thelper = helper-selector\r\n"
+            "[credential]\r\n"
+            "\t# helper = helper-selector\r\n"
+            "\thelper = manager  # default\r\n"
+            '[credential "https://example.com"]\r\n'
+            "\thelper = manager\r\n"
+            '[filter "lfs"]\r\n'
+            "\tclean = git-lfs clean -- %f\r\n"
+        )
+        with open(os.path.join(dest, "etc", "gitconfig"), "r", encoding="utf-8", newline="") as cfg:
+            self.assertEqual(cfg.read(), expected_config)
+
+        # Re-sanitizing an already-rewritten config is idempotent.
+        self.win._sanitize_git_bash_config(dest)
+        with open(os.path.join(dest, "etc", "gitconfig"), "r", encoding="utf-8", newline="") as cfg:
+            self.assertEqual(cfg.read(), expected_config)
+
+        # Already-clean helper = manager config stays unchanged.
+        clean_dest = os.path.join(self.root, "clean-config")
+        os.makedirs(os.path.join(clean_dest, "etc"), exist_ok=True)
+        clean_text = "[credential]\n\thelper = manager\n"
+        clean_cfg = os.path.join(clean_dest, "etc", "gitconfig")
+        with open(clean_cfg, "w", encoding="utf-8", newline="") as out:
+            out.write(clean_text)
+        self.win._sanitize_git_bash_config(clean_dest)
+        with open(clean_cfg, "r", encoding="utf-8", newline="") as cfg:
+            self.assertEqual(cfg.read(), clean_text)
 
         missing_dest = os.path.join(self.root, "missing-dest")
 
@@ -102,6 +158,10 @@ class WindowsGitBashPackagingTest(unittest.TestCase):
         good_zip = os.path.join(self.root, "good.zip")
         with zipfile.ZipFile(good_zip, "w") as archive:
             archive.writestr(self.win.GIT_BASH_ARCHIVE_ENTRY, b"MZ-bash")
+            archive.writestr(
+                self.win.GIT_BASH_ARCHIVE_CONFIG_ENTRY,
+                b"[credential]\r\n\thelper = manager\r\n",
+            )
         self.win.verify_git_bash_archive(good_zip)
 
         missing_zip = os.path.join(self.root, "missing.zip")
@@ -117,6 +177,29 @@ class WindowsGitBashPackagingTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as stopped:
             self.win.verify_git_bash_archive(empty_zip)
         self.assertIn("bash.exe", str(stopped.exception))
+
+        selector_exe_zip = os.path.join(self.root, "selector-exe.zip")
+        with zipfile.ZipFile(selector_exe_zip, "w") as archive:
+            archive.writestr(self.win.GIT_BASH_ARCHIVE_ENTRY, b"MZ-bash")
+            archive.writestr(
+                self.win.GIT_BASH_ARCHIVE_PREFIX
+                + "clang64/bin/git-credential-helper-selector.exe",
+                b"MZ-selector",
+            )
+        with self.assertRaises(SystemExit) as stopped:
+            self.win.verify_git_bash_archive(selector_exe_zip)
+        self.assertIn("git-credential-helper-selector.exe", str(stopped.exception))
+
+        selector_cfg_zip = os.path.join(self.root, "selector-cfg.zip")
+        with zipfile.ZipFile(selector_cfg_zip, "w") as archive:
+            archive.writestr(self.win.GIT_BASH_ARCHIVE_ENTRY, b"MZ-bash")
+            archive.writestr(
+                self.win.GIT_BASH_ARCHIVE_CONFIG_ENTRY,
+                b"[credential]\r\n\thelper = helper-selector\r\n",
+            )
+        with self.assertRaises(SystemExit) as stopped:
+            self.win.verify_git_bash_archive(selector_cfg_zip)
+        self.assertIn("helper-selector", str(stopped.exception))
 
 
 if __name__ == "__main__":

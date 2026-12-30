@@ -1886,3 +1886,57 @@ func TestPiMinimalSkillIndexHonorsDisableMicroPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestSetPiWindowsGitBashEnv(t *testing.T) {
+	t.Parallel()
+	writeGitBash := func(t *testing.T, root, config string) string {
+		t.Helper()
+		if config != "" {
+			etcDir := filepath.Join(root, "etc")
+			if err := os.MkdirAll(etcDir, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", etcDir, err)
+			}
+			if err := os.WriteFile(filepath.Join(etcDir, "gitconfig"), []byte(config), 0o644); err != nil {
+				t.Fatalf("write gitconfig: %v", err)
+			}
+		}
+		return filepath.Join(root, "bin", "bash.exe")
+	}
+
+	brokenBash := writeGitBash(t, filepath.Join(t.TempDir(), "broken-git"), "[credential]\r\n\thelper = helper-selector\r\n")
+	cleanBash := writeGitBash(t, filepath.Join(t.TempDir(), "clean-git"), "[credential]\n\thelper = manager\n")
+	missingBash := writeGitBash(t, filepath.Join(t.TempDir(), "missing-git"), "")
+
+	brokenEnv := map[string]string{}
+	setPiWindowsGitBashEnv(brokenEnv, "  "+brokenBash+"  ")
+	if brokenEnv[piGitBashPathEnvKey] != brokenBash {
+		t.Fatalf("%s = %q, want %q", piGitBashPathEnvKey, brokenEnv[piGitBashPathEnvKey], brokenBash)
+	}
+	if brokenEnv[piGitBashSkipSystemConfigEnvKey] != "1" {
+		t.Fatalf("%s = %q, want 1", piGitBashSkipSystemConfigEnvKey, brokenEnv[piGitBashSkipSystemConfigEnvKey])
+	}
+
+	cleanEnv := map[string]string{}
+	setPiWindowsGitBashEnv(cleanEnv, cleanBash)
+	if cleanEnv[piGitBashPathEnvKey] != cleanBash {
+		t.Fatalf("%s = %q, want %q", piGitBashPathEnvKey, cleanEnv[piGitBashPathEnvKey], cleanBash)
+	}
+	if _, set := cleanEnv[piGitBashSkipSystemConfigEnvKey]; set {
+		t.Fatalf("unexpected %s for sanitized Git Bash: %+v", piGitBashSkipSystemConfigEnvKey, cleanEnv)
+	}
+
+	missingEnv := map[string]string{}
+	setPiWindowsGitBashEnv(missingEnv, missingBash)
+	if missingEnv[piGitBashPathEnvKey] != missingBash {
+		t.Fatalf("%s = %q, want %q", piGitBashPathEnvKey, missingEnv[piGitBashPathEnvKey], missingBash)
+	}
+	if _, set := missingEnv[piGitBashSkipSystemConfigEnvKey]; set {
+		t.Fatalf("unexpected %s for missing etc/gitconfig: %+v", piGitBashSkipSystemConfigEnvKey, missingEnv)
+	}
+
+	blankEnv := map[string]string{}
+	setPiWindowsGitBashEnv(blankEnv, "   ")
+	if len(blankEnv) != 0 {
+		t.Fatalf("blank path modified env: %+v", blankEnv)
+	}
+}

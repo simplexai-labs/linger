@@ -809,6 +809,156 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
   expect(executed.map((call) => call.timeout)).toEqual([120, 120, 120, 240.5]);
 });
 
+it("scopes GIT_CONFIG_NOSYSTEM=1 to Windows Pi bash when skipSystemGitConfig is enabled", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const { applyWindowsBashEnv, registerWindowsBashTool } = (await import(
+    entry
+  )) as {
+    applyWindowsBashEnv: (
+      env?: Record<string, string>,
+      options?: { skipSystemGitConfig?: boolean },
+    ) => Record<string, string>;
+    registerWindowsBashTool: (
+      pi: { registerTool?: (tool: Record<string, unknown>) => void },
+      options?: {
+        platform?: string;
+        cwd?: string;
+        shellPath?: string;
+        skipSystemGitConfig?: boolean;
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env?: Record<string, string>;
+              timeout?: number;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      },
+    ) => boolean;
+  };
+
+  expect(
+    applyWindowsBashEnv({ KEEP_ME: "yes" }, { skipSystemGitConfig: true }),
+  ).toMatchObject({
+    KEEP_ME: "yes",
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+  expect(
+    applyWindowsBashEnv({ KEEP_ME: "yes" }, { skipSystemGitConfig: false }),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { git_config_nosystem: "0" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { GIT_CONFIG_SYSTEM: "C:\\custom\\gitconfig" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+  expect(
+    applyWindowsBashEnv(
+      { git_config_system: "C:\\custom\\gitconfig" },
+      { skipSystemGitConfig: true },
+    ),
+  ).not.toHaveProperty("GIT_CONFIG_NOSYSTEM");
+
+  const captured: Array<{ env?: Record<string, string> }> = [];
+  const runBash = async (skipSystemGitConfig: boolean) => {
+    const tools: Array<Record<string, unknown>> = [];
+    const ok = registerWindowsBashTool(
+      {
+        registerTool: (tool) => {
+          tools.push(tool);
+        },
+      },
+      {
+        platform: "win32",
+        cwd: "C:\\workspace",
+        shellPath: "C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe",
+        skipSystemGitConfig,
+        operations: {
+          exec: async (_command, _cwd, { onData, env }) => {
+            captured.push({ env });
+            onData(Buffer.from("ok\n", "utf8"));
+            return { exitCode: 0 };
+          },
+        },
+      },
+    );
+    expect(ok).toBe(true);
+    const execTool = tools[0]?.execute as (
+      toolCallId: string,
+      params: { command: string },
+    ) => Promise<unknown>;
+    await execTool("call_git", { command: "git status" });
+  };
+
+  const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  const previousSystem = process.env.GIT_CONFIG_SYSTEM;
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  delete process.env.GIT_CONFIG_SYSTEM;
+  try {
+    await runBash(true);
+    await runBash(false);
+  } finally {
+    if (previousNoSystem !== undefined) {
+      process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem;
+    }
+    if (previousSystem !== undefined) {
+      process.env.GIT_CONFIG_SYSTEM = previousSystem;
+    }
+  }
+
+  expect(captured).toHaveLength(2);
+  expect(captured[0]?.env?.GIT_CONFIG_NOSYSTEM).toBe("1");
+  expect(captured[1]?.env?.GIT_CONFIG_NOSYSTEM).toBeUndefined();
+
+  // Verify module-load consumption and deletion of
+  // LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG=1 in a fresh child process.
+  const child = await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+        import assert from "node:assert/strict";
+        const mod = await import(${JSON.stringify(entry)});
+        assert.equal(process.env.LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG, undefined);
+        let seenOpts;
+        const ok = mod.registerWindowsBashTool(
+          { registerTool() {} },
+          {
+            platform: "win32",
+            cwd: "C:\\\\workspace",
+            createToolDefinition: (_cwd, opts) => {
+              seenOpts = opts;
+              return { name: "bash" };
+            },
+          },
+        );
+        assert.equal(ok, true);
+        const hookResult = seenOpts.spawnHook({ env: {} });
+        assert.equal(hookResult.env.GIT_CONFIG_NOSYSTEM, "1");
+        process.stdout.write("git-bash-skip-system-consumed");
+      `,
+    ],
+    {
+      timeout: 20_000,
+      env: {
+        ...process.env,
+        LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG: "1",
+      },
+    },
+  );
+  expect(child.stdout).toBe("git-bash-skip-system-consumed");
+});
+
 it("synchronizes managed MCP servers dynamically and reports structured verdicts", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "linger-pi-sync-mcp-"));
   try {

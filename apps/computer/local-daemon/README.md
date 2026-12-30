@@ -1548,9 +1548,21 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `GCM_INTERACTIVE=never`, `GIT_PAGER=cat`, `PAGER=cat`, `PIP_NO_INPUT=1`,
   `GH_PROMPT_DISABLED=1`) to `baseProviderEnvironment` (preserving any explicit
   case-insensitive caller override), forwards any non-empty values to Codex via
-  `shell_environment_policy.set.*`, and sets default-if-absent
+  `shell_environment_policy.set.*`, sets default-if-absent
   `CLAUDE_CODE_GIT_BASH_PATH` when a non-WSL Git Bash runtime is resolved so
-  Claude Code inherits Linger's verified Git Bash unless explicitly overridden.
+  Claude Code inherits Linger's verified Git Bash unless explicitly overridden,
+  and sets default-if-absent `GIT_CONFIG_NOSYSTEM=1` (when neither
+  `GIT_CONFIG_NOSYSTEM` nor `GIT_CONFIG_SYSTEM` is set, also forwarded to Codex
+  on Windows when non-empty) on `baseProviderEnvironment` only when the first
+  `git.exe` resolved on `PATH` still configures
+  `[credential] helper = helper-selector` in its `etc/gitconfig` (leaving clean
+  host Git for Windows installations untouched); when a host has a clean
+  `git.exe` ahead on `PATH` while Claude Code (`CLAUDE_CODE_GIT_BASH_PATH`) or
+  Pi's `bash` tool (`LINGER_PI_GIT_BASH_PATH` with the one-shot
+  `LINGER_PI_GIT_BASH_SKIP_SYSTEM_CONFIG=1` flag from the Daemon) invokes an
+  unsanitized bundled Git Bash, Claude's child environment and Pi's `bash`
+  `spawnHook` each apply the same default-if-absent `GIT_CONFIG_NOSYSTEM=1`
+  scoped only to that runtime or tool.
   When a non-WSL Git Bash runtime (bundled PortableGit or installed Git for
   Windows) is available and the connected Agent Service advertises
   `windows_git_bash` in `runner.welcome.service_features`, Pi exposes both

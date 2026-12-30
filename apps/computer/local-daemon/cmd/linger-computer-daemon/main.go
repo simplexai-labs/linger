@@ -2046,6 +2046,12 @@ func withBundledGitBashPath(env map[string]string, gitBashPath, goos string) map
 	setEnvFold(updated, "MSYS_NO_PATHCONV", "1")
 	setEnvFold(updated, "MSYS2_ARG_CONV_EXCL", "*")
 	setEnvDefaultFold(updated, "CLAUDE_CODE_GIT_BASH_PATH", trimmedPath)
+	if firstGit := localworkspace.ResolveFirstWindowsGitOnPath(updated); firstGit != "" &&
+		localworkspace.GitInstallUsesCredentialHelperSelector(firstGit) &&
+		!hasEnvKeyFold(updated, "GIT_CONFIG_NOSYSTEM") &&
+		!hasEnvKeyFold(updated, "GIT_CONFIG_SYSTEM") {
+		updated["GIT_CONFIG_NOSYSTEM"] = "1"
+	}
 	return updated
 }
 
