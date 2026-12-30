@@ -46,6 +46,7 @@ export const channelsMessages = defineMessages("channels", {
   pairingRefresh: "Try again",
   pairingCopyLink: "Copy link",
   pairingLinkCopied: "Copied",
+  pluginSettings: "Plugin settings",
   qrAlt: "{name} pairing QR code",
   useChannel: "Use {name}",
   reconnect: "Reconnect",

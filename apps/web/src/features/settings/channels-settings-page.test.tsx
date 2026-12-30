@@ -278,19 +278,23 @@ describe("ChannelsSettingsPage", () => {
     {
       name: "a code only for scanning",
       parts: [{ type: "qr", value: "https://example.org/pair" }],
+      env: [],
       copy: 0,
+      settings: undefined,
     },
     {
-      name: "a code with a link",
+      name: "a code with a link and a saved token",
       parts: [
         { type: "qr", value: "https://example.org/pair" },
         { type: "link", value: "https://example.org/pair" },
       ],
+      env: [{ key: "DEMO_TOKEN" }],
       copy: 1,
+      settings: "/t/test/settings/plugins?computer=mac&plugin=demo",
     },
   ])(
     "offers what a local plugin supports for $name",
-    async ({ parts, copy }) => {
+    async ({ parts, env, copy, settings }) => {
       const provider = "plugin.demo.chat";
       const session = {
         pairing_id: "pair_demo",
@@ -316,6 +320,7 @@ describe("ChannelsSettingsPage", () => {
               source: "local",
               enabled: true,
               fingerprint: "demo-fp",
+              allowed_env: env,
               channels: [{ id: "chat", name: "Demo", status: "pairable" }],
             },
           ],
@@ -328,6 +333,11 @@ describe("ChannelsSettingsPage", () => {
       expect(
         screen.queryAllByRole("button", { name: "Copy link" }),
       ).toHaveLength(copy);
+      expect(
+        screen
+          .queryByRole("link", { name: "Plugin settings" })
+          ?.getAttribute("href"),
+      ).toBe(settings);
     },
   );
 

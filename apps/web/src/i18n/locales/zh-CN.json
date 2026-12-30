@@ -4860,6 +4860,7 @@
     "pairingRefresh": "重试",
     "pairingCopyLink": "复制链接",
     "pairingLinkCopied": "已复制",
+    "pluginSettings": "插件设置",
     "qrAlt": "{name} 配对二维码",
     "useChannel": "使用{name}",
     "reconnect": "重新连接",

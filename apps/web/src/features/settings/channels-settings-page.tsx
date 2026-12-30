@@ -5,7 +5,7 @@ import {
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -52,6 +52,7 @@ interface PairingTarget {
   computerName?: string;
   fingerprint?: string;
   icon?: string;
+  settingsUrl?: string;
 }
 interface ChannelStatusMeta {
   label?: string;
@@ -423,6 +424,16 @@ function ChannelPairingDialog({
         onConnected={onConnected}
         onRefresh={() => setAttempt((count) => count + 1)}
       />
+      {target.settingsUrl ? (
+        <p className="px-5 pb-5 text-center">
+          <Link
+            className="text-xs font-medium text-app-link hover:underline"
+            to={target.settingsUrl}
+          >
+            {t(channelsMessages.pluginSettings)}
+          </Link>
+        </p>
+      ) : null}
     </ModalDialog>
   );
 }
@@ -747,6 +758,11 @@ export function ChannelsSettingsPage() {
           computerName: computer.display_name || computer.computer_id,
           fingerprint: plugin.fingerprint,
           ...(plugin.icon_svg ? { icon: plugin.icon_svg } : {}),
+          ...(tenantId && plugin.allowed_env?.length
+            ? {
+                settingsUrl: `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}&plugin=${encodeURIComponent(plugin.id)}`,
+              }
+            : {}),
         });
       }
     }
