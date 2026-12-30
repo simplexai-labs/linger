@@ -214,6 +214,17 @@ Gateway and runs Agents. The daemon exits with the app.
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.
+  On first initialization after `localPluginImporter.recover()`, Desktop runs
+  `PluginMarketplace.seedOfficial()` non-blockingly in the background on the
+  same serialized queue: it fetches the official catalog, warms
+  `<userData>/plugin-marketplaces.json` (preserving custom subscriptions), and
+  silently downloads, verifies and installs current-OS-compatible official
+  plugins disabled (without running code or installing npm dependencies) while
+  never overwriting existing local plugins. Completion and seeded IDs are
+  recorded atomically in `<userData>/official-plugins-seed.json`; once
+  `completed` is true, future startups perform zero network requests and never
+  reinstall plugins the owner uninstalled, while offline or partial failures
+  retry only missing entries on later launches.
 - `src/main/local-plugins.ts` owns publication and recovery for both import
   paths. Check flat IDs with Computer. During updates keep the previous package
   in the hidden import stage until the new directory moves into place. At
