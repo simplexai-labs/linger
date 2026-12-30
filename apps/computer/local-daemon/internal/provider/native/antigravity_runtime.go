@@ -480,18 +480,22 @@ func (t *acpTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) An
 		if req.fileChange() {
 			return t.filePathHook(req.ToolCall.Name, req.ToolCall.Args, req.fileDir(t.spec.Dir), nil)
 		}
-		if t.spec.ShellTextHook != "" && runtime.GOOS != "windows" && req.ToolCall != nil {
+		if t.spec.ShellTextHook != "" && req.ToolCall != nil {
 			toolName := strings.ToLower(strings.TrimSpace(req.ToolCall.Name))
 			if toolName == "" || toolName == "run_command" {
 				cmd, _ := req.ToolCall.Args["CommandLine"].(string)
 				if cmd == "" {
 					cmd, _ = req.ToolCall.Args["command"].(string)
 				}
-				if cmd != "" && permission.ShellTextRewritten(cmd) {
+				goos := t.shellTextOS
+				if goos == "" {
+					goos = runtime.GOOS
+				}
+				if reason := antigravityShellTextProblem(goos, cmd, t.profile.Env); reason != "" {
 					if t.profile.Logger != nil {
 						t.profile.Logger.Info("antigravity.hook.shell_text_denied", "session_id", req.ConversationID, "tool_name", req.ToolCall.Name)
 					}
-					return AntigravityHookResponse{Decision: "deny", Reason: permission.ShellTextMessage}
+					return AntigravityHookResponse{Decision: "deny", Reason: reason}
 				}
 			}
 		}
@@ -713,4 +717,17 @@ func countAntigravityTurnCheckpoints(appDataDir, sessionID string, startOffset i
 		}
 	}
 	return count
+}
+
+func antigravityShellTextProblem(goos, cmd string, env map[string]string) string {
+	if cmd == "" {
+		return ""
+	}
+	if goos == "windows" {
+		return permission.WindowsPowerShellCommandProblem(cmd, permission.IsWindowsPowerShell51Map(env))
+	}
+	if permission.ShellTextRewritten(cmd) {
+		return permission.ShellTextMessage
+	}
+	return ""
 }

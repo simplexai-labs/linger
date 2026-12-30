@@ -2350,6 +2350,146 @@ process.stdin.on("end", () => {
   30_000,
 );
 
+it.skipIf(process.platform === "win32")(
+  "expands Windows PowerShell shell-text-hook fast-paths while keeping safe commands zero-spawn",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-ps-fast-"));
+    try {
+      const hook = path.join(root, "daemon.mjs");
+      const logFile = path.join(root, "calls.jsonl");
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const payload = JSON.parse(input);
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(payload) + "\\n");
+  process.stderr.write("blocked:" + payload.tool_input.command + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o755 },
+      );
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          opts?: { isPowerShell51?: () => boolean; platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const psAllVersions = [
+        "gci -r ~",
+        "dir /s/b C:\\",
+        "dir /4/s C:\\",
+        "cmd /c dir /4/s C:\\",
+        "cmd /c dir /s/b ~",
+        'cmd /c "dir /s/b C:\\"',
+        "Select-String foo C:\\*",
+        "echo hi 2>/dev/null",
+        "if ($ok) {gci ~ -r}",
+        "if ($ok) {cmd /c dir C:\\ /s}",
+        "if ($ok) {echo hi 2>/dev/null}",
+      ];
+      for (const command of psAllVersions) {
+        const res = await refuseRewrittenShellText(
+          { toolName: "powershell", input: { command } },
+          hook,
+          { platform: "win32", isPowerShell51: () => false },
+        );
+        expect(res, command).toEqual({
+          block: true,
+          reason: `blocked:${command}`,
+        });
+      }
+
+      // PS 5.1-only fast-paths skip the hook on PS 7 and trigger on PS 5.1.
+      const ps51Only = [
+        "echo a && echo b",
+        "curl -fsSL https://example.com",
+        "curl -i https://example.com",
+        "curl -O https://example.com/file.zip",
+        "if ($ok) {curl https://example.com -I}",
+      ];
+      for (const command of ps51Only) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => false },
+          ),
+          `ps7:${command}`,
+        ).toBeUndefined();
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => true },
+          ),
+          `ps51:${command}`,
+        ).toEqual({ block: true, reason: `blocked:${command}` });
+      }
+
+      // Safe commands stay on the zero-spawn fast path.
+      const psSafe = [
+        "Get-Location",
+        "gci ~",
+        "echo hi 2>$null",
+        "curl.exe -fsSL https://example.com",
+        "curl -Uri https://example.com -IA SilentlyContinue",
+        "curl -Uri https://example.com -ia SilentlyContinue",
+        "curl -Uri https://example.com -iv info",
+        "curl -Uri https://example.com -Ob 1",
+        "curl -Uri https://example.com -ob 1",
+        "curl -Uri https://example.com -Ov out",
+        "curl -Uri https://example.com -ov out",
+      ];
+      for (const command of psSafe) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => true },
+          ),
+          command,
+        ).toBeUndefined();
+      }
+
+      // Linear-time fast-path: a large multi-line here-string with repeated
+      // `cmd` and `dir` words (without `/s`) must stay zero-spawn and fast.
+      const largeBenignHereString =
+        "@'\n" +
+        Array.from(
+          { length: 1000 },
+          (_, i) => `{"cmd": "step-${i}", "dir": "sub-${i}"}`,
+        ).join("\n") +
+        "\n'@ | Set-Content out.json";
+      const redosStart = performance.now();
+      const redosResult = await refuseRewrittenShellText(
+        { toolName: "powershell", input: { command: largeBenignHereString } },
+        hook,
+        { platform: "win32", isPowerShell51: () => true },
+      );
+      const redosElapsedMs = performance.now() - redosStart;
+      expect(redosResult).toBeUndefined();
+      expect(redosElapsedMs).toBeLessThan(200);
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { tool_input: { command: string } })
+        .map((item) => item.tool_input.command);
+      expect(recorded).toEqual([...psAllVersions, ...ps51Only]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, exempts --help, and resets cleanly", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const { createFailureLoopTracker, PIPEFAIL_PREFIX, shellFailureSignature } =

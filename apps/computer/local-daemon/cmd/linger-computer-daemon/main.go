@@ -74,9 +74,9 @@ func main() {
 		os.Exit(0)
 	}
 	// Codex runs this before every shell command, and the managed Pi
-	// extension before a bash call that may need it.
-	if len(os.Args) == 2 && os.Args[1] == "shell-text-hook" {
-		os.Exit(permission.ShellTextHook(os.Stdin, os.Stderr))
+	// extension before a bash or powershell call that may need it.
+	if len(os.Args) >= 2 && os.Args[1] == "shell-text-hook" {
+		os.Exit(permission.ShellTextHookArgs(os.Args[2:], os.Stdin, os.Stderr))
 	}
 	// Codex runs these for managed PermissionRequest and Stop hooks; they only
 	// forward the hook payload to the running Daemon.

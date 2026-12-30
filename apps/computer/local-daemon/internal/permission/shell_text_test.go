@@ -2,6 +2,9 @@ package permission
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -189,5 +192,79 @@ func TestShellTextHookWindowsGitBashGuards(t *testing.T) {
 		if code := shellTextHookForOS(tc.goos, strings.NewReader(tc.input), &stderr); code != 0 || stderr.Len() != 0 {
 			t.Errorf("shellTextHookForOS(%q, %q) = %d with %q, want 0 and no output", tc.goos, tc.input, code, stderr.String())
 		}
+	}
+}
+
+func TestShellTextHookArgsPowerShellFlagAndCodexHook(t *testing.T) {
+	emptyDir := t.TempDir()
+	pwshDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pwshDir, "pwsh.exe"), []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ps51Env := []string{"PATH=" + emptyDir}
+	ps7Env := []string{"PATH=" + pwshDir}
+
+	// Codex on Windows passes tool_name:"Bash" with --shell powershell.
+	var stderr bytes.Buffer
+	codexTraversal := `{"tool_name":"Bash","tool_input":{"command":"gci -r ~"}}`
+	if code := shellTextHookForOSArgs("windows", []string{"--shell", "powershell"}, ps51Env, strings.NewReader(codexTraversal), &stderr); code != 2 {
+		t.Fatalf("codex powershell traversal exit = %d, want 2", code)
+	}
+	if strings.TrimSpace(stderr.String()) != WindowsPowerShellRootTraversalMessage {
+		t.Fatalf("codex powershell traversal stderr = %q", stderr.String())
+	}
+
+	// Auto-detects PS 5.1 vs PS 7 from PATH when powershell_51 is omitted.
+	codexChain := `{"tool_name":"Bash","tool_input":{"command":"echo a && echo b"}}`
+	stderr.Reset()
+	if code := shellTextHookForOSArgs("windows", []string{"--shell", "powershell"}, ps51Env, strings.NewReader(codexChain), &stderr); code != 2 {
+		t.Fatalf("codex ps51 chain exit = %d, want 2", code)
+	}
+	if strings.TrimSpace(stderr.String()) != WindowsPowerShell51ChainMessage {
+		t.Fatalf("codex ps51 chain stderr = %q", stderr.String())
+	}
+	stderr.Reset()
+	if code := shellTextHookForOSArgs("windows", []string{"--shell", "powershell"}, ps7Env, strings.NewReader(codexChain), &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("codex ps7 chain = %d (%q), want 0", code, stderr.String())
+	}
+
+	// Explicit JSON powershell_51 overrides PATH detection (including --shell=powershell).
+	stderr.Reset()
+	explicitTrue := `{"tool_name":"Bash","powershell_51":true,"tool_input":{"command":"echo a && echo b"}}`
+	if code := shellTextHookForOSArgs("windows", []string{"--shell=powershell"}, ps7Env, strings.NewReader(explicitTrue), &stderr); code != 2 {
+		t.Fatalf("JSON powershell_51:true override exit = %d, want 2", code)
+	}
+	stderr.Reset()
+	explicitFalse := `{"tool_name":"Bash","powershell_51":false,"tool_input":{"command":"echo a && echo b"}}`
+	if code := shellTextHookForOSArgs("windows", []string{"--shell", "powershell"}, ps51Env, strings.NewReader(explicitFalse), &stderr); code != 0 {
+		t.Fatalf("JSON powershell_51:false override exit = %d, want 0", code)
+	}
+
+	// Non-shell tool calls remain untouched even when --shell powershell is set.
+	stderr.Reset()
+	nonShell := `{"tool_name":"apply_patch","tool_input":{"command":"echo a && echo b"}}`
+	if code := shellTextHookForOSArgs("windows", []string{"--shell", "powershell"}, ps51Env, strings.NewReader(nonShell), &stderr); code != 0 {
+		t.Fatalf("non-shell tool exit = %d, want 0", code)
+	}
+
+	// CodexShellTextHooks emits both POSIX command and Windows commandWindows.
+	encoded, err := json.Marshal(CodexShellTextHooks(`C:\Program Files\Linger\daemon.exe`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Command        string `json:"command"`
+			CommandWindows string `json:"commandWindows"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 1 || len(decoded[0].Hooks) != 1 ||
+		decoded[0].Matcher != "^Bash$" ||
+		decoded[0].Hooks[0].CommandWindows != `& 'C:\Program Files\Linger\daemon.exe' shell-text-hook --shell powershell; exit $LASTEXITCODE` {
+		t.Fatalf("CodexShellTextHooks decoded = %+v", decoded)
 	}
 }

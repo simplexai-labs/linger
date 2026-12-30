@@ -542,9 +542,62 @@ function needsWindowsBashShellGuard(command) {
   return WINDOWS_BASH_NUL_REDIR_PATTERN.test(command);
 }
 
+const WINDOWS_PS_CHILD_ITEM_PATTERN = /\b(?:get-childitem|gci|dir|ls)\b/iu;
+const WINDOWS_PS_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?|-de(?:p(?:t(?:h)?)?)?)(?=[:\s;|&)}]|$)|(?:^|[\s;|&(])\/(?:[a-z0-9](?::[^\s/]*)?\/)*s(?=[/\s;|&)}"']|$)/iu;
+const WINDOWS_PS_CMD_PROGRAM_PATTERN = /\bcmd(?:\.exe)?\b/iu;
+const WINDOWS_PS_DIR_WORD_PATTERN = /\bdir\b/iu;
+const WINDOWS_PS_CMD_DIR_S_SWITCH_PATTERN =
+  /(?:^|[\s;|&("'])\/(?:[a-z0-9](?::[^\s/"']*)?\/)*s(?=[/\s;|&)"'}]|$)/iu;
+const WINDOWS_PS_SELECT_STRING_PATTERN = /\b(?:select-string|sls)\b/iu;
+const WINDOWS_PS_PATH_TRIGGER_PATTERN =
+  /[\\/~:*$]|\b(?:cd|sl|chdir|pushd|set-location|push-location)\b/iu;
+const WINDOWS_PS_DEV_NULL_REDIR_PATTERN =
+  />\s*["']?\/dev\/null(?=["'\s;|&)}]|$)/iu;
+const WINDOWS_PS_BARE_CURL_PATTERN = /\bcurl\b(?!\.exe\b)/iu;
+const WINDOWS_PS_CURL_POSIX_FLAG_PATTERN =
+  /(?:^|[\s;|&(])(?:(?!-(?:[iI][aAvV]|[oO][bBvV])(?=$|[\s;|&)}]))-[sSLfIXHdoukAbcFmvOi]+(?=[\s;|&)}]|$)|--[a-z])/u;
+
+function needsWindowsPowerShellAllVersionsGuard(command) {
+  if (
+    WINDOWS_PS_CHILD_ITEM_PATTERN.test(command) &&
+    WINDOWS_PS_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_PS_PATH_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  const cmdMatch = WINDOWS_PS_CMD_PROGRAM_PATTERN.exec(command);
+  if (cmdMatch) {
+    const afterCmd = command.slice(cmdMatch.index + cmdMatch[0].length);
+    if (
+      WINDOWS_PS_DIR_WORD_PATTERN.test(afterCmd) &&
+      WINDOWS_PS_CMD_DIR_S_SWITCH_PATTERN.test(afterCmd)
+    ) {
+      return true;
+    }
+  }
+  if (
+    WINDOWS_PS_SELECT_STRING_PATTERN.test(command) &&
+    WINDOWS_PS_PATH_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  return WINDOWS_PS_DEV_NULL_REDIR_PATTERN.test(command);
+}
+
+function needsWindowsPowerShell51Guard(command) {
+  if (command.includes("&&") || command.includes("||")) {
+    return true;
+  }
+  return (
+    WINDOWS_PS_BARE_CURL_PATTERN.test(command) &&
+    WINDOWS_PS_CURL_POSIX_FLAG_PATTERN.test(command)
+  );
+}
+
 /**
  * Refuses a bash or powershell call that the Daemon's shell-text-hook rejects
- * (corrupted TeamHub text, or on Windows guarded Git Bash traps).
+ * (corrupted TeamHub text, or on Windows guarded Git Bash / PowerShell traps).
  * Fast-paths skip the hook (and PowerShell 5.1 detection) unless the command
  * matches a guarded pattern. A hook that cannot run lets the call proceed.
  */
@@ -568,19 +621,24 @@ export async function refuseRewrittenShellText(
     }
     payload = { tool_name: "bash", tool_input: { command } };
   } else if (event.toolName === "powershell") {
+    const isTeamHub = TEAMHUB_PROGRAM_PATTERN.test(command);
     const hasDollar = command.includes("$");
     const hasHeredoc = command.includes("<<");
-    if (
-      !TEAMHUB_PROGRAM_PATTERN.test(command) ||
-      (!command.includes('"') && !hasHeredoc && !hasDollar)
-    ) {
+    const hasQuote = command.includes('"');
+    const needsAlways =
+      (isTeamHub && (hasHeredoc || hasDollar)) ||
+      (platform === "win32" && needsWindowsPowerShellAllVersionsGuard(command));
+    const maybePs51Only =
+      (isTeamHub && hasQuote) ||
+      (platform === "win32" && needsWindowsPowerShell51Guard(command));
+    if (!needsAlways && !maybePs51Only) {
       return undefined;
     }
     const ps51 =
       typeof isPowerShell51 === "function"
         ? Boolean(isPowerShell51())
-        : isWindowsPowerShell51();
-    if (!ps51 && !hasHeredoc && !hasDollar) {
+        : isWindowsPowerShell51({ platform });
+    if (!needsAlways && !ps51) {
       return undefined;
     }
     payload = {

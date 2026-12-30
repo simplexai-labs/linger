@@ -483,19 +483,20 @@ func (s *acpSteer) resolve(err error) {
 
 // acpTurn is the one prompt of an Operation.
 type acpTurn struct {
-	profile    Profile
-	spec       RunSpec
-	proc       *acpProcess
-	dialect    *acpDialect
-	runCtx     context.Context
-	cancel     context.CancelFunc
-	reused     bool
-	adopted    bool
-	compaction bool
-	fence      releaseFence
-	parkShape  *acpShape
-	turnID     string
-	hookEP     acpHooks
+	profile     Profile
+	spec        RunSpec
+	proc        *acpProcess
+	dialect     *acpDialect
+	runCtx      context.Context
+	cancel      context.CancelFunc
+	reused      bool
+	adopted     bool
+	compaction  bool
+	fence       releaseFence
+	parkShape   *acpShape
+	turnID      string
+	hookEP      acpHooks
+	shellTextOS string
 
 	events       chan Event
 	outcome      chan Outcome

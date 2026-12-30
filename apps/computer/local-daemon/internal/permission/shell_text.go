@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"runtime"
 	"strings"
@@ -122,16 +123,39 @@ func positional(name string) bool {
 // ShellTextHook is the shell-text-hook command, Codex's PreToolUse hook for
 // shell commands and the check behind the Pi extension for both POSIX bash and
 // Windows PowerShell calls. It reads the hook input on stdin and refuses a
-// corrupted TeamHub command (or, on Windows, a guarded Git Bash command) by
+// corrupted TeamHub command or guarded Windows Git Bash / PowerShell trap by
 // exiting 2 with the reason on stderr. Any other input passes.
 func ShellTextHook(stdin io.Reader, stderr io.Writer) int {
-	return shellTextHookForOS(runtime.GOOS, stdin, stderr)
+	return ShellTextHookArgs(nil, stdin, stderr)
+}
+
+// ShellTextHookArgs runs shell-text-hook with optional CLI flags
+// (--shell <powershell|bash>). Codex on Windows invokes this with
+// --shell powershell so PowerShell guards run even when Codex's hook payload
+// sets tool_name to "Bash".
+func ShellTextHookArgs(args []string, stdin io.Reader, stderr io.Writer) int {
+	return shellTextHookForOSArgs(runtime.GOOS, args, os.Environ(), stdin, stderr)
 }
 
 func shellTextHookForOS(goos string, stdin io.Reader, stderr io.Writer) int {
+	return shellTextHookForOSArgs(goos, nil, os.Environ(), stdin, stderr)
+}
+
+func shellTextHookForOSArgs(goos string, args, environ []string, stdin io.Reader, stderr io.Writer) int {
+	var shellFlag string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--shell" && i+1 < len(args):
+			i++
+			shellFlag = args[i]
+		case strings.HasPrefix(arg, "--shell="):
+			shellFlag = strings.TrimPrefix(arg, "--shell=")
+		}
+	}
 	var input struct {
 		ToolName     string `json:"tool_name"`
-		PowerShell51 bool   `json:"powershell_51"`
+		PowerShell51 *bool  `json:"powershell_51"`
 		ToolInput    struct {
 			Command string `json:"command"`
 		} `json:"tool_input"`
@@ -139,8 +163,17 @@ func shellTextHookForOS(goos string, stdin io.Reader, stderr io.Writer) int {
 	if json.NewDecoder(io.LimitReader(stdin, maxHookEventBytes)).Decode(&input) != nil {
 		return 0
 	}
-	if strings.EqualFold(input.ToolName, "powershell") {
-		if msg := PowerShellTextProblem(input.ToolInput.Command, input.PowerShell51); msg != "" {
+	if input.ToolName != "" && !strings.EqualFold(input.ToolName, "bash") && !strings.EqualFold(input.ToolName, "powershell") {
+		return 0
+	}
+	isPowerShell := strings.EqualFold(shellFlag, "powershell") ||
+		(shellFlag == "" && strings.EqualFold(input.ToolName, "powershell"))
+	if isPowerShell {
+		powerShell51 := IsWindowsPowerShell51Env(environ)
+		if input.PowerShell51 != nil {
+			powerShell51 = *input.PowerShell51
+		}
+		if msg := WindowsPowerShellCommandProblem(input.ToolInput.Command, powerShell51); msg != "" {
 			_, _ = fmt.Fprintln(stderr, msg)
 			return 2
 		}
@@ -164,11 +197,15 @@ func shellTextHookForOS(goos string, stdin io.Reader, stderr io.Writer) int {
 const ShellTextHookTimeout = 10
 
 // CodexShellTextHooks is the Codex PreToolUse configuration that runs the
-// Daemon's own executable as shell-text-hook for every shell command.
+// Daemon's own executable as shell-text-hook for every shell command. On
+// Windows, Codex runs commandWindows under `powershell -Command`, which
+// collapses native exit code 2 to 1 unless the command ends with
+// `; exit $LASTEXITCODE`.
 func CodexShellTextHooks(daemonExecutable string) []any {
 	return []any{map[string]any{"matcher": "^Bash$", "hooks": []any{map[string]any{
-		"type":    "command",
-		"command": shellQuote(daemonExecutable) + " shell-text-hook",
-		"timeout": ShellTextHookTimeout,
+		"type":           "command",
+		"command":        shellQuote(daemonExecutable) + " shell-text-hook",
+		"commandWindows": "& " + powerShellQuote(daemonExecutable) + " shell-text-hook --shell powershell; exit $LASTEXITCODE",
+		"timeout":        ShellTextHookTimeout,
 	}}}}
 }

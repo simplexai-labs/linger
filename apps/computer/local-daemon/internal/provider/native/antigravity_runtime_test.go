@@ -1680,8 +1680,9 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 
 func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 	t.Parallel()
+	wantDenyMsg := permission.ShellTextMessage
 	if runtime.GOOS == "windows" {
-		t.Skip("shell text check is disabled on Windows PowerShell")
+		wantDenyMsg = permission.PowerShellDollarMessage
 	}
 
 	t.Run("denies_rewritten_teamhub_command_before_permission_review", func(t *testing.T) {
@@ -1709,8 +1710,8 @@ func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 			t.Fatalf("permission reviewer should not be called when PreToolUse denies shell text (got %q)", id)
 		default:
 		}
-		if outcome.Output != "DENIED:"+permission.ShellTextMessage {
-			t.Fatalf("output=%q, want DENIED with ShellTextMessage", outcome.Output)
+		if outcome.Output != "DENIED:"+wantDenyMsg {
+			t.Fatalf("output=%q, want DENIED with %q", outcome.Output, wantDenyMsg)
 		}
 	})
 
@@ -1760,6 +1761,66 @@ func TestAntigravityPreToolUseShellTextHook(t *testing.T) {
 		_, outcome := drainAgy(t, run)
 		if outcome.Status != statusCompleted || outcome.Output != "ALLOWED:allow" {
 			t.Fatalf("outcome=%+v, want ALLOWED:allow when ShellTextHook is empty", outcome)
+		}
+	})
+
+	t.Run("windows_pretooluse_guards_powershell_traps", func(t *testing.T) {
+		t.Parallel()
+		emptyDir := t.TempDir()
+		pwshDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(pwshDir, "pwsh.exe"), []byte("stub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ps51Turn := &antigravityTurn{
+			profile:     Profile{Env: map[string]string{"PATH": emptyDir}},
+			spec:        RunSpec{ShellTextHook: `C:\Linger\linger-computer-daemon.exe`},
+			shellTextOS: "windows",
+		}
+		ps7Turn := &antigravityTurn{
+			profile:     Profile{Env: map[string]string{"PATH": pwshDir}},
+			spec:        RunSpec{ShellTextHook: `C:\Linger\linger-computer-daemon.exe`},
+			shellTextOS: "windows",
+		}
+		runCmdReq := func(cmd string) AntigravityHookRequest {
+			return AntigravityHookRequest{
+				HookEventName:  "PreToolUse",
+				ConversationID: "sess-win",
+				ToolCall:       &AntigravityHookToolCall{Name: "run_command", Args: map[string]any{"CommandLine": cmd}},
+			}
+		}
+		for _, tc := range []struct {
+			cmd  string
+			want string
+		}{
+			{`gci -r ~`, permission.WindowsPowerShellRootTraversalMessage},
+			{`echo hi 2>/dev/null`, permission.WindowsPowerShellDevNullMessage},
+			{`echo a && echo b`, permission.WindowsPowerShell51ChainMessage},
+			{`curl -fsSL https://example.com`, permission.WindowsPowerShell51CurlMessage},
+		} {
+			resp := ps51Turn.onHook(t.Context(), runCmdReq(tc.cmd))
+			if resp.Decision != "deny" || resp.Reason != tc.want {
+				t.Errorf("ps51 onHook(%q) = %+v, want deny %q", tc.cmd, resp, tc.want)
+			}
+		}
+		for _, safe := range []string{
+			`Get-ChildItem -LiteralPath './playground/room1/' -Recurse`,
+			`echo hi 2>$null`,
+			`curl.exe -fsSL https://example.com`,
+		} {
+			resp := ps51Turn.onHook(t.Context(), runCmdReq(safe))
+			if resp.Decision != "allow" {
+				t.Errorf("ps51 onHook(%q) = %+v, want allow", safe, resp)
+			}
+		}
+		// PowerShell 7 allows && and curl while still denying traversal and /dev/null.
+		if resp := ps7Turn.onHook(t.Context(), runCmdReq(`echo a && echo b`)); resp.Decision != "allow" {
+			t.Errorf("ps7 onHook(&&) = %+v, want allow", resp)
+		}
+		if resp := ps7Turn.onHook(t.Context(), runCmdReq(`curl -fsSL https://example.com`)); resp.Decision != "allow" {
+			t.Errorf("ps7 onHook(curl) = %+v, want allow", resp)
+		}
+		if resp := ps7Turn.onHook(t.Context(), runCmdReq(`gci -r ~`)); resp.Decision != "deny" || resp.Reason != permission.WindowsPowerShellRootTraversalMessage {
+			t.Errorf("ps7 onHook(gci -r ~) = %+v, want deny", resp)
 		}
 	})
 }

@@ -422,10 +422,7 @@ func antigravityHooksDocument(goos, daemonExecutable, endpointURL string) map[st
 		"Stop":          handler,
 	}
 	tools := slices.Clone(antigravityFileTools)
-	// Windows uses PowerShell, where the shell text check is inactive.
-	if goos != "windows" {
-		tools = append(tools, "run_command")
-	}
+	tools = append(tools, "run_command")
 	var hooks []any
 	for _, tool := range tools {
 		preToolUseCmd := antigravityHookCommandForOS(goos, daemonExecutable, endpointURL+"?tool="+tool)

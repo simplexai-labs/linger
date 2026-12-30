@@ -1527,9 +1527,13 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   home (`~/..`), Users, or a user-home root — including after chained
   `cd`/`pushd`/`env -C` — as well as output redirections to literal `NUL`
   (guiding models to `/dev/null`).
-- Codex runs `linger-computer-daemon shell-text-hook` as a
-  PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
-  so it gets no hook.
+- Codex runs `linger-computer-daemon shell-text-hook` as a PreToolUse hook for
+  every shell command on all platforms: POSIX uses `command`, while Windows
+  uses `commandWindows` with `--shell powershell; exit $LASTEXITCODE` so
+  `WindowsPowerShellCommandProblem` (TeamHub text rules, wide recursive
+  traversal, POSIX `/dev/null` redirection, and on PowerShell 5.1 `&&`/`||`
+  chaining and bare `curl` POSIX flags) runs and preserves exit code `2` even
+  though Codex's hook payload reports `tool_name: "Bash"`.
 - Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. On
   POSIX, `pi-mcp.mjs` refuses file `read` tool calls targeting non-seekable
   stdin paths (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) ahead of permission
@@ -1581,14 +1585,17 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   (fast-pathed on `teamhub` with `$`/backticks, guarded wide-traversal commands
   `find`/`grep`/`egrep`/`fgrep`/`rg`/`du`/`ls -R`/`tree` with
   path/glob/`cd`/`pushd` triggers, or literal `NUL` redirections via
-  `permission.WindowsGitBashCommandProblem`) and `powershell` calls (`powershell` passes
-  `tool_name: "powershell"` and `powershell_51` for
-  `teamhub` commands containing `"`, `<<`, or `$`), refusing
-  POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in
-  `"$6.4M"`), and bash-escaped `\$` in double quotes, double-quoted
-  here-strings (`@"..."@`), or bare words on all PowerShell versions, plus
-  embedded double quotes in native `teamhub` arguments (outside PowerShell
-  here-strings) on Windows PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
+  `permission.WindowsGitBashCommandProblem`) and `powershell` calls
+  (`tool_name: "powershell"` and `powershell_51`, fast-pathed on `teamhub` text
+  issues, recursive `Get-ChildItem`/`gci`/`dir`/`ls`/`Select-String`/`sls`/
+  `cmd /c dir /s` traversal, unquoted `/dev/null` redirection, and on
+  PowerShell 5.1 unquoted `&&`/`||` or bare `curl` with POSIX flags via
+  `permission.WindowsPowerShellCommandProblem`), refusing POSIX heredocs
+  (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in `"$6.4M"`), and
+  bash-escaped `\$` in double quotes, double-quoted here-strings (`@"..."@`),
+  or bare words on all PowerShell versions, plus embedded double quotes in
+  native `teamhub` arguments (outside PowerShell here-strings) on Windows
+  PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
   `mcp__computer__ui_exec`, `pi-mcp.mjs` also runs a per-Run consecutive-failure
   loop guard (reset on `before_agent_start`, exempting `--help`/`-h`/`--schema`
   on shell tools and pure `ui.help(...)` on `ui_exec`, and never cleared by
@@ -1732,11 +1739,12 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `abortRequested: true` (while caller cancellation still takes precedence and
   clean replies are preserved).
 
-- Antigravity runs the same `permission.ShellTextRewritten` check inside its
-  managed `PreToolUse` hook for `run_command` (except on Windows, where shells
-  are PowerShell), returning `{"decision":"deny","reason":...}` so the model
-  reads the refusal directly and `{"decision":"allow"}` otherwise so ACP
-  `session/request_permission` review still runs.
+- Antigravity checks `run_command` inside its managed `PreToolUse` hook on all
+  platforms — `permission.ShellTextRewritten` on POSIX and
+  `permission.WindowsPowerShellCommandProblem` (with `IsWindowsPowerShell51Map`
+  auto-detection) on Windows — returning `{"decision":"deny","reason":...}` so
+  the model reads the refusal directly and `{"decision":"allow"}` otherwise so
+  ACP `session/request_permission` review still runs.
 
 A hook that cannot run lets the command through.
 
@@ -1953,8 +1961,8 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 - Managed Antigravity hooks (`PreInvocation`, `PreToolUse`, and `Stop`) bridge
   back to the Daemon over a loopback endpoint (`AntigravityHookTimeout` = 15s).
   Resident `hooks.json` matches `write_file`, `write_to_file`, `edit_file`,
-  `replace_file_content` and `multi_replace_file_content` on all platforms.
-  POSIX also matches `run_command` for `ShellTextHook`. On an idle `Stop`
+  `replace_file_content`, `multi_replace_file_content`, and `run_command` on
+  all platforms. On an idle `Stop`
   (`fullyIdle` true/omitted, no
   error, and normal `NO_TOOL_CALL` termination), the turn invokes `StopHook`
   and answers `{"decision":"continue","reason":...}` on block, guarding against
