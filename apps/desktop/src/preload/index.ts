@@ -11,6 +11,11 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydiveModelRequiredEvent,
+  type SkydivePermissionAction,
+  type SkydivePermissionName,
+  type SkydivePreferencesPatch,
+  type SkydiveStatus,
 } from "../shared/api.js";
 
 // Sandboxed preload: exposes only window.lingerDesktop, never ipcRenderer.
@@ -188,6 +193,44 @@ const api: LingerDesktopApi = {
       ipcRenderer.invoke(IPC.pluginMarketplace, computerId, request),
     importZip: (computerId) =>
       ipcRenderer.invoke(IPC.pluginImportZip, computerId),
+  },
+  skydive: {
+    getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
+    onStatus: (callback) => {
+      const listener = (_event: unknown, status: SkydiveStatus): void =>
+        callback(status);
+      ipcRenderer.on(IPC.skydiveStatusEvent, listener);
+      return () => {
+        ipcRenderer.off(IPC.skydiveStatusEvent, listener);
+      };
+    },
+    onModelRequired: (callback) => {
+      let disposed = false;
+      const listener = (
+        _event: unknown,
+        event: SkydiveModelRequiredEvent,
+      ): void => callback(event);
+      ipcRenderer.on(IPC.skydiveModelRequired, listener);
+      ipcRenderer.send(IPC.skydiveModelRequiredSubscribe, true);
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        ipcRenderer.off(IPC.skydiveModelRequired, listener);
+        ipcRenderer.send(IPC.skydiveModelRequiredSubscribe, false);
+      };
+    },
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.skydiveSetEnabled, enabled),
+    updatePreferences: (patch: SkydivePreferencesPatch) =>
+      ipcRenderer.invoke(IPC.skydiveUpdatePreferences, patch),
+    requestPermission: (
+      permission: SkydivePermissionName,
+      action?: SkydivePermissionAction,
+    ) => ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
+    openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
+    hide: () => ipcRenderer.invoke(IPC.skydiveHide),
+    stop: () => ipcRenderer.invoke(IPC.skydiveStop),
+    clearMemory: () => ipcRenderer.invoke(IPC.skydiveClearMemory),
   },
   ...(process.platform === "darwin"
     ? {

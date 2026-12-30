@@ -15,6 +15,9 @@ import type { UpdateState } from "./updater.js";
 const handlers = vi.hoisted(
   () => new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
 );
+const listeners = vi.hoisted(
+  () => new Map<string, Set<(event: unknown, ...args: unknown[]) => void>>(),
+);
 const focusApp = vi.hoisted(() => vi.fn());
 vi.mock("electron", () => ({
   app: { focus: focusApp },
@@ -24,6 +27,23 @@ vi.mock("electron", () => ({
       handler: (event: unknown, ...args: unknown[]) => unknown,
     ) => handlers.set(channel, handler),
     removeHandler: (channel: string) => handlers.delete(channel),
+    on: (
+      channel: string,
+      listener: (event: unknown, ...args: unknown[]) => void,
+    ) => {
+      let set = listeners.get(channel);
+      if (!set) {
+        set = new Set();
+        listeners.set(channel, set);
+      }
+      set.add(listener);
+    },
+    off: (
+      channel: string,
+      listener: (event: unknown, ...args: unknown[]) => void,
+    ) => {
+      listeners.get(channel)?.delete(listener);
+    },
   },
 }));
 
@@ -54,9 +74,11 @@ const fixture = async (
     isLocalMode?: () => Promise<boolean> | boolean;
     bundleCurrentVersion?: string;
     withIMessage?: boolean;
+    withSkydive?: boolean;
   } = {},
 ) => {
   const withIMessage = options.withIMessage ?? false;
+  const withSkydive = options.withSkydive ?? false;
   const permissionCalls: string[] = [];
   const permissions = {
     permissions: {
@@ -218,7 +240,36 @@ const fixture = async (
   };
   const send = vi.fn();
   const mainFrame = { origin: SERVER };
-  const webContents = { send, mainFrame };
+  const webContentsListeners = new Map<
+    string,
+    Set<(...args: unknown[]) => void>
+  >();
+  let webContentsUrl = `${SERVER}/t/t1/rooms/r1`;
+  let webContentsDestroyed = false;
+  let webContentsLoading = false;
+  const webContents = {
+    send,
+    mainFrame,
+    getURL: () => webContentsUrl,
+    isDestroyed: () => webContentsDestroyed,
+    isLoading: () => webContentsLoading,
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      let set = webContentsListeners.get(event);
+      if (!set) {
+        set = new Set();
+        webContentsListeners.set(event, set);
+      }
+      set.add(listener);
+    },
+    off: (event: string, listener: (...args: unknown[]) => void) => {
+      webContentsListeners.get(event)?.delete(listener);
+    },
+  };
+  const emitWebContentsEvent = (event: string, ...args: unknown[]) => {
+    for (const listener of [...(webContentsListeners.get(event) ?? [])]) {
+      listener(...args);
+    }
+  };
   const windows = {
     ...stubModule("WindowManager"),
     webContents: () => webContents,
@@ -230,6 +281,34 @@ const fixture = async (
     set: vi.fn(() => ({ ok: true })),
     act: vi.fn(async () => ({ enabled: false })),
   };
+  const skydive = {
+    ...stubModule("Skydive"),
+    refreshStatus: vi.fn(async () => ({ available: true })),
+    setEnabled: vi.fn(async () => ({ available: true })),
+    updatePreferences: vi.fn(async () => ({ available: true })),
+    requestPermission: vi.fn(async () => ({})),
+    openTrigger: vi.fn(async () => ({ available: true })),
+    hide: vi.fn(async () => ({ available: true })),
+    stopSession: vi.fn(async () => ({ available: true })),
+    clearMemory: vi.fn(async () => ({ available: true })),
+  };
+  const desktopIpc = new DesktopIpcModule({
+    defaultDisplayName: "Desk",
+    ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
+    ...(options.isLocalMode ? { isLocalMode: options.isLocalMode } : {}),
+    permissions,
+    driverUpdater,
+    localModelsStorage,
+    artifactFiles,
+    artifactFolders,
+    piPrewarmer,
+    ...(options.changelog ? { changelog: options.changelog } : {}),
+    ...(options.setupTelemetry
+      ? { setupTelemetry: options.setupTelemetry }
+      : {}),
+    imessage: withIMessage,
+    skydive: withSkydive,
+  });
   const bus = new EventBus();
   const language = new LanguageModule({ systemLanguages: () => ["en-US"] });
   const host = testHost(
@@ -248,22 +327,8 @@ const fixture = async (
         : []),
       local as never,
       ...(withIMessage ? [imessage as never] : []),
-      new DesktopIpcModule({
-        defaultDisplayName: "Desk",
-        ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
-        ...(options.isLocalMode ? { isLocalMode: options.isLocalMode } : {}),
-        permissions,
-        driverUpdater,
-        localModelsStorage,
-        artifactFiles,
-        artifactFolders,
-        piPrewarmer,
-        ...(options.changelog ? { changelog: options.changelog } : {}),
-        ...(options.setupTelemetry
-          ? { setupTelemetry: options.setupTelemetry }
-          : {}),
-        imessage: withIMessage,
-      }),
+      ...(withSkydive ? [skydive as never] : []),
+      desktopIpc,
     ],
     { serverUrl: SERVER, ...options.config },
     bus,
@@ -321,8 +386,35 @@ const fixture = async (
   const setBundleManagesUpdates = (managed: boolean) => {
     bundleManagesUpdates = managed;
   };
+  const sendIpc = (
+    channel: string,
+    origin = SERVER,
+    isMainFrame = true,
+    ...args: unknown[]
+  ) => {
+    for (const listener of [...(listeners.get(channel) ?? [])]) {
+      listener(
+        {
+          sender: webContents,
+          senderFrame:
+            isMainFrame && origin === SERVER ? mainFrame : { origin },
+        },
+        ...args,
+      );
+    }
+  };
+  const setWebContentsState = (next: {
+    url?: string;
+    destroyed?: boolean;
+    loading?: boolean;
+  }) => {
+    if (next.url !== undefined) webContentsUrl = next.url;
+    if (next.destroyed !== undefined) webContentsDestroyed = next.destroyed;
+    if (next.loading !== undefined) webContentsLoading = next.loading;
+  };
   return {
     host,
+    desktopIpc,
     bus,
     diagnostics,
     driverUpdater,
@@ -333,6 +425,7 @@ const fixture = async (
     permissionCalls,
     permissions,
     imessage,
+    skydive,
     language,
     local,
     power,
@@ -340,6 +433,9 @@ const fixture = async (
     bundleUpdater,
     orchestrator,
     send,
+    sendIpc,
+    emitWebContentsEvent,
+    setWebContentsState,
     setUpdate,
     setShellProgress,
     setBundleUpdate,
@@ -352,7 +448,10 @@ const fixture = async (
   };
 };
 
-afterEach(() => handlers.clear());
+afterEach(() => {
+  handlers.clear();
+  listeners.clear();
+});
 
 describe("DesktopIpcModule local account", () => {
   it("offers the account only for the installed server", async () => {
@@ -1554,6 +1653,78 @@ describe("DesktopIpcModule setupTelemetry", () => {
       f.invoke(IPC.setupTelemetryRespond, SERVER, "invalid"),
     ).toThrow();
     expect(setupTelemetry.respond).toHaveBeenCalledTimes(2);
+
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule skydive model-required", () => {
+  it("tracks trusted main-frame subscribers, tolerates subresource/iframe loads, and clears on committed did-navigate, crash, or origin change", async () => {
+    const f = await fixture({}, { withSkydive: true });
+
+    // Before subscribing, bus event is not forwarded and listener reports false.
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+    f.bus.emit("skydive.model_required", { localVisionInstalled: false });
+    expect(f.send).not.toHaveBeenCalledWith(
+      IPC.skydiveModelRequired,
+      expect.anything(),
+    );
+
+    // Cross-origin and subframe subscriptions are ignored.
+    f.sendIpc(
+      IPC.skydiveModelRequiredSubscribe,
+      "https://evil.example.com",
+      true,
+      true,
+    );
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, false, true);
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+
+    // Same-origin main-frame subscription activates forwarding even while a
+    // subframe or subresource makes webContents.isLoading() true.
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, true);
+    f.setWebContentsState({ loading: true });
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(true);
+    f.bus.emit("skydive.model_required", { localVisionInstalled: true });
+    expect(f.send).toHaveBeenLastCalledWith(IPC.skydiveModelRequired, {
+      localVisionInstalled: true,
+    });
+    f.setWebContentsState({ loading: false });
+
+    // Non-committing did-start-navigation (e.g. file download) leaves subscription intact;
+    // committed main-frame did-navigate clears it.
+    f.emitWebContentsEvent(
+      "did-start-navigation",
+      {},
+      `${SERVER}/download.zip`,
+      false,
+      true,
+    );
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(true);
+    f.emitWebContentsEvent("did-navigate", {}, `${SERVER}/login`);
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+
+    // Renderer crash or origin mismatch invalidates forwarding.
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, true);
+    f.setWebContentsState({ url: "https://other.example.com/t/t1" });
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+    f.setWebContentsState({ url: `${SERVER}/t/t1/rooms/r1` });
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(true);
+    f.emitWebContentsEvent("render-process-gone");
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+
+    // Re-subscribe and verify ref-counted unsubscribe.
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, true);
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, true);
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, false);
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(true);
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, false);
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
+
+    // Destroyed webContents is rejected safely without throwing.
+    f.setWebContentsState({ destroyed: true });
+    f.sendIpc(IPC.skydiveModelRequiredSubscribe, SERVER, true, true);
+    expect(f.desktopIpc.hasSkydiveModelRequiredListener()).toBe(false);
 
     await f.host.stop("quit");
   });

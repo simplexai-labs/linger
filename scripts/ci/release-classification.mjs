@@ -44,8 +44,10 @@ export const SHELL_REQUIRED_EXCEPTIONS = new Set([
 export const SHELL_REQUIRED_EXACT = new Set([
   "apps/desktop/package.json",
   "apps/desktop/build.mjs",
+  "apps/desktop/skydive-manifest.json",
   "apps/desktop/scripts/build-steps.mjs",
   "apps/desktop/scripts/build-shell-seed-manifest.mjs",
+  "apps/desktop/scripts/fetch-skydive-prebuilt.mjs",
   "apps/desktop/scripts/stage-bundled-localmodels-kit.mjs",
   "apps/desktop/scripts/stage-computer-tools.mjs",
   "apps/desktop/scripts/diagnostics-upload-url.mjs",

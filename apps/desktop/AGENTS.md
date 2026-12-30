@@ -1217,6 +1217,29 @@ Gateway and runs Agents. The daemon exits with the app.
   preload; and optional `piRuntime.prewarm(reason)` (main-frame, same-origin
   guarded `pi-runtime.prewarm`) lets Settings › Models trigger intent-based Pi
   prewarming on the local Desktop computer.
+- `src/main/skydive-host-supervisor.ts`, `src/main/skydive-model-provisioner.ts`,
+  `src/main/skydive/*`: `SkydiveHostSupervisorModule` (depends on `Config` and
+  `ComputerDaemon`). Manages the prebuilt Skydive companion runtime staged
+  under `Resources/skydive/` (`runtime/linger-skydive.mjs`, macOS
+  `native/LingerSkydive.app` signed with
+  `packaging/mac/skydive-entitlements.plist`, Windows
+  `native/skydive-helper.exe`) pinned by `skydive-manifest.json` and fetched by
+  `scripts/fetch-skydive-prebuilt.mjs` (local dev override via
+  `LINGER_SKYDIVE_PREBUILT_DIR` / `LINGER_SKYDIVE_BUNDLE_DIR`). Defaults to
+  `enabled: false` in `<userData>/skydive-host-prefs.json` and stays
+  inactive until enabled over `window.lingerDesktop.skydive` (`DesktopIpcModule`,
+  main-frame + Zod guarded), with 15s idle capture/AX hibernation when enabled
+  and hidden. Resolves `lingerHomeDir` dynamically via `() => localServer.home`
+  (re-syncing `<lingerHome>/skydive` storage, Silero VAD discovery, and
+  `fs.watch` on `local-server.changed` / `computer.runtime`), confines sidecar
+  and local-vision state/key file reads to canonical `stateDir` /
+  `lingerHomeDir` / `localmodelsBaseDir` roots via `isPathWithinRoot`, injects
+  BYOK/localmodels/voice settings over private stdin, and prefers bundled
+  Node for native voice modules with Electron as a fallback. Communicates
+  over an authenticated local socket or named pipe. The running engine
+  clears history without deleting its settings database. Diagnostics
+  exclude SQLite files. Windows stops the child tree and probes helper
+  locks in both versioned and legacy installs in `packaging/win/versioned-layout.nsh`.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child

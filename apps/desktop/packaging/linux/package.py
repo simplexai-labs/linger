@@ -71,13 +71,18 @@ def stage_app(version, electron_version, root, cache):
 
     app_dir = os.path.join(resources, "app")
     shutil.copytree(os.path.join(DESKTOP, "dist"), os.path.join(app_dir, "dist"),
-                    ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools"), symlinks=True)
+                    ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools", "skydive"), symlinks=True)
     with open(os.path.join(app_dir, "package.json"), "w") as out:
         json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
                    "type": "module", "main": "dist/main/index.mjs"}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(DAEMON, computer)
+    skydive_src = os.environ.get("LINGER_SKYDIVE_PREBUILT_DIR", "").strip() or os.path.join(
+        DESKTOP, "dist", "skydive", TARGET
+    )
+    if os.path.isdir(skydive_src):
+        shutil.copytree(skydive_src, os.path.join(resources, "skydive"), symlinks=True, dirs_exist_ok=True)
     computer_tools.copy(resources, TARGET)
     shutil.copy2(os.path.join(DESKTOP, "resources", "icon.png"), resources)
     os.rename(os.path.join(root, "electron"), os.path.join(root, "linger"))

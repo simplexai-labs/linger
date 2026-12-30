@@ -212,6 +212,11 @@ Function ${UN}ProbeAppLocks
     IfErrors mark_locked
     FileClose $3
 
+    IfFileExists "$INSTDIR\$1\resources\skydive\native\skydive-helper.exe" 0 +4
+    FileOpen $3 "$INSTDIR\$1\resources\skydive\native\skydive-helper.exe" a
+    IfErrors mark_locked
+    FileClose $3
+
     IfFileExists "$INSTDIR\$1\Linger.exe" 0 +4
     FileOpen $3 "$INSTDIR\$1\Linger.exe" a
     IfErrors mark_locked
@@ -234,6 +239,11 @@ Function ${UN}ProbeAppLocks
 
     IfFileExists "$INSTDIR\resources\computer\linger-computer-daemon.exe" 0 +4
     FileOpen $3 "$INSTDIR\resources\computer\linger-computer-daemon.exe" a
+    IfErrors mark_locked_flat
+    FileClose $3
+
+    IfFileExists "$INSTDIR\resources\skydive\native\skydive-helper.exe" 0 +4
+    FileOpen $3 "$INSTDIR\resources\skydive\native\skydive-helper.exe" a
     IfErrors mark_locked_flat
     FileClose $3
     Goto probe_done

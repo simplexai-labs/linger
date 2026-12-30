@@ -46,5 +46,12 @@ export const dialogMessages = defineMessages("dialogs", {
   close: "Close",
   sendBusy: "Diagnostics are already being sent",
   sendBusyDetail: "Finish or cancel that report in the Linger setup window.",
+  skydiveModelRequiredTitle: "Configure a vision model to use Skydive",
+  skydiveModelRequiredDetail:
+    "Skydive needs a vision model to see and operate your screen. Open Linger and go to Settings › Models to add a BYOK API key or download and load a local vision model.",
+  skydiveModelRequiredLocalTitle: "Load a local model or add an API key",
+  skydiveModelRequiredLocalDetail:
+    "Skydive needs a running vision model before it can operate your screen. A local vision model is installed on this computer — open Linger and load it in Settings › Models, or configure a BYOK API key.",
+  skydiveOpenLinger: "Open Linger",
   ok: "OK",
 });

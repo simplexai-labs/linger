@@ -484,6 +484,11 @@
     "close": "关闭",
     "sendBusy": "诊断信息正在发送中",
     "sendBusyDetail": "请在 Linger 设置窗口中完成或取消那份报告。",
+    "skydiveModelRequiredTitle": "请先配置视觉模型再使用 Skydive",
+    "skydiveModelRequiredDetail": "Skydive 需要视觉模型来识别并操作屏幕。请打开 Linger 并前往“设置 › 模型”，配置支持视觉的 BYOK API 密钥，或下载并加载本地视觉模型。",
+    "skydiveModelRequiredLocalTitle": "加载本地模型或配置 API 密钥",
+    "skydiveModelRequiredLocalDetail": "Skydive 需要运行中的视觉模型才能操作屏幕。本机已安装本地视觉模型，请打开 Linger 前往“设置 › 模型”将其加载，或配置一个 BYOK API 密钥。",
+    "skydiveOpenLinger": "打开 Linger",
     "ok": "好"
   },
   "imessage": {

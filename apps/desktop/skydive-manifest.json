@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "version": "0.3.6",
+  "repo": "simplexai-labs/linger-skydive",
+  "targets": {
+    "darwin-arm64": {
+      "archive": "linger-skydive-v0.3.6-darwin-arm64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.6/linger-skydive-v0.3.6-darwin-arm64.tar.gz",
+      "sha256": "d8932fbd76a61ad9d5350d14adc9b40a25e6ddc41bc06c7f9794ba719006b6f6"
+    },
+    "darwin-x64": {
+      "archive": "linger-skydive-v0.3.6-darwin-x64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.6/linger-skydive-v0.3.6-darwin-x64.tar.gz",
+      "sha256": "da61ac453789490724db9935a8fd1f20954429d472a2abe6408fe4afab099a64"
+    },
+    "win32-x64": {
+      "archive": "linger-skydive-v0.3.6-win32-x64.zip",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.6/linger-skydive-v0.3.6-win32-x64.zip",
+      "sha256": "119c8ce0759f29f3eee0b7134a86e1041239aba6df209da8bb086958c802264f"
+    },
+    "linux-x64": {
+      "archive": "linger-skydive-v0.3.6-linux-x64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.6/linger-skydive-v0.3.6-linux-x64.tar.gz",
+      "sha256": "a216de7e6f677a54f1fefffaaa6fd83377a95784682c4b011167c103449336f2"
+    }
+  }
+}

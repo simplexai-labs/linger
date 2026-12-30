@@ -1,4 +1,10 @@
-import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
 import { LOCAL_MODEL_ID_PATTERN } from "@linger/service-kit/local-model-id";
 import { z } from "zod";
 
@@ -35,6 +41,7 @@ import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupTelemetryHost } from "./setup-telemetry.js";
+import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
@@ -185,6 +192,22 @@ const imessageActionInput = z.enum([
   "start_pairing",
 ]);
 
+const skydivePreferencesPatchInput = z
+  .object({
+    mode: z.enum(["drive", "guide"]).optional(),
+    modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
+    localModelId: z.string().trim().max(256).optional(),
+    speechEnabled: z.boolean().optional(),
+    launcherShortcut: z.string().trim().max(64).optional(),
+    pointerSpeedMode: z.enum(["deliberate", "balanced", "fast"]).optional(),
+    customInstructions: z.string().max(8_000).optional(),
+  })
+  .strict();
+
+const skydivePermissionActionInput = z
+  .enum(["prompt", "open_settings", "open_sound_settings"])
+  .optional();
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
@@ -199,6 +222,7 @@ export class DesktopIpcModule implements Module {
   readonly #isLocalMode: (() => Promise<boolean> | boolean) | undefined;
   // Whether the IMessage module runs (macOS only).
   readonly #imessage: boolean;
+  readonly #skydive: boolean;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
@@ -211,6 +235,14 @@ export class DesktopIpcModule implements Module {
   readonly #changelog: ChangelogReader | undefined;
   readonly #setupTelemetry: SetupTelemetryHost | undefined;
   readonly #unsubscribe: (() => void)[] = [];
+  #skydiveModelRequiredTarget:
+    | {
+        readonly contents: WebContents;
+        count: number;
+        readonly cleanup: () => void;
+      }
+    | undefined;
+  #skydiveModelRequiredCheck: (() => boolean) | undefined;
 
   constructor(options: {
     defaultDisplayName: string;
@@ -227,11 +259,13 @@ export class DesktopIpcModule implements Module {
     changelog?: ChangelogReader;
     setupTelemetry?: SetupTelemetryHost;
     imessage?: boolean;
+    skydive?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
     this.#isLocalMode = options.isLocalMode;
     this.#imessage = options.imessage ?? false;
+    this.#skydive = options.skydive ?? false;
     this.dependsOn = [
       "Enrollment",
       "LocalServer",
@@ -243,6 +277,7 @@ export class DesktopIpcModule implements Module {
       "Updater",
       "Language",
       ...(this.#imessage ? ["IMessage"] : []),
+      ...(this.#skydive ? ["Skydive"] : []),
     ];
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
@@ -724,6 +759,116 @@ export class DesktopIpcModule implements Module {
         );
     }
 
+    if (this.#skydive) {
+      const skydive = ctx.get<SkydiveHostSupervisorModule>("Skydive");
+      handleMainFrame(IPC.skydiveStatus, () => skydive.refreshStatus());
+      handleMainFrame(IPC.skydiveSetEnabled, (enabled) =>
+        skydive.setEnabled(z.boolean().parse(enabled)),
+      );
+      handleMainFrame(IPC.skydiveUpdatePreferences, (patch) =>
+        skydive.updatePreferences(skydivePreferencesPatchInput.parse(patch)),
+      );
+      handleMainFrame(IPC.skydiveRequestPermission, (permission, action) =>
+        skydive.requestPermission(
+          permissionId.parse(permission),
+          skydivePermissionActionInput.parse(action),
+        ),
+      );
+      handleMainFrame(IPC.skydiveOpenTrigger, () => skydive.openTrigger());
+      handleMainFrame(IPC.skydiveHide, () => skydive.hide());
+      handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
+      handleMainFrame(IPC.skydiveClearMemory, () => skydive.clearMemory());
+      const clearModelRequiredTarget = (): void => {
+        this.#skydiveModelRequiredTarget?.cleanup();
+        this.#skydiveModelRequiredTarget = undefined;
+      };
+      const isModelRequiredTargetLive = (): boolean => {
+        const target = this.#skydiveModelRequiredTarget;
+        const contents = windows.webContents();
+        const serverUrl = ctx.config.get().serverUrl;
+        return Boolean(
+          target &&
+          target.count > 0 &&
+          contents &&
+          target.contents === contents &&
+          !contents.isDestroyed() &&
+          serverUrl &&
+          sameOrigin(contents.getURL(), serverUrl),
+        );
+      };
+      this.#skydiveModelRequiredCheck = isModelRequiredTargetLive;
+      const onModelRequiredSubscribe = (
+        event: IpcMainEvent,
+        subscribed: unknown,
+      ): void => {
+        if (typeof subscribed !== "boolean") return;
+        const serverUrl = ctx.config.get().serverUrl;
+        const origin = event.senderFrame?.origin;
+        const contents = windows.webContents();
+        if (
+          !serverUrl ||
+          !origin ||
+          !sameOrigin(origin, serverUrl) ||
+          !contents ||
+          contents.isDestroyed() ||
+          !contents.mainFrame ||
+          event.sender !== contents ||
+          event.senderFrame !== contents.mainFrame
+        ) {
+          return;
+        }
+        if (subscribed) {
+          if (this.#skydiveModelRequiredTarget?.contents !== contents) {
+            clearModelRequiredTarget();
+            const onGone = (): void => clearModelRequiredTarget();
+            contents.on("did-navigate", onGone);
+            contents.on("render-process-gone", onGone);
+            contents.on("destroyed", onGone);
+            this.#skydiveModelRequiredTarget = {
+              contents,
+              count: 1,
+              cleanup: () => {
+                if (!contents.isDestroyed()) {
+                  contents.off("did-navigate", onGone);
+                  contents.off("render-process-gone", onGone);
+                  contents.off("destroyed", onGone);
+                }
+              },
+            };
+          } else {
+            this.#skydiveModelRequiredTarget.count += 1;
+          }
+        } else if (this.#skydiveModelRequiredTarget?.contents === contents) {
+          this.#skydiveModelRequiredTarget.count = Math.max(
+            0,
+            this.#skydiveModelRequiredTarget.count - 1,
+          );
+          if (this.#skydiveModelRequiredTarget.count === 0) {
+            clearModelRequiredTarget();
+          }
+        }
+      };
+      ipcMain.on(IPC.skydiveModelRequiredSubscribe, onModelRequiredSubscribe);
+      this.#unsubscribe.push(
+        () => {
+          ipcMain.off(
+            IPC.skydiveModelRequiredSubscribe,
+            onModelRequiredSubscribe,
+          );
+          clearModelRequiredTarget();
+          this.#skydiveModelRequiredCheck = undefined;
+        },
+        ctx.bus.on("skydive.changed", (next) => {
+          windows.webContents()?.send(IPC.skydiveStatusEvent, next);
+        }),
+        ctx.bus.on("skydive.model_required", (info) => {
+          if (isModelRequiredTargetLive()) {
+            windows.webContents()?.send(IPC.skydiveModelRequired, info);
+          }
+        }),
+      );
+    }
+
     let stopped = false;
     let pushUpdateSeq = 0;
     const push = (): void => {
@@ -793,6 +938,10 @@ export class DesktopIpcModule implements Module {
           ]
         : []),
     );
+  }
+
+  hasSkydiveModelRequiredListener(): boolean {
+    return this.#skydiveModelRequiredCheck?.() ?? false;
   }
 
   async stop(): Promise<void> {

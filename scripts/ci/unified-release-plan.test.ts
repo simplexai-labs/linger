@@ -293,6 +293,24 @@ describe("unified-release-plan: resolveUnifiedMinShellVersion", () => {
       reason: "shell-changed",
       shellRequiredFiles: ["apps/desktop/src/main/tray.ts"],
     });
+
+    const skydiveBumped = resolveUnifiedMinShellVersion({
+      inputMinShell: "auto",
+      releaseVersion: "0.2.8",
+      prevManifest: { compat: { minShellVersion: "0.2.5" } },
+      changedFilesSincePrevMin: [
+        "apps/desktop/skydive-manifest.json",
+        "apps/desktop/scripts/fetch-skydive-prebuilt.mjs",
+      ],
+    });
+    expect(skydiveBumped).toEqual({
+      minShellVersion: "0.2.8",
+      reason: "shell-changed",
+      shellRequiredFiles: [
+        "apps/desktop/skydive-manifest.json",
+        "apps/desktop/scripts/fetch-skydive-prebuilt.mjs",
+      ],
+    });
   });
 
   it("evaluates real git diff against desktop-v<prevMinShell>", () => {
