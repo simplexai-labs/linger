@@ -762,12 +762,24 @@ func TestTransientlyMissingLegacyRoomStaysPinnedViaSQLite(t *testing.T) {
 		return err == nil && target == filepath.Join(legacyRoom, "task-1")
 	})
 
+	cached := metaDiscoveryProgress{reported: map[string]bool{}}
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || cached.failing || cached.baseRoot != legacyRoot {
+		t.Fatalf("initial cached discovery = %+v, want legacyRoot %q without failure", cached, legacyRoot)
+	}
+
 	// Hide the legacy Room tasks directory; SQLite registered links keep the Room pinned to legacy.
 	hidden := legacyRoom + ".unavailable"
 	if err := os.Rename(legacyRoom, hidden); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * store.shared.poll)
+
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || !cached.failing || cached.baseRoot != "" || !cached.verified.IsZero() {
+		t.Fatalf("cached discovery while legacy hidden = %+v, want failing with cleared cache", cached)
+	}
+	fresh := metaDiscoveryProgress{reported: map[string]bool{}}
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &fresh) || !fresh.failing {
+		t.Fatalf("fresh discovery while legacy hidden = %+v, want failing", fresh)
+	}
 
 	if info, err := os.Lstat(link1); err != nil || !directoryLink(info) {
 		t.Fatalf("transiently missing legacy directory removed task-1 link: %v", err)
@@ -788,11 +800,13 @@ func TestTransientlyMissingLegacyRoomStaysPinnedViaSQLite(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(legacyRoom, "task-2"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || cached.failing || cached.baseRoot != legacyRoot {
+		t.Fatalf("discovery after legacy recovery = %+v, want recovered on %q", cached, legacyRoot)
+	}
 	link2 := filepath.Join(meta.WorkspacePath, "playground", "task-2")
-	waitFor(t, 2*time.Second, "legacy task-2 link after recovery", func() bool {
-		target, err := os.Readlink(link2)
-		return err == nil && target == filepath.Join(legacyRoom, "task-2")
-	})
+	if target, err := os.Readlink(link2); err != nil || target != filepath.Join(legacyRoom, "task-2") {
+		t.Fatalf("legacy task-2 link after recovery = %q %v, want %q", target, err, filepath.Join(legacyRoom, "task-2"))
+	}
 	if _, err := os.Lstat(compactRoom); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovered legacy Room created compact directory: %v", err)
 	}
@@ -1090,6 +1104,15 @@ func TestPlantedLegacySymlinkCannotHijackActiveCompactRoom(t *testing.T) {
 		target, err := os.Readlink(filepath.Join(meta2.WorkspacePath, "playground", "task-4"))
 		return err == nil && target == filepath.Join(compactRoom2, "task-4")
 	})
+	// Exercise fresh (uncached) discovery resolution as well.
+	freshRoom1 := metaDiscoveryProgress{reported: map[string]bool{}}
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &freshRoom1) || freshRoom1.failing || freshRoom1.baseRoot != compactRoot {
+		t.Fatalf("fresh room-1 discovery = %+v, want compactRoot %q", freshRoom1, compactRoot)
+	}
+	freshRoom2 := metaDiscoveryProgress{reported: map[string]bool{}}
+	if !store.discoverMetaTasks(t.Context(), `["meta","agent-1","room","room-2"]`, *room2MetaScope, &freshRoom2) || freshRoom2.failing || freshRoom2.baseRoot != compactRoot {
+		t.Fatalf("fresh room-2 discovery = %+v, want compactRoot %q", freshRoom2, compactRoot)
+	}
 	for _, workspacePath := range []string{meta1.WorkspacePath, meta2.WorkspacePath} {
 		if _, err := os.Lstat(filepath.Join(workspacePath, "playground", "decoy-task")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("planted legacy symlink hijacked discovery into %s: %v", workspacePath, err)
@@ -1124,6 +1147,10 @@ func TestActiveRoomReplacedBySymlinkRejectedAcrossConsumers(t *testing.T) {
 			_, err := os.Lstat(filepath.Join(meta.WorkspacePath, "playground", "task-1"))
 			return err == nil
 		})
+		cached := metaDiscoveryProgress{reported: map[string]bool{}}
+		if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || cached.failing || cached.baseRoot != compactRoot {
+			t.Fatalf("initial cached discovery = %+v, want compactRoot %q", cached, compactRoot)
+		}
 
 		compactRoom := filepath.Join(compactRoot, SharedTaskRoomKey("tenant-1", "agent-1", "room-1"))
 		if err := os.RemoveAll(compactRoom); err != nil {
@@ -1145,9 +1172,18 @@ func TestActiveRoomReplacedBySymlinkRejectedAcrossConsumers(t *testing.T) {
 		if _, err := store.SharedTaskAccess(t.Context(), testAlterKey, alter.View.ViewDigest); !errors.Is(err, ErrSharedTaskPathConflict) {
 			t.Fatalf("alter SharedTaskAccess on symlinked room = %v, want ErrSharedTaskPathConflict", err)
 		}
-		time.Sleep(5 * store.shared.poll)
+		if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || !cached.failing || cached.baseRoot != "" || !cached.verified.IsZero() {
+			t.Fatalf("cached discovery on symlinked room = %+v, want failing with cleared cache", cached)
+		}
+		fresh := metaDiscoveryProgress{reported: map[string]bool{}}
+		if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &fresh) || !fresh.failing {
+			t.Fatalf("fresh discovery on symlinked room = %+v, want failing", fresh)
+		}
 		if _, err := os.Lstat(filepath.Join(meta.WorkspacePath, "playground", "hijack-task")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("discoverMetaTasks traversed symlinked room directory: %v", err)
+		}
+		if info, err := os.Lstat(filepath.Join(meta.WorkspacePath, "playground", "task-1")); err != nil || !directoryLink(info) {
+			t.Fatalf("existing task-1 link removed on symlink conflict: %v", err)
 		}
 	})
 
@@ -1357,6 +1393,10 @@ func TestLegacyRoomSQLitePinBeatsStrayCompactEntryAndPinsNewSibling(t *testing.T
 				target, err := os.Readlink(link1)
 				return err == nil && target == filepath.Join(legacyRoom, "task-1")
 			})
+			cached := metaDiscoveryProgress{reported: map[string]bool{}}
+			if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || cached.failing || cached.baseRoot != legacyRoot {
+				t.Fatalf("initial cached discovery = %+v, want legacyRoot %q", cached, legacyRoot)
+			}
 
 			// Hide legacyRoom and plant a stray entry at the compact Room path.
 			hidden := legacyRoom + ".unavailable"
@@ -1366,7 +1406,13 @@ func TestLegacyRoomSQLitePinBeatsStrayCompactEntryAndPinsNewSibling(t *testing.T
 			compactRoom := filepath.Join(compactRoot, SharedTaskRoomKey("tenant-1", "agent-1", "room-1"))
 			tc.setup(t, compactRoom)
 
-			time.Sleep(5 * store.shared.poll)
+			if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &cached) || !cached.failing || cached.baseRoot != "" || !cached.verified.IsZero() {
+				t.Fatalf("cached discovery with hidden legacy and stray compact = %+v, want failing with cleared cache", cached)
+			}
+			fresh := metaDiscoveryProgress{reported: map[string]bool{}}
+			if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &fresh) || !fresh.failing {
+				t.Fatalf("fresh discovery with hidden legacy and stray compact = %+v, want failing", fresh)
+			}
 			if info, err := os.Lstat(link1); err != nil || !directoryLink(info) {
 				t.Fatalf("task-1 link lost while legacy hidden: %v", err)
 			}
@@ -1459,5 +1505,69 @@ func TestSameSharedTaskPathForOSWindowsNormalization(t *testing.T) {
 				t.Fatalf("sameSharedTaskPathForOS(%q, %q, %q) = %v, want %v", tc.left, tc.right, tc.goos, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDiscoverMetaTasksReusesCachedRoomLayoutWithinInterval(t *testing.T) {
+	state := t.TempDir()
+	compactRoot := filepath.Join(state, "t")
+	legacyRoot := filepath.Join(state, "task-workspaces")
+
+	store, err := OpenViewStore(filepath.Join(state, "context-views.sqlite"), filepath.Join(state, "context-views"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UseSharedTaskStorage(LocalSharedTaskStorage(compactRoot).WithLegacyRoot(legacyRoot)); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := applyScoped(t, store, scopedView("meta-1", testMetaKey, metaScope()))
+	applyScoped(t, store, scopedView("alter-1", testAlterKey, alterScope("task-1", "room-1")))
+	// Stop background discovery loops before mutating SQLite and locking s.mu.
+	store.closeSharedTasks()
+
+	progress := metaDiscoveryProgress{reported: map[string]bool{}}
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &progress) {
+		t.Fatal("initial discoverMetaTasks returned false")
+	}
+	if progress.failing || progress.baseRoot != compactRoot || progress.verified.IsZero() {
+		t.Fatalf("initial progress = %+v, want cached compactRoot %q", progress, compactRoot)
+	}
+
+	// Drop the SQLite links table and hold s.mu across the cached fast-path pass.
+	if _, err := store.db.Exec(`DROP TABLE shared_task_links`); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	done := make(chan bool, 1)
+	go func() {
+		done <- store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &progress)
+	}()
+	select {
+	case ok := <-done:
+		store.mu.Unlock()
+		if !ok {
+			t.Fatal("cached fast-path discoverMetaTasks returned false")
+		}
+	case <-time.After(time.Second):
+		store.mu.Unlock()
+		<-done
+		t.Fatal("cached fast-path discoverMetaTasks blocked on s.mu")
+	}
+	if progress.failing || progress.baseRoot != compactRoot {
+		t.Fatalf("cached fast-path progress = %+v, want cache hit without SQLite access", progress)
+	}
+
+	// Once verified ages past sharedTaskFullCheckInterval, discovery re-resolves via SQLite and fails safely.
+	progress.verified = time.Now().Add(-sharedTaskFullCheckInterval)
+	if !store.discoverMetaTasks(t.Context(), testMetaKey, *metaScope(), &progress) {
+		t.Fatal("expired discoverMetaTasks returned false on SQLite error")
+	}
+	if !progress.failing || progress.baseRoot != "" || len(progress.roomComponents) != 0 || !progress.verified.IsZero() {
+		t.Fatalf("expired progress = %+v, want failing with cleared cache", progress)
+	}
+	if info, err := os.Lstat(filepath.Join(meta.WorkspacePath, "playground", "task-1")); err != nil || !directoryLink(info) {
+		t.Fatalf("existing task-1 link lost on resolve failure: %v", err)
 	}
 }

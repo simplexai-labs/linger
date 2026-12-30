@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
@@ -129,26 +130,8 @@ func sameSharedTaskPath(left, right string) bool {
 	return sameSharedTaskPathForOS(left, right, runtime.GOOS)
 }
 
-func trimWindowsExtendedPrefix(value string) string {
-	if len(value) < 4 {
-		return value
-	}
-	prefix := strings.ReplaceAll(value[:4], "/", `\`)
-	if prefix != `\\?\` && prefix != `\\.\` {
-		return value
-	}
-	rest := value[4:]
-	if len(rest) >= 4 && strings.EqualFold(strings.ReplaceAll(rest[:4], "/", `\`), `UNC\`) {
-		return `\\` + rest[4:]
-	}
-	if len(rest) >= 3 && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
-		return rest
-	}
-	return value
-}
-
 func normalizeWindowsSharedTaskPath(value string) string {
-	value = trimWindowsExtendedPrefix(value)
+	value = finalpath.TrimWindowsExtendedPrefix(value)
 	slashed := strings.ReplaceAll(value, `\`, "/")
 	if strings.HasPrefix(slashed, "//") {
 		cleaned := path.Clean("/" + strings.TrimLeft(slashed, "/"))
@@ -583,7 +566,7 @@ func (s *ViewStore) sharedTaskLinkState(ctx context.Context, key, workspace, tas
 		return "", "", false, fmt.Errorf("%w: %s", ErrSharedTaskPathConflict, link)
 	}
 	current, err := os.Readlink(link)
-	if err != nil || filepath.Clean(current) != filepath.Clean(registered) {
+	if err != nil || !sameSharedTaskPath(current, registered) {
 		return "", "", false, fmt.Errorf("%w: %s", ErrSharedTaskPathConflict, link)
 	}
 	return link, registered, true, nil
@@ -606,7 +589,7 @@ func (s *ViewStore) ensureSharedTaskLink(ctx context.Context, key, workspaceDir,
 	if err != nil {
 		return err
 	}
-	if exists && registered == target {
+	if exists && sameSharedTaskPath(registered, target) {
 		return nil
 	}
 	if err := os.Mkdir(filepath.Dir(link), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -915,10 +898,20 @@ type metaDiscoveryProgress struct {
 	reported map[string]bool
 	failing  bool
 	// The last full pass that linked every listed Task.
-	workspace string
-	roomDir   string
-	linked    []string
-	verified  time.Time
+	workspace      string
+	baseRoot       string
+	roomComponents []string
+	roomDir        string
+	linked         []string
+	verified       time.Time
+}
+
+func (p *metaDiscoveryProgress) markFailing() {
+	p.failing = true
+	p.baseRoot = ""
+	p.roomComponents = nil
+	p.roomDir = ""
+	p.verified = time.Time{}
 }
 
 // current reports, without s.mu, that the last full pass linked exactly these
@@ -951,38 +944,48 @@ func (s *ViewStore) discoverMetaTasks(ctx context.Context, key string, scope Sha
 		return false
 	}
 	logger := s.sharedTaskLogger()
-	baseRoot, roomComponents, err := s.resolveSharedTaskRoom(ctx, storage, scope)
-	if errors.Is(err, ErrContextClosed) || ctx.Err() != nil {
-		return false
-	}
-	if err != nil {
-		if !progress.failing {
-			logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "resolve", "error", err)
+	now := time.Now()
+	var (
+		baseRoot       string
+		roomComponents []string
+		roomDir        string
+	)
+	if progress.baseRoot != "" && !progress.failing && now.Sub(progress.verified) < sharedTaskFullCheckInterval {
+		baseRoot, roomComponents, roomDir = progress.baseRoot, progress.roomComponents, progress.roomDir
+	} else {
+		var err error
+		baseRoot, roomComponents, err = s.resolveSharedTaskRoom(ctx, storage, scope)
+		if errors.Is(err, ErrContextClosed) || ctx.Err() != nil {
+			return false
 		}
-		progress.failing = true
-		return true
+		if err != nil {
+			if !progress.failing {
+				logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "resolve", "error", err)
+			}
+			progress.markFailing()
+			return true
+		}
+		roomDir = sharedTaskRoomDir(baseRoot, roomComponents)
 	}
 	if err := verifyOwnedDirectory(baseRoot, roomComponents, false); err != nil {
 		if !progress.failing {
 			logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "verify", "error", err)
 		}
-		progress.failing = true
+		progress.markFailing()
 		return true
 	}
-	roomDir := sharedTaskRoomDir(baseRoot, roomComponents)
 	names, err := listSharedTaskNames(roomDir)
 	if err != nil {
 		if !progress.failing {
 			logger.Warn("runner.shared_task.discovery_failed", "execution_context_key", key, "role", scope.Role, "stage", "list", "error", err)
 		}
-		progress.failing = true
+		progress.markFailing()
 		return true
 	}
 	if progress.failing {
 		logger.Info("runner.shared_task.discovery_recovered", "execution_context_key", key, "role", scope.Role)
 		progress.failing = false
 	}
-	now := time.Now()
 	if progress.current(names, roomDir, now) {
 		return true
 	}
@@ -1008,7 +1011,7 @@ func (s *ViewStore) discoverMetaTasks(ctx context.Context, key string, scope Sha
 			delete(progress.reported, taskID)
 		}
 	}
-	progress.workspace, progress.roomDir, progress.linked, progress.verified = workspace, roomDir, nil, now
+	progress.workspace, progress.baseRoot, progress.roomComponents, progress.roomDir, progress.linked, progress.verified = workspace, baseRoot, roomComponents, roomDir, nil, now
 	if !slices.ContainsFunc(results, func(err error) bool { return err != nil }) {
 		progress.linked = names
 	}

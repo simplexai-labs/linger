@@ -58,18 +58,7 @@ func finalPathByHandle(path string) (string, error) {
 
 // TrimExtendedPrefix converts Windows extended drive and UNC paths to ordinary paths.
 func TrimExtendedPrefix(value string) string {
-	if !strings.HasPrefix(value, `\\?\`) && !strings.HasPrefix(value, `\\.\`) {
-		return value
-	}
-	rest := value[4:]
-	if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
-		return `\\` + rest[4:]
-	}
-	if len(rest) >= 3 && rest[1] == ':' && rest[2] == '\\' {
-		return rest
-	}
-	// Other device and volume namespaces have no ordinary DOS spelling.
-	return value
+	return TrimWindowsExtendedPrefix(value)
 }
 
 // resolveReparsePath walks path components with os.Lstat and os.Readlink when
