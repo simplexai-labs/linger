@@ -214,17 +214,17 @@ Gateway and runs Agents. The daemon exits with the app.
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.
-  On first initialization after `localPluginImporter.recover()`, Desktop runs
-  `PluginMarketplace.seedOfficial()` non-blockingly in the background on the
-  same serialized queue: it fetches the official catalog, warms
-  `<userData>/plugin-marketplaces.json` (preserving custom subscriptions), and
-  silently downloads, verifies and installs current-OS-compatible official
-  plugins disabled (without running code or installing npm dependencies) while
-  never overwriting existing local plugins. Completion and seeded IDs are
-  recorded atomically in `<userData>/official-plugins-seed.json`; once
-  `completed` is true, future startups perform zero network requests and never
-  reinstall plugins the owner uninstalled, while offline or partial failures
-  retry only missing entries on later launches.
+  A computer that has no `~/.linger/plugins` folder gets the official plugins
+  once: after import recovery, `seedOfficial()` refreshes the official catalog
+  and installs every listing this computer supports in the background, disabled,
+  through the same checks as a manual installation. Every Linger app on the
+  computer shares that folder, so the record is `~/.linger/official-plugins-seed.json`
+  beside it, not in `<userData>`. It keeps the settled IDs and whether seeding
+  completed, so an uninstalled plugin never returns and later catalog additions
+  are never installed. Only a failed download is retried on the next launch. An
+  existing plugins folder without a record, or an unreadable record, means no
+  seeding. Each installation takes its own turn in the queue, and `list` never
+  waits for it.
 - `src/main/local-plugins.ts` owns publication and recovery for both import
   paths. Check flat IDs with Computer. During updates keep the previous package
   in the hidden import stage until the new directory moves into place. At

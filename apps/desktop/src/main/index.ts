@@ -1135,20 +1135,18 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     pluginsDir,
     importer: localPluginImporter,
     cacheFile: path.join(userData, "plugin-marketplaces.json"),
-    seedFile: path.join(userData, "official-plugins-seed.json"),
     fetch: outboundFetch,
     log,
   });
   await localPluginImporter
     .recover()
     .catch(() => log.warn("local_plugin.recovery_failed", {}));
-  if (!lifecycle.shouldAbortStart()) {
-    void marketplace.seedOfficial().catch((error) => {
+  if (!lifecycle.shouldAbortStart())
+    void marketplace.seedOfficial().catch((error) =>
       log.warn("plugin_marketplace.seed_failed", {
         error: error instanceof Error ? error.message : String(error),
-      });
-    });
-  }
+      }),
+    );
 
   const modules: Module[] = [
     {

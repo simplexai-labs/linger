@@ -15,6 +15,7 @@ import {
   defaultMarketplace,
   githubRepository,
   newerVersion,
+  supportsPlugin,
   type Marketplace,
   type MarketplaceResult,
   type MarketplaceRequest,
@@ -108,14 +109,6 @@ const review = metadata.pick({
   runs_local_code: true,
 });
 const installedReceipt = receipt.extend({ review, contentDigest: digest });
-const seedState = z.object({
-  schema_version: z.literal(1),
-  completed: z.boolean(),
-  seeded_ids: z.array(id).default([]),
-  release: release.optional(),
-  seeded_at: z.string().optional(),
-});
-type SeedState = z.infer<typeof seedState>;
 const maxReceiptBytes = 128 * 1024;
 const cachedSource = z.object({
   repo,
@@ -124,6 +117,7 @@ const cachedSource = z.object({
   failed: z.boolean().optional(),
 });
 const maxSources = 32;
+const seedRecord = z.object({ completed: z.boolean(), settled: z.array(id) });
 // The Computer drops larger icons, so a publisher never lists one.
 const maxIconBytes = 16 * 1024;
 const maxSourceIconBytes = 2 * 1024 * 1024;
@@ -178,69 +172,12 @@ async function readSources(file: string): Promise<Marketplace[]> {
 }
 
 const receiptFile = ".linger-source";
-const defaultSeedFileName = "official-plugins-seed.json";
-const flatManifestExtensions = [".json", ".yaml", ".yml"] as const;
-const hostPlatform =
+const platform =
   process.platform === "darwin"
     ? "macos"
     : process.platform === "win32"
       ? "windows"
       : process.platform;
-
-export type MarketplacePlatform = "macos" | "windows" | "linux";
-
-export interface SeedOfficialResult {
-  readonly status: "already_seeded" | "seeded" | "partial" | "unavailable";
-  readonly installedIds: string[];
-  readonly skippedIds: string[];
-  readonly failedIds: string[];
-}
-
-type ReadSeedResult =
-  | { readonly kind: "missing" }
-  | { readonly kind: "state"; readonly state: SeedState }
-  | { readonly kind: "newer_schema" }
-  | { readonly kind: "invalid"; readonly reason: string };
-
-async function readSeedState(file: string): Promise<ReadSeedResult> {
-  let raw: unknown;
-  try {
-    raw = await readJsonIfExists(file, (value) => value);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return { kind: "invalid", reason: error.message };
-    }
-    throw error;
-  }
-  if (raw === undefined) return { kind: "missing" };
-  const parsed = seedState.safeParse(raw);
-  if (parsed.success) return { kind: "state", state: parsed.data };
-  if (
-    raw !== null &&
-    typeof raw === "object" &&
-    "schema_version" in raw &&
-    typeof (raw as { schema_version?: unknown }).schema_version === "number" &&
-    (raw as { schema_version: number }).schema_version > 1
-  ) {
-    return { kind: "newer_schema" };
-  }
-  return { kind: "invalid", reason: "unexpected seed state format" };
-}
-
-function pathExists(filePath: string): boolean {
-  try {
-    lstatSync(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function hasLocalPluginPath(pluginsDir: string, pluginId: string): boolean {
-  const target = path.join(pluginsDir, pluginId);
-  if (pathExists(target)) return true;
-  return flatManifestExtensions.some((ext) => pathExists(target + ext));
-}
 
 function installedAt(dir: string) {
   try {
@@ -256,34 +193,28 @@ function installedAt(dir: string) {
 
 class InstallationChanged extends Error {}
 
-export interface PluginMarketplaceOptions {
+interface Options {
   pluginsDir: string;
   cacheFile: string;
-  seedFile?: string;
   fetch: typeof fetch;
   importer: Pick<LocalPluginImporter, "importReviewed">;
   log?: Logger;
-  platform?: MarketplacePlatform;
 }
 
 // The main process owns subscriptions, approved release pins and receipts.
 // Web can select an entry, but never supply asset URLs or installation paths.
 export class PluginMarketplace {
-  readonly #options: PluginMarketplaceOptions;
-  readonly #platform: string;
-  readonly #seedFile: string;
+  readonly #options: Options;
   #tail = Promise.resolve();
 
-  constructor(options: PluginMarketplaceOptions) {
+  constructor(options: Options) {
     this.#options = options;
-    this.#platform = options.platform ?? hostPlatform;
-    this.#seedFile =
-      options.seedFile ??
-      path.join(path.dirname(options.cacheFile), defaultSeedFileName);
   }
 
   run(input: unknown, check: () => void): Promise<MarketplaceResult> {
-    const next = this.#tail
+    // A list only reads, so it never waits for a download.
+    const reads = request.safeParse(input).data?.action === "list";
+    const next = (reads ? Promise.resolve() : this.#tail)
       .then(() => this.#run(input, check))
       .catch((error: unknown): MarketplaceResult => {
         if (error instanceof InstallationChanged)
@@ -294,28 +225,59 @@ export class PluginMarketplace {
           message: error instanceof Error ? error.message : undefined,
         };
       });
-    this.#tail = next.then(() => undefined);
+    if (!reads) this.#tail = next.then(() => undefined);
     return next;
   }
 
-  // Silently installs OS-compatible plugins from the official marketplace once
-  // on first initialization, serialized through the same queue as manual actions.
-  seedOfficial(): Promise<SeedOfficialResult> {
-    const next = this.#tail
-      .then(() => this.#seedOfficial())
-      .catch((error: unknown): SeedOfficialResult => {
-        this.#options.log?.warn("plugin_marketplace.seed_failed", {
-          error: error instanceof Error ? error.message : String(error),
+  // Installs the official plugins once per computer and leaves them disabled.
+  // The record sits beside the plugins folder because every Linger app on this
+  // computer shares that folder. A folder without a record belongs to an owner
+  // who already manages plugins. An unreadable record throws, because guessing
+  // could bring back a plugin the owner uninstalled.
+  async seedOfficial(): Promise<void> {
+    const { pluginsDir, log } = this.#options;
+    const file = path.join(
+      path.dirname(pluginsDir),
+      "official-plugins-seed.json",
+    );
+    const saved = await readJsonIfExists(file, (v) => seedRecord.parse(v));
+    if (saved ? saved.completed : existsSync(pluginsDir)) return;
+    const settled = new Set(saved?.settled);
+    const save = (completed: boolean) =>
+      writeJsonAtomic(file, { completed, settled: [...settled] });
+    await save(false);
+
+    const repo = defaultMarketplace;
+    const listed = await this.run({ action: "refresh", repo }, () => {});
+    const source =
+      listed.ok && "state" in listed
+        ? listed.state.sources.find((s) => s.repo === repo)
+        : undefined;
+    if (!source?.catalog || source.failed)
+      throw new Error("Official catalog unavailable.");
+    const { plugins, release } = source.catalog;
+    let completed = true;
+    for (const plugin of plugins) {
+      const { id, version, sha256 } = plugin;
+      if (settled.has(id) || !supportsPlugin(plugin, platform)) continue;
+      const result = await this.run(
+        { action: "install", repo, release, id, version, sha256 },
+        () => {},
+      );
+      if (!result.ok)
+        log?.warn("plugin_marketplace.seed_failed", {
+          plugin_id: id,
+          code: result.error,
+          error: result.message,
         });
-        return {
-          status: "unavailable",
-          installedIds: [],
-          skippedIds: [],
-          failedIds: [],
-        };
-      });
-    this.#tail = next.then(() => undefined);
-    return next;
+      // Only a download is worth another launch. A plugin that is already here
+      // or that the installer refused stays the owner's choice.
+      if (result.ok || ["conflict", "failed"].includes(result.error))
+        settled.add(id);
+      else completed = false;
+      await save(false);
+    }
+    await save(completed);
   }
 
   async #download(
@@ -477,180 +439,7 @@ export class PluginMarketplace {
           installed.push({ ...receipt.parse(item), review: item.review });
       }
     check();
-    return {
-      ok: true,
-      state: { sources, installed, platform: this.#platform },
-    };
-  }
-
-  async #seedOfficial(): Promise<SeedOfficialResult> {
-    const existing = await readSeedState(this.#seedFile);
-    if (existing.kind === "state" && existing.state.completed) {
-      return {
-        status: "already_seeded",
-        installedIds: [],
-        skippedIds: [],
-        failedIds: [],
-      };
-    }
-    if (existing.kind === "newer_schema") {
-      this.#options.log?.warn("plugin_marketplace.seed_newer_schema", {
-        file: this.#seedFile,
-      });
-      return {
-        status: "already_seeded",
-        installedIds: [],
-        skippedIds: [],
-        failedIds: [],
-      };
-    }
-    if (existing.kind === "invalid") {
-      this.#options.log?.warn("plugin_marketplace.seed_state_invalid", {
-        file: this.#seedFile,
-        reason: existing.reason,
-      });
-      const backup = this.#seedFile + ".invalid";
-      await rename(
-        this.#seedFile,
-        existsSync(backup) ? backup + "-" + Date.now() : backup,
-      ).catch(() => undefined);
-    }
-
-    let latest: z.infer<typeof catalog>;
-    try {
-      latest = await this.#latest(defaultMarketplace);
-    } catch (error) {
-      this.#options.log?.warn("plugin_marketplace.seed_unavailable", {
-        repo: defaultMarketplace,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return {
-        status: "unavailable",
-        installedIds: [],
-        skippedIds: [],
-        failedIds: [],
-      };
-    }
-
-    // Warm the marketplace cache with the official catalog and icons while
-    // keeping any existing custom subscriptions intact.
-    try {
-      const sources = await readSources(this.#options.cacheFile);
-      let official = sources.find((s) => s.repo === defaultMarketplace);
-      if (!official) {
-        official = { repo: defaultMarketplace };
-        sources.unshift(official);
-      }
-      official.catalog = latest;
-      official.failed = false;
-      await this.#icons([official]);
-      await writeJsonAtomic(this.#options.cacheFile, sources);
-    } catch (error) {
-      this.#options.log?.warn("plugin_marketplace.seed_cache_failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    const seededIds = new Set<string>(
-      existing.kind === "state" ? existing.state.seeded_ids : [],
-    );
-    const withdrawnKeys = new Set<string>();
-    for (const item of latest.withdrawn) {
-      for (const withdrawnVersion of item.versions) {
-        withdrawnKeys.add(`${item.id}@${withdrawnVersion}`);
-      }
-    }
-
-    const installedIds: string[] = [];
-    const skippedIds: string[] = [];
-    const failedIds: string[] = [];
-    const { pluginsDir } = this.#options;
-    const writeSeed = async (completed: boolean) => {
-      const nextState: SeedState = {
-        schema_version: 1,
-        completed,
-        seeded_ids: [...seededIds],
-        release: latest.release,
-        seeded_at: new Date().toISOString(),
-      };
-      await writeJsonAtomic(this.#seedFile, nextState);
-    };
-
-    for (let i = 0; i < latest.plugins.length; i++) {
-      const entry = latest.plugins[i]!;
-      const platformCompatible =
-        entry.platforms.length === 0 ||
-        (entry.platforms as readonly string[]).includes(this.#platform);
-      if (
-        !platformCompatible ||
-        withdrawnKeys.has(`${entry.id}@${entry.version}`)
-      ) {
-        skippedIds.push(entry.id);
-        continue;
-      }
-      if (seededIds.has(entry.id)) {
-        skippedIds.push(entry.id);
-        continue;
-      }
-      if (hasLocalPluginPath(pluginsDir, entry.id)) {
-        seededIds.add(entry.id);
-        skippedIds.push(entry.id);
-        continue;
-      }
-      try {
-        const result = await this.#install(
-          {
-            action: "install",
-            repo: defaultMarketplace,
-            release: latest.release,
-            id: entry.id,
-            version: entry.version,
-            sha256: entry.sha256,
-          },
-          latest.release,
-          entry,
-          () => {},
-        );
-        if (result.ok) {
-          seededIds.add(entry.id);
-          installedIds.push(entry.id);
-          if (i < latest.plugins.length - 1) {
-            await writeSeed(false).catch(() => undefined);
-          }
-        } else if (result.error === "conflict") {
-          seededIds.add(entry.id);
-          skippedIds.push(entry.id);
-        } else {
-          failedIds.push(entry.id);
-          this.#options.log?.warn("plugin_marketplace.seed_plugin_failed", {
-            plugin_id: entry.id,
-            version: entry.version,
-            error: result.message ?? result.error,
-          });
-        }
-      } catch (error) {
-        failedIds.push(entry.id);
-        this.#options.log?.warn("plugin_marketplace.seed_plugin_failed", {
-          plugin_id: entry.id,
-          version: entry.version,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    const completed = failedIds.length === 0;
-    await writeSeed(completed);
-    const status = completed ? "seeded" : "partial";
-    const logMethod = completed ? "info" : "warn";
-    this.#options.log?.[logMethod]("plugin_marketplace.seed_completed", {
-      status,
-      release: latest.release,
-      platform: this.#platform,
-      installed_ids: installedIds,
-      skipped_ids: skippedIds,
-      failed_ids: failedIds,
-    });
-    return { status, installedIds, skippedIds, failedIds };
+    return { ok: true, state: { sources, installed, platform } };
   }
 
   async #install(

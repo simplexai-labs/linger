@@ -1393,6 +1393,15 @@ async function marketFixture() {
 }
 
 describe("marketplace installation", () => {
+  it("seeds the official catalog on a computer without a plugins folder", async () => {
+    const { list, options, target } = await marketFixture();
+    await new PluginMarketplace(options).seedOfficial();
+    expect(existsSync(path.join(target, "manifest.json"))).toBe(true);
+    expect(await list()).toMatchObject({
+      state: { installed: [{ id: "notes", repo: defaultMarketplace }] },
+    });
+  });
+
   it("normalizes GitHub sources and keeps the default subscription", async () => {
     const { repo, run, list, downloads } = await marketFixture();
     expect(await list()).toMatchObject({
@@ -1880,94 +1889,4 @@ describe("marketplace installation", () => {
         ).toBe("1.0.0");
     },
   );
-
-  it("seeds compatible official plugins once with the real Computer validator and never resurrects uninstalled ones", async () => {
-    const { options, pluginsDir, target, downloads, release } =
-      await marketFixture();
-    const seedFile = path.join(
-      path.dirname(options.cacheFile),
-      "official-plugins-seed.json",
-    );
-    const marketplace = new PluginMarketplace({ ...options, seedFile });
-
-    expect(await marketplace.seedOfficial()).toEqual({
-      status: "seeded",
-      installedIds: ["notes"],
-      skippedIds: [],
-      failedIds: [],
-    });
-    expect(existsSync(path.join(target, "manifest.json"))).toBe(true);
-    expect(
-      JSON.parse(await readFile(path.join(target, ".linger-source"), "utf8")),
-    ).toMatchObject({
-      id: "notes",
-      version: "1.0.0",
-      repo: defaultMarketplace,
-      contentDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
-    });
-    expect(JSON.parse(await readFile(seedFile, "utf8"))).toMatchObject({
-      schema_version: 1,
-      completed: true,
-      seeded_ids: ["notes"],
-      release,
-    });
-    expect(await marketplace.run({ action: "list" }, () => {})).toMatchObject({
-      ok: true,
-      state: {
-        installed: [{ id: "notes", repo: defaultMarketplace }],
-        sources: [{ repo: defaultMarketplace, catalog: { release } }],
-      },
-    });
-
-    // Uninstalling the seeded plugin must stay uninstalled on future startups.
-    await rm(target, { recursive: true, force: true });
-    const countBefore = downloads.length;
-    expect(await marketplace.seedOfficial()).toEqual({
-      status: "already_seeded",
-      installedIds: [],
-      skippedIds: [],
-      failedIds: [],
-    });
-    expect(downloads.length).toBe(countBefore);
-    expect(await readdir(pluginsDir)).toEqual([]);
-  });
-
-  it("rejects official seed entries whose real Computer metadata exceeds the catalog review", async () => {
-    const {
-      options,
-      target,
-      describe: describeListing,
-      v2,
-    } = await marketFixture();
-    const seedFile = path.join(
-      path.dirname(options.cacheFile),
-      "official-plugins-seed.json",
-    );
-    // Serve v2 (which bundles bin/helper + connector) while the catalog hides runs_local_code.
-    const { fetch } = options;
-    options.fetch = async (url, init) => {
-      if (!String(url).endsWith("catalog.json")) {
-        return new Response(new Uint8Array(v2.bytes));
-      }
-      return fetch(url, init);
-    };
-    describeListing({
-      ...v2.plugin,
-      runs_local_code: false,
-    });
-
-    const marketplace = new PluginMarketplace({ ...options, seedFile });
-    expect(await marketplace.seedOfficial()).toEqual({
-      status: "partial",
-      installedIds: [],
-      skippedIds: [],
-      failedIds: ["notes"],
-    });
-    expect(existsSync(target)).toBe(false);
-    expect(JSON.parse(await readFile(seedFile, "utf8"))).toMatchObject({
-      schema_version: 1,
-      completed: false,
-      seeded_ids: [],
-    });
-  });
 });

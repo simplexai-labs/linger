@@ -96,6 +96,17 @@ export type MarketplaceResult =
       message?: string;
     };
 
+/** Whether this release can install the listing on a Computer's platform. */
+export function supportsPlugin(
+  { manifest_version, platforms }: CatalogPlugin,
+  platform: string,
+): boolean {
+  return (
+    manifest_version === 1 &&
+    (!platforms.length || platforms.includes(platform))
+  );
+}
+
 // The publisher accepts three canonical decimal components, without prereleases.
 export function newerVersion(candidate: string, installed: string): boolean {
   return candidate.localeCompare(installed, "en", { numeric: true }) > 0;
