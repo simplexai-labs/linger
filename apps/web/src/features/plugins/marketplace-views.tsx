@@ -131,9 +131,8 @@ function CatalogRow({
 }) {
   const t = useT();
   const { icon, plugin } = item;
-  const isInstalled =
-    Boolean(localPlugin) &&
-    (status === "installed" || (status === "conflict" && !item.previous));
+  const isInstalled = status === "installed";
+  const canOpen = isInstalled && Boolean(localPlugin);
   const isUpdate = status === "update";
   const canInstall = status === "install";
   const canReview = canInstall || isUpdate;
@@ -155,7 +154,7 @@ function CatalogRow({
     </>
   );
 
-  const trigger = isInstalled ? (
+  const trigger = canOpen ? (
     <Link
       aria-description={desc}
       aria-label={plugin.name}
@@ -223,7 +222,7 @@ function CatalogRow({
           >
             {t(m.update)}
           </Button>
-        ) : isInstalled || status === "installed" ? (
+        ) : isInstalled ? (
           <span
             aria-label={t(m.installed)}
             className="flex size-7 items-center justify-center text-muted-foreground/70"
@@ -233,7 +232,7 @@ function CatalogRow({
             <Icon icon={Tick02Icon} size={14} />
           </span>
         ) : (
-          <span className="max-w-36 truncate text-right text-xs text-muted-foreground">
+          <span className="max-w-36 text-right text-xs text-muted-foreground">
             {t(m[status])}
           </span>
         )}
@@ -258,9 +257,9 @@ function CatalogGrid({
 }) {
   const t = useT();
   const { state, show, mutation, error, dialog } = market;
-  const installingId =
+  const installing =
     mutation.isPending && mutation.variables?.action === "install"
-      ? mutation.variables.id
+      ? mutation.variables
       : undefined;
   return (
     <>
@@ -283,7 +282,10 @@ function CatalogGrid({
               <CatalogRow
                 detailSearch={localPlugin ? detailSearch(localPlugin.id) : ""}
                 disabled={disabled || mutation.isPending}
-                installing={installingId === item.plugin.id}
+                installing={
+                  installing?.repo === item.repo &&
+                  installing.id === item.plugin.id
+                }
                 item={item}
                 key={`${item.repo}/${item.plugin.id}`}
                 localPlugin={localPlugin}
@@ -322,16 +324,16 @@ function MarketplaceEntryRow({
   const countText = catalog
     ? t(m.count, { count: catalog.plugins.length })
     : undefined;
+  const failure = failed
+    ? t(catalog ? m.offlineCache : m.noCatalog)
+    : undefined;
   return (
     <li
       className="group/row flex min-h-14 items-center gap-3 pr-4 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none"
       data-marketplace-row={repo}
     >
       <Link
-        aria-description={[
-          isOfficial && t(m.official),
-          failed && !catalog ? t(m.noCatalog) : countText,
-        ]
+        aria-description={[isOfficial && t(m.official), countText, failure]
           .filter(Boolean)
           .join(" · ")}
         aria-label={title}
@@ -353,13 +355,14 @@ function MarketplaceEntryRow({
             </span>
             {isOfficial ? <OfficialMark /> : null}
           </span>
-          {failed && !catalog ? (
-            <span className="mt-0.5 block truncate text-xs text-app-danger">
-              {t(m.noCatalog)}
-            </span>
-          ) : countText ? (
+          {countText ? (
             <span className="mt-0.5 block truncate text-xs text-muted-foreground">
               {countText}
+            </span>
+          ) : null}
+          {failure ? (
+            <span className="mt-0.5 block text-xs text-app-danger">
+              {failure}
             </span>
           ) : null}
         </span>

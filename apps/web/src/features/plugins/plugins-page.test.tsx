@@ -2057,6 +2057,143 @@ describe("PluginsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getByRole("link", { name: "Acme Tools" })).toBeVisible();
   });
+
+  it("keeps equal IDs apart and reports a failed refresh over a saved catalog", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const computerId = items[0]!.computer_id;
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          ...items[0]!,
+          status: "online",
+          // Imported from a ZIP, so no marketplace receipt names it.
+          local_plugins: [
+            { ...readyDshHarness, id: "vault", name: "My Vault" },
+          ],
+        },
+      ],
+    }));
+    const listing = (id: string, name: string, digit: string) => ({
+      id,
+      name,
+      version: "1.0.0",
+      sha256: digit.repeat(64),
+      description: "Works with vaults.",
+      capabilities: ["skill"],
+      platforms: [],
+      requirements: [],
+      npm_packages: [],
+      connector_urls: [],
+      runs_local_code: false,
+      manifest_version: 1,
+    });
+    const release = "catalog-" + "e".repeat(40);
+    const state = {
+      sources: [
+        {
+          repo: "simplexai-labs/linger-plugins",
+          failed: true,
+          catalog: {
+            name: "Linger Plugins",
+            release,
+            withdrawn: [],
+            plugins: [
+              listing("obsidian", "Obsidian", "1"),
+              listing("vault", "Vault", "2"),
+            ],
+          },
+        },
+        {
+          repo: "acme/tools",
+          catalog: {
+            name: "Acme Tools",
+            release,
+            withdrawn: [],
+            plugins: [listing("obsidian", "Obsidian Fork", "3")],
+          },
+        },
+      ],
+      installed: [],
+      platform: "macos",
+    };
+    const marketplace = vi.fn((_id: string, cmd: { action: string }) =>
+      cmd.action === "install"
+        ? new Promise(() => {})
+        : Promise.resolve({ ok: true, state }),
+    );
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      computer: {
+        getStatus: async () => ({
+          computerId,
+          bridge: "connected",
+          runtime: "ready",
+        }),
+        onStatus: () => () => {},
+        enroll: async () => ({ computerId }),
+      },
+      plugins: { marketplace, importZip: vi.fn() },
+    };
+
+    renderPlugins(
+      fixture,
+      undefined,
+      "/t/tenant-northstar/settings/plugins?view=marketplaces",
+    );
+
+    // The saved catalog stays usable, and the row says that it is not fresh.
+    const official = (
+      await screen.findByRole("link", { name: "Linger Plugins" })
+    ).closest("li")!;
+    expect(
+      within(official).getByText(
+        "Refresh failed. Showing the last saved catalog.",
+      ),
+    ).toBeVisible();
+    expect(within(official).getByText("2 plugins")).toBeVisible();
+
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search plugins" }),
+      {
+        target: { value: "vault" },
+      },
+    );
+    const catalogRow = (repo: string, id: string) =>
+      within(screen.getByRole("list", { hidden: true, name: repo }))
+        .getAllByRole("listitem", { hidden: true })
+        .find((row) => row.dataset.catalogRow === id)!;
+    await screen.findByRole("list", { name: "acme/tools" });
+
+    // The owner's own package holds this ID, so the catalog's is not installed.
+    const taken = catalogRow("simplexai-labs/linger-plugins", "vault");
+    expect(
+      within(taken).getByText("Another package uses this ID"),
+    ).toBeVisible();
+    expect(within(taken).queryByRole("link")).toBeNull();
+
+    // Only the package being installed shows progress.
+    fireEvent.click(
+      within(catalogRow("acme/tools", "obsidian")).getByRole("button", {
+        name: "Obsidian Fork",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Install",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        within(catalogRow("acme/tools", "obsidian")).getByLabelText("Loading…"),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      within(
+        catalogRow("simplexai-labs/linger-plugins", "obsidian"),
+      ).queryByLabelText("Loading…"),
+    ).toBeNull();
+  });
 });
 
 it("shows offline instead of a pairing error for a previously pairable channel", async () => {
