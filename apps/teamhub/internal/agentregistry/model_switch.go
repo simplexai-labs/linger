@@ -40,7 +40,7 @@ func (scope ModelSwitchScope) batchKey(id string) idempotency.Key {
 
 func validModelSwitchTarget(target api.ModelSwitchRuntime) bool {
 	return validLocalRuntimeType(target.RuntimeType) && strings.TrimSpace(target.RuntimeModel) != "" && len(target.RuntimeModel) <= 120 &&
-		(target.ReasoningEffort == nil || isValidReasoningEffortToken(*target.ReasoningEffort))
+		(target.ReasoningEffort == nil || IsValidReasoningEffortToken(*target.ReasoningEffort))
 }
 
 // PreviewModelSwitch never locks for update or persists a selection. Only the
