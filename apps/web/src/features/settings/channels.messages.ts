@@ -3,7 +3,7 @@ import { defineMessages } from "@/i18n/messages";
 /** Settings › Channels: external messaging channels bridged to Another Me. */
 export const channelsMessages = defineMessages("channels", {
   title: "Channels",
-  localError: "Check this plugin and its Computer before reconnecting.",
+  localError: "Connection lost. Click Reconnect to pair again.",
   hint: "Each channel chats with Another Me in its own Room.",
   unavailable: "Server channels are unavailable in this deployment.",
   loadFailed: "Could not load channels. Refresh to try again.",
@@ -11,8 +11,12 @@ export const channelsMessages = defineMessages("channels", {
   allowedSender: "Only accepts messages from",
   copyId: "Copy",
   reconnectDescription: "Pair again to refresh this connection.",
+  reconnectOnComputerDescription: "Pair again on {computer}.",
   disconnect: "Disconnect",
   disconnectDescription: "Remove this chat from Another Me.",
+  disconnectConfirmTitle: "Disconnect {name}?",
+  disconnectConfirmDescription:
+    "You'll need to pair {name} again to reconnect.",
   disconnecting: "Disconnecting\u2026",
   statusConnected: "Connected",
   statusStarting: "Connecting\u2026",

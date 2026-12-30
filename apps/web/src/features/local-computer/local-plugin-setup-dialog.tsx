@@ -218,10 +218,20 @@ export function PluginSetupDialog({
         ...request,
         ...(reviewed ? { fingerprint: reviewed } : {}),
       });
+      if (request.clear_env_keys?.length) {
+        setDrafts((current) => {
+          const next = { ...current };
+          for (const key of request.clear_env_keys ?? []) delete next[key];
+          return next;
+        });
+        return;
+      }
       if (
         request.enabled &&
-        isStandaloneRuntime(plugin) &&
-        view.plugin.status === "authentication_required"
+        (view.plugin.status === "authentication_required" ||
+          view.plugin.channels?.some(
+            (channel) => channel.status === "authentication_required",
+          ))
       ) {
         setErrorMessage(authError);
         return;
@@ -321,9 +331,7 @@ export function PluginSetupDialog({
         }}
         placeholder={
           saved
-            ? spec.secret
-              ? "••••••••••••"
-              : t(computersMessages.acpSavedBadge)
+            ? t(computersMessages.acpReplaceValue)
             : (spec.placeholder ?? spec.key)
         }
         spellCheck={false}

@@ -62,7 +62,10 @@ function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
     const connectorError = plugin.connectors.some((c) => c.status === "error");
     if (plugin.status !== "error" || connectorError) return null;
   }
-  if (plugin.status === "authentication_required")
+  if (
+    plugin.status === "authentication_required" ||
+    plugin.channels?.some((c) => c.status === "authentication_required")
+  )
     // An account replaces the key, so ask for a key only where it is in use.
     return plugin.allowed_env.some(
       (field) =>
@@ -223,10 +226,12 @@ export function PluginDetails({
   const [searchParams] = useSearchParams();
   const [confirming, setConfirming] = useState(false);
   const issue = pluginIssue(plugin);
+  const hasChannels = Boolean(plugin.channels?.length);
   const canConfigure =
     Boolean(plugin.install) ||
     plugin.allowed_env.length > 0 ||
-    Boolean(plugin.docs_url) ||
+    Boolean(plugin.sign_in) ||
+    (!hasChannels && Boolean(plugin.docs_url)) ||
     (Boolean(plugin.install_hint) &&
       !plugin.connectors?.some((c) => c.authorization)) ||
     hasAcpRuntimeCapability(plugin);
@@ -291,6 +296,15 @@ export function PluginDetails({
                   : pluginsMessages.configureButton,
               )}
             </Button>
+          ) : hasChannels && plugin.docs_url ? (
+            <a
+              className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+              href={plugin.docs_url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t(pluginsMessages.setupGuide)}
+            </a>
           ) : null}
           <Button
             aria-label={t(pluginsMessages.uninstallAria, { name: plugin.name })}
@@ -444,7 +458,11 @@ export function PluginDetails({
               ? t(pluginsMessages.uninstallRecoveryNotice, {
                   path: `~/.linger/plugins/.removed-${plugin.id}-*/package`,
                 })
-              : t(pluginsMessages.uninstallNotice)}
+              : hasChannels
+                ? t(pluginsMessages.uninstallChannelNotice, {
+                    name: plugin.name,
+                  })
+                : t(pluginsMessages.uninstallNotice)}
           </p>
         </ModalDialog>
       ) : null}

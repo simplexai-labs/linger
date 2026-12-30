@@ -19,6 +19,7 @@ interface ViewProps {
   busy: boolean;
   error: string | undefined;
   onEdit: () => void;
+  onRefresh?: () => void;
   submit: (value: string) => Promise<boolean>;
 }
 
@@ -114,7 +115,7 @@ function PairingField({
       >
         {label}
       </label>
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         {select ? (
           <select
             id={id}
@@ -148,7 +149,7 @@ function PairingField({
           />
         )}
         <Button
-          className="px-3"
+          className="h-9 shrink-0 px-3"
           type="submit"
           tone="primary"
           size="compact"
@@ -172,11 +173,21 @@ function PairingField({
   );
 }
 
-export function ChannelPairingView({ session, ...actions }: ViewProps) {
+export function ChannelPairingView({
+  session,
+  onRefresh,
+  ...actions
+}: ViewProps) {
   const { name, busy, submit, error } = actions;
   const { language, t } = useTranslation();
   const parts = partsFor(session);
   const hasNotice = parts.some((p) => p.type === "notice");
+  const hasInteractive = parts.some(
+    (p) => p.type === "input" || p.type === "select" || p.type === "confirm",
+  );
+  const hasBlockingError =
+    !hasInteractive &&
+    parts.some((p) => p.type === "notice" && p.tone === "error");
   return (
     <>
       {parts.map((part, index) => {
@@ -269,6 +280,18 @@ export function ChannelPairingView({ session, ...actions }: ViewProps) {
               : messages.pairingWaitingScan,
           )}
         </p>
+      ) : null}
+      {hasBlockingError && onRefresh ? (
+        <Button
+          className="px-3"
+          disabled={busy}
+          onClick={onRefresh}
+          size="compact"
+          tone="primary"
+          type="button"
+        >
+          {t(messages.pairingRefresh)}
+        </Button>
       ) : null}
     </>
   );

@@ -23,6 +23,7 @@ import {
   resolveAgentPlugin,
 } from "@/features/local-computer/local-plugin";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { channelsQueryKey } from "@/features/rooms/channel-icon";
 import { MessageMarkdown } from "@/features/rooms/chat/message-markdown";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import {
@@ -1757,5 +1758,73 @@ it("keeps the parts that need no program usable before an install", async () => 
   // policy holds it back.
   fireEvent.click(screen.getByRole("switch", { name: "Enable Notes" }));
   await waitFor(() => expect(configure).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a setup guide link for docs-only channel plugins and cleans up bindings on uninstall", async () => {
+  const fixture = createTestTeamHubRuntime();
+  const { items } =
+    await fixture.client.listTenantLocalComputers("tenant-northstar");
+  const plugin: TeamHubLocalComputerPlugin = {
+    ...readyDshHarness,
+    id: "relay",
+    name: "Relay Chat",
+    source: "local",
+    docs_url: "https://docs.example.test/relay",
+    allowed_env: [],
+    configured_env_keys: [],
+    models: [],
+    capabilities: ["channel"],
+    channels: [
+      { id: "primary", name: "Relay Primary", status: "pairable" },
+      { id: "backup", name: "Relay Backup", status: "pairable" },
+    ],
+  };
+  let installed = [plugin];
+  const deletedProviders: string[] = [];
+  fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+    items: [{ ...items[0]!, status: "online", local_plugins: installed }],
+  }));
+  fixture.server.on(
+    "POST",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+    () => {
+      installed = [];
+      return {
+        computer_id: items[0]!.computer_id,
+        viewer_is_owner: true,
+        online: true,
+        plugin,
+      };
+    },
+  );
+  fixture.server.on("DELETE", "/v0/channels/{provider}", ({ params }) => {
+    const provider = params.provider ?? "";
+    deletedProviders.push(provider);
+    return provider.endsWith(".backup")
+      ? teamHubErrorResponse(404, "NOT_FOUND", "Already gone")
+      : {};
+  });
+
+  const { queryClient } = renderPlugins(fixture);
+  const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+  fireEvent.click(await screen.findByRole("link", { name: "Relay Chat" }));
+  expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+  const guide = screen.getByRole("link", { name: "Setup guide ↗" });
+  expect(guide).toHaveAttribute("href", "https://docs.example.test/relay");
+
+  fireEvent.click(screen.getByRole("button", { name: "Uninstall Relay Chat" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(
+    "This also disconnects Relay Chat from Channels. Reinstalling requires pairing again.",
+  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+  await waitFor(() =>
+    expect(deletedProviders).toEqual([
+      "plugin.relay.primary",
+      "plugin.relay.backup",
+    ]),
+  );
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: channelsQueryKey });
   expect(screen.queryByRole("alert")).toBeNull();
 });

@@ -38,7 +38,9 @@ import {
   localComputersQueryKey,
   localComputersQueryOptions,
 } from "@/features/local-computer/local-computer-queries";
+import { channelsQueryKey } from "@/features/rooms/channel-icon";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
+import { teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPlugin,
@@ -208,12 +210,17 @@ export function PluginsPage() {
     onSettled: async (result, _error, variables) => {
       if (
         typeof variables.action === "object" &&
-        "uninstall" in variables.action &&
-        hasMarket
-      )
-        await queryClient.invalidateQueries({
-          queryKey: ["plugin-marketplaces", thisComputerId],
-        });
+        "uninstall" in variables.action
+      ) {
+        if (hasMarket)
+          await queryClient.invalidateQueries({
+            queryKey: ["plugin-marketplaces", thisComputerId],
+          });
+        if (variables.plugin.channels?.length)
+          await queryClient.invalidateQueries({
+            queryKey: channelsQueryKey,
+          });
+      }
       if (!result) return invalidateInventory();
       await applyPluginConfigureView(queryClient, client, tenantId, result);
     },
@@ -221,7 +228,10 @@ export function PluginsPage() {
       plugin,
       action,
     }: {
-      plugin: Pick<TeamHubLocalComputerPlugin, "id" | "fingerprint">;
+      plugin: Pick<
+        TeamHubLocalComputerPlugin,
+        "id" | "fingerprint" | "channels"
+      >;
       action:
         | "retryCredentials"
         | { enabled: boolean }
@@ -248,6 +258,19 @@ export function PluginsPage() {
         return;
       }
       const result = await configure(action);
+      if ("uninstall" in action && plugin.channels?.length) {
+        await Promise.allSettled(
+          plugin.channels.map((channel) =>
+            teamHubDone(
+              client.api.DELETE("/v0/channels/{provider}", {
+                params: {
+                  path: { provider: `plugin.${plugin.id}.${channel.id}` },
+                },
+              }),
+            ),
+          ),
+        );
+      }
       // Only a local stdio connector can continue from enable into sign-in.
       if (
         "enabled" in action &&

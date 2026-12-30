@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -460,6 +461,23 @@ describe("ChannelsSettingsPage", () => {
       );
 
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "Disconnect WeChat?",
+    });
+    expect(confirmDialog).toHaveTextContent(
+      "You'll need to pair WeChat again to reconnect.",
+    );
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(api.DELETE).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: "Disconnect WeChat?" }),
+      ).getByRole("button", { name: "Disconnect" }),
+    );
     await waitFor(() =>
       expect(api.DELETE).toHaveBeenCalledWith("/v0/channels/{provider}", {
         params: { path: { provider: "wechat" } },
@@ -693,6 +711,95 @@ describe("ChannelsSettingsPage", () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
       expect(pollCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries 503 pairing starts, offers Try again for error notices, and shows computer reconnect copy", async () => {
+    vi.useFakeTimers();
+    try {
+      const err503 = new TeamHubError({
+        code: "UNAVAILABLE",
+        message: "Starting",
+        status: 503,
+      });
+      const notice = (id: string, label: string, tone?: string) => ({
+        data: {
+          pairing_id: id,
+          provider: "plugin.demo.chat",
+          status: "waiting_action",
+          challenge: {
+            type: "view",
+            components: [{ type: "notice", label, ...(tone ? { tone } : {}) }],
+          },
+        },
+      });
+      const api = {
+        GET: vi.fn(async () => ({
+          data: {
+            available: true,
+            supported_providers: [],
+            bindings: [
+              {
+                id: "imc_local",
+                provider: "plugin.demo.chat",
+                computer_id: "studio",
+                enabled: true,
+                runtime_status: "error",
+              },
+            ],
+          },
+        })),
+        POST: vi
+          .fn()
+          .mockRejectedValueOnce(err503)
+          .mockRejectedValueOnce(err503)
+          .mockResolvedValueOnce(
+            notice("pair_1", "Session rejected by provider.", "error"),
+          )
+          .mockResolvedValueOnce(notice("pair_2", "Ready to pair again.")),
+      };
+      const tick = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+
+      renderPage(api, "/t/test/settings/channels", [
+        {
+          computer_id: "studio",
+          display_name: "Studio Mac",
+          status: "online",
+          local_plugins: [
+            {
+              id: "demo",
+              source: "local",
+              enabled: true,
+              fingerprint: "fp-1",
+              channels: [{ id: "chat", name: "Demo Chat", status: "pairable" }],
+            },
+          ],
+        },
+      ]);
+      await tick(0);
+      expect(
+        screen.getByText("Connection lost. Click Reconnect to pair again."),
+      ).toBeVisible();
+      expect(screen.getByText("Pair again on Studio Mac.")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+      await tick(0);
+      expect(api.POST).toHaveBeenCalledTimes(1);
+      await tick(1_200);
+      expect(api.POST).toHaveBeenCalledTimes(2);
+      await tick(1_200);
+      expect(api.POST).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("Session rejected by provider.")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await tick(0);
+      expect(api.POST).toHaveBeenCalledTimes(4);
+      expect(screen.getByText("Ready to pair again.")).toBeVisible();
     } finally {
       vi.useRealTimers();
     }

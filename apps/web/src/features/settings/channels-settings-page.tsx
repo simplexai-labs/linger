@@ -29,6 +29,7 @@ import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { channelName } from "@/i18n/channel-name";
+import { commonMessages } from "@/i18n/common.messages";
 import { getLanguage } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -43,6 +44,23 @@ type IMChannelListResponse = components["schemas"]["IMChannelListResponse"];
 type IMChannelPairingSession = components["schemas"]["IMChannelPairingSession"];
 
 const PAIRING_POLL_INTERVAL_MS = 1_500;
+const PAIRING_START_RETRY_DELAY_MS = 1_200;
+const PAIRING_START_MAX_RETRIES = 2;
+
+function waitAbortable(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 interface PairingTarget {
   provider: string;
@@ -158,34 +176,49 @@ function ChannelPairingSessionBody({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    void teamHubData(
-      client.api.POST("/v0/channels/{provider}/pairings", {
-        params: {
-          path: { provider: target.provider },
-          ...(target.computerId
-            ? {
-                query: {
-                  computer_id: target.computerId,
-                  fingerprint: target.fingerprint,
-                  language: getLanguage(),
-                },
-              }
-            : {}),
-        },
-        signal: controller.signal,
-      }),
-    )
-      .then((next) => {
-        if (!active) return;
-        updateSession(next);
-        if (next.status === "confirmed") onConnectedRef.current();
-        setStarting(false);
-      })
-      .catch(() => {
-        if (!active) return;
-        setError(true);
-        setStarting(false);
-      });
+    const request = () =>
+      teamHubData(
+        client.api.POST("/v0/channels/{provider}/pairings", {
+          params: {
+            path: { provider: target.provider },
+            ...(target.computerId
+              ? {
+                  query: {
+                    computer_id: target.computerId,
+                    fingerprint: target.fingerprint,
+                    language: getLanguage(),
+                  },
+                }
+              : {}),
+          },
+          signal: controller.signal,
+        }),
+      );
+    void (async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const next = await request();
+          if (!active) return;
+          updateSession(next);
+          if (next.status === "confirmed") onConnectedRef.current();
+          setStarting(false);
+          return;
+        } catch (startError) {
+          if (!active || controller.signal.aborted) return;
+          if (
+            !(
+              startError instanceof TeamHubError && startError.status === 503
+            ) ||
+            attempt >= PAIRING_START_MAX_RETRIES
+          ) {
+            setError(true);
+            setStarting(false);
+            return;
+          }
+          await waitAbortable(PAIRING_START_RETRY_DELAY_MS, controller.signal);
+        }
+      }
+    })().catch(() => undefined);
     return () => {
       active = false;
       controller.abort();
@@ -350,6 +383,7 @@ function ChannelPairingSessionBody({
               : undefined
           }
           onEdit={() => setVerifyError(null)}
+          onRefresh={onRefresh}
           submit={submitVerification}
         />
       ) : null}
@@ -544,12 +578,15 @@ function PairedChannelCard({
             {t(channelsMessages.reconnect)}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {target.computerName ??
-              t(
-                target.pairingHint === "scan"
-                  ? scanPairingMessages.reconnectDescription
-                  : channelsMessages.reconnectDescription,
-              )}
+            {target.computerName
+              ? t(channelsMessages.reconnectOnComputerDescription, {
+                  computer: target.computerName,
+                })
+              : t(
+                  target.pairingHint === "scan"
+                    ? scanPairingMessages.reconnectDescription
+                    : channelsMessages.reconnectDescription,
+                )}
           </p>
         </div>
         <Button
@@ -646,6 +683,7 @@ export function ChannelsSettingsPage() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const [pairing, setPairing] = useState<PairingTarget>();
+  const [disconnectTarget, setDisconnectTarget] = useState<PairingTarget>();
   const { tenantId } = useParams();
   const { data: computers } = useQuery({
     ...localComputersQueryOptions(client, tenantId ?? ""),
@@ -831,7 +869,7 @@ export function ChannelsSettingsPage() {
                 }
                 loading={channelsQuery.isPending}
                 onConnect={() => setPairing(target)}
-                onDisconnect={() => disconnectMutation.mutate(provider)}
+                onDisconnect={() => setDisconnectTarget(target)}
                 onToggle={(enabled) =>
                   toggleMutation.mutate({ provider, enabled })
                 }
@@ -855,6 +893,45 @@ export function ChannelsSettingsPage() {
           onClose={() => setPairing(undefined)}
           onConnected={handleConnected}
         />
+      ) : null}
+
+      {disconnectTarget ? (
+        <ModalDialog
+          onClose={() => setDisconnectTarget(undefined)}
+          size="sm"
+          title={t(channelsMessages.disconnectConfirmTitle, {
+            name: disconnectTarget.name,
+          })}
+          footer={
+            <>
+              <Button
+                data-autofocus
+                data-voice-close
+                onClick={() => setDisconnectTarget(undefined)}
+              >
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                data-voice-risk="never"
+                disabled={busy}
+                onClick={() => {
+                  const { provider } = disconnectTarget;
+                  setDisconnectTarget(undefined);
+                  disconnectMutation.mutate(provider);
+                }}
+                tone="danger"
+              >
+                {t(channelsMessages.disconnect)}
+              </Button>
+            </>
+          }
+        >
+          <p className="px-5 py-3 text-sm text-muted-foreground">
+            {t(channelsMessages.disconnectConfirmDescription, {
+              name: disconnectTarget.name,
+            })}
+          </p>
+        </ModalDialog>
       ) : null}
     </main>
   );

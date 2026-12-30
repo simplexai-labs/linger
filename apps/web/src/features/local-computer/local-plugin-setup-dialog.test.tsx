@@ -664,7 +664,10 @@ describe("PluginSetupDialog", () => {
     const field = screen.getByLabelText("DeepSeek API key");
     expect(field).toHaveValue("");
     expect(field).toHaveAttribute("type", "password");
-    expect(field).toHaveAttribute("placeholder", "••••••••••••");
+    expect(field).toHaveAttribute(
+      "placeholder",
+      "Saved. Type to replace the saved value.",
+    );
     fireEvent.change(field, { target: { value: "draft" } });
     expect(
       screen.queryByRole("button", { name: "Remove DeepSeek API key" }),
@@ -775,5 +778,74 @@ describe("PluginSetupDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The plugin rejected these credentials.",
     );
+  });
+
+  it("stays open after clearing a saved env value and validates channel auth errors", async () => {
+    const channelPlugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      id: "chat-channel",
+      name: "Chat Channel",
+      source: "local",
+      capabilities: ["channel"],
+      status: "ready",
+      allowed_env: [
+        { key: "BOT_TOKEN", label: "Bot token", secret: true, required: true },
+      ],
+      configured_env_keys: ["BOT_TOKEN"],
+      channels: [{ id: "main", name: "Chat", status: "pairable" }],
+    };
+    const onSave = vi
+      .fn()
+      .mockResolvedValueOnce({
+        plugin: { ...channelPlugin, configured_env_keys: [] },
+      })
+      .mockResolvedValueOnce({
+        plugin: {
+          ...channelPlugin,
+          configured_env_keys: [],
+          status: "authentication_required",
+        },
+      });
+    const onClose = vi.fn();
+    const view = render(
+      <PluginSetupDialog
+        computer={sampleComputer([channelPlugin])}
+        plugin={channelPlugin}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove Bot token" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({
+        enabled: true,
+        clear_env_keys: ["BOT_TOKEN"],
+      }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Bot token")).toHaveValue("");
+
+    view.rerender(
+      <PluginSetupDialog
+        computer={sampleComputer([channelPlugin])}
+        plugin={{
+          ...channelPlugin,
+          enabled: false,
+          status: "disabled",
+          configured_env_keys: [],
+          channels: [
+            { id: "main", name: "Chat", status: "authentication_required" },
+          ],
+        }}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Bot token is required.",
+    );
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
