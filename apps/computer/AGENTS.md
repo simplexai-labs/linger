@@ -814,7 +814,13 @@
   never kills the Playwright child), following the global lock order
   `holdBrowserCalls -> browserLane -> holdBrowserFocus -> viewportCaptureSlot`
   and invalidating cached frames on `navGeneration` / tab close / owner
-  disconnect.
+  disconnect. macOS native desktop window observation routes through
+  `windowShareWatcher.captureFrame` (`LingerWindowShare.app` `capture_frame`
+  command in `apps/desktop/packaging/mac/linger-window-share.swift`), gated by
+  a cached binary capability probe (`binarySupportsCaptureFrame`) so older
+  Desktop Shells report `canObserveFrame: false`, bounded to 2 concurrent
+  captures with pre/post lock checks and a 10 s waiter recycle deadline, and
+  syncs mobile pause/resume state to `LingerWindowShare` via `setPaused`.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

@@ -319,6 +319,7 @@ jobs:
             -o "$RUNNER_TEMP/window-share/linger-window-share"
           chmod 0755 "$RUNNER_TEMP/window-share/linger-window-share"
           file "$RUNNER_TEMP/window-share/linger-window-share"
+          grep -aFq "linger-window-share-capture-frame-v1" "$RUNNER_TEMP/window-share/linger-window-share"
       # An unarchived artifact takes the file's name and ignores `name`, so
       # the download below asks for linger-window-share.
       - uses: actions/upload-artifact@v7

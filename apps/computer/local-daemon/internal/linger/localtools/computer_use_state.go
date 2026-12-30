@@ -594,3 +594,11 @@ func (m *Manager) handleWindowSharePauseToggled(paused bool) {
 		op.cuaOverlayMu.Unlock()
 	}
 }
+func (op *operation) syncWindowSharePaused(paused bool) {
+	if op == nil || op.manager == nil {
+		return
+	}
+	if watcher := op.manager.sharedWindowShareIfStarted(); watcher != nil {
+		watcher.setPaused(paused)
+	}
+}

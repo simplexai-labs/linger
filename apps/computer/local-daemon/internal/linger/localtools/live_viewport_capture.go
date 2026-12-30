@@ -41,7 +41,18 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 		}
 		return normalizeLiveViewportJPEG(raw, spec.MaxWidth, spec.Quality)
 	case liveViewportSourceDesktopWindow:
-		return nil, 0, 0, errors.New("viewport source capture unavailable")
+		if b.manager == nil || spec.WindowID == 0 {
+			return nil, 0, 0, errors.New("desktop window target unavailable")
+		}
+		watcher := b.manager.sharedWindowShare()
+		if watcher == nil {
+			return nil, 0, 0, errors.New("window capture helper unavailable")
+		}
+		raw, _, _, err := watcher.captureFrame(ctx, spec.WindowID, spec.PID, spec.MaxWidth, spec.Quality)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		return normalizeLiveViewportJPEG(raw, spec.MaxWidth, spec.Quality)
 	case liveViewportSourceUserChrome:
 		return captureUserChromeReadOnlyJPEG(ctx, op, snap.userChromeClient, spec)
 	default:

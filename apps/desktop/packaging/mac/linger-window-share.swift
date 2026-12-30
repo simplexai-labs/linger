@@ -7,6 +7,7 @@ import Darwin
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
+import ImageIO
 import QuartzCore
 import ScreenCaptureKit
 
@@ -16,6 +17,7 @@ import ScreenCaptureKit
 //   {"watch": 12345, "pid": 420, "app_name": "Notes", "bundle_id": "com.apple.Notes", "task_id": "linger-abc"}
 //   {"watch": 12345}
 //   {"activity": {"window_id": 12345, "task_id": "linger-abc", "kind": "click", "nx": 0.5, "ny": 0.5, "sx": 900, "sy": 600}}
+//   {"capture_frame": {"id": "req-1", "window_id": 12345, "pid": 420, "bundle_id": "com.google.Chrome", "max_width": 960, "quality": 70}}
 //   {"paused": true}
 //   {"pip_visible": true}
 //   {"stop": 12345}
@@ -28,6 +30,7 @@ import ScreenCaptureKit
 //   {"stopped": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
 //   {"pause_toggled": true, "paused": true, "window_id": 12345, "pid": 420}
 //   {"window_activated_by_user": 12345, "pid": 420}
+//   {"frame_result": {"id": "req-1", "width": 960, "height": 600, "jpeg_base64": "..."}}
 //
 // Holding an SCStream per controlled window displays macOS's native multi-window
 // ScreenCaptureKit indicator logo, popover previews, and native "Stop Sharing"
@@ -133,8 +136,39 @@ private func makeStreamConfiguration(for window: SCWindow, fps: Int32 = 15) -> S
 }
 
 @available(macOS 14.0, *)
+private actor CaptureConcurrencyLimiter {
+    private let maxConcurrent: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    func acquire() async {
+        if active < maxConcurrent {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if let next = waiters.first {
+            waiters.removeFirst()
+            next.resume()
+        } else if active > 0 {
+            active -= 1
+        }
+    }
+}
+
+@available(macOS 14.0, *)
 private final class WindowShareManager: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.heylinger.window-share")
+    private let captureLimiter = CaptureConcurrencyLimiter(maxConcurrent: 2)
     private let sampleQueue = DispatchQueue(label: "com.heylinger.window-share.samples", qos: .utility)
     private var streamsByWindowID: [UInt32: ActiveWindow] = [:]
     private var windowsByTask: [String: Set<UInt32>] = [:]
@@ -199,6 +233,102 @@ private final class WindowShareManager: @unchecked Sendable {
 
     func setPiPVisible(_ visible: Bool) {
         pipController?.setVisible(visible)
+    }
+
+    func captureFrame(id: String, windowID: UInt32, pid: Int, maxWidth: Int, quality: Int) {
+        let clampedMaxWidth = max(240, min(1280, maxWidth > 0 ? maxWidth : 960))
+        let clampedQuality = max(30, min(90, quality > 0 ? quality : 70))
+        let maxJPEGBytes = 2 * 1024 * 1024
+        guard windowID != 0 else {
+            emitJSON(["frame_result": ["id": id, "error": "window_id_required"]])
+            return
+        }
+        let limiter = captureLimiter
+        Task {
+            await limiter.acquire()
+            defer { Task { await limiter.release() } }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(
+                    false,
+                    onScreenWindowsOnly: false
+                )
+                guard let window = content.windows.first(where: { win in
+                    guard win.windowID == windowID else { return false }
+                    if pid > 0 {
+                        return Int(win.owningApplication?.processID ?? 0) == pid
+                    }
+                    return true
+                }) else {
+                    emitJSON(["frame_result": ["id": id, "error": "window_not_found"]])
+                    return
+                }
+                let filter = SCContentFilter(desktopIndependentWindow: window)
+                let config = SCStreamConfiguration()
+                config.showsCursor = false
+                config.shouldBeOpaque = false
+                config.ignoreShadowsSingleWindow = true
+                config.scalesToFit = true
+                let rawW = max(window.frame.width, 1.0) * 2.0
+                let rawH = max(window.frame.height, 1.0) * 2.0
+                var scale = rawW > Double(clampedMaxWidth) ? (Double(clampedMaxWidth) / rawW) : 1.0
+                let maxHeight = Double(clampedMaxWidth * 2)
+                if rawH * scale > maxHeight {
+                    scale = min(scale, maxHeight / rawH)
+                }
+                let outW = max(2, (Int((rawW * scale).rounded()) / 2) * 2)
+                let outH = max(2, (Int((rawH * scale).rounded()) / 2) * 2)
+                config.width = outW
+                config.height = outH
+
+                let cgImage = try await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: config
+                )
+                var encodedData: Data?
+                var lastEncodeFailed = false
+                let qualitySteps = [clampedQuality, min(clampedQuality, 55), 40]
+                for stepQuality in qualitySteps {
+                    let mutableData = NSMutableData()
+                    guard let dest = CGImageDestinationCreateWithData(
+                        mutableData,
+                        "public.jpeg" as CFString,
+                        1,
+                        nil
+                    ) else {
+                        emitJSON(["frame_result": ["id": id, "error": "jpeg_encoder_unavailable"]])
+                        return
+                    }
+                    let options: [CFString: Any] = [
+                        kCGImageDestinationLossyCompressionQuality: Double(stepQuality) / 100.0,
+                    ]
+                    CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+                    guard CGImageDestinationFinalize(dest) else {
+                        lastEncodeFailed = true
+                        continue
+                    }
+                    lastEncodeFailed = false
+                    let candidate = mutableData as Data
+                    if candidate.count <= maxJPEGBytes {
+                        encodedData = candidate
+                        break
+                    }
+                }
+                guard let jpegData = encodedData else {
+                    emitJSON(["frame_result": ["id": id, "error": lastEncodeFailed ? "jpeg_encode_failed" : "frame_too_large"]])
+                    return
+                }
+                emitJSON([
+                    "frame_result": [
+                        "id": id,
+                        "width": cgImage.width,
+                        "height": cgImage.height,
+                        "jpeg_base64": jpegData.base64EncodedString(),
+                    ],
+                ])
+            } catch {
+                emitJSON(["frame_result": ["id": id, "error": "capture_failed"]])
+            }
+        }
     }
 
     private func updateFrameRates(activeWindowID: UInt32, visible: Bool) {
@@ -1620,9 +1750,15 @@ private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, set
     return released == EX_OK ? result : released
 }
 
+private let windowShareCaptureFrameCapabilityMarker = "linger-window-share-capture-frame-v1"
+
 @main
 enum LingerWindowShareMain {
     static func main() {
+        if CommandLine.arguments.dropFirst().contains("--capabilities") {
+            print(windowShareCaptureFrameCapabilityMarker)
+            exit(0)
+        }
         if let mode = CommandLine.arguments.dropFirst().first, mode == "--keep-online" || mode == "--restore-power" {
             exit(holdClosedLid(restoreOnly: mode == "--restore-power"))
         }
@@ -1670,6 +1806,20 @@ enum LingerWindowShareMain {
                         let sx = (activity["sx"] as? NSNumber)?.doubleValue
                         let sy = (activity["sy"] as? NSNumber)?.doubleValue
                         manager.handleActivity(taskID: taskID, windowID: rawWID.uint32Value, nx: nx, ny: ny, sx: sx, sy: sy)
+                    } else if let capture = object["capture_frame"] as? [String: Any],
+                              let reqID = capture["id"] as? String,
+                              !reqID.isEmpty {
+                        let wid = (capture["window_id"] as? NSNumber)?.uint32Value ?? 0
+                        let pid = (capture["pid"] as? NSNumber)?.intValue ?? 0
+                        let maxWidth = (capture["max_width"] as? NSNumber)?.intValue ?? 960
+                        let quality = (capture["quality"] as? NSNumber)?.intValue ?? 70
+                        manager.captureFrame(
+                            id: reqID,
+                            windowID: wid,
+                            pid: pid,
+                            maxWidth: maxWidth,
+                            quality: quality
+                        )
                     } else if let paused = object["paused"] as? Bool {
                         manager.setPaused(paused)
                     } else if let visible = object["pip_visible"] as? Bool {
