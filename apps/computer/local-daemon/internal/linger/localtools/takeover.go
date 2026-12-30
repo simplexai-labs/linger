@@ -49,6 +49,7 @@ type takeoverBridge struct {
 	lifecycleCh              chan struct{}
 	ended                    []takeoverEndedEvent
 	beforeUserChromeHoldWait func()
+	testBeforeOpLock         func()
 }
 
 type takeoverRun struct {
@@ -123,6 +124,14 @@ type handoffPage interface {
 	validate(context.Context) error
 }
 
+// continuousKeyboardPage is optionally implemented by pages that can verify
+// after a keyboard action that the same editable control still holds focus
+// inside an unchanged viewport, allowing consecutive keystrokes without a full
+// screenshot round-trip.
+type continuousKeyboardPage interface {
+	keyInputKeepFocus(ctx context.Context, action, text string) (focus string, keepReady bool, err error)
+}
+
 type takeoverFrame struct {
 	Image   []byte `json:"image"`
 	Width   int    `json:"width"`
@@ -131,8 +140,19 @@ type takeoverFrame struct {
 	Version uint64 `json:"version"`
 }
 
+type takeoverInputResult struct {
+	Focus   string `json:"focus,omitempty"`
+	Version uint64 `json:"version,omitempty"`
+}
+
+// Lock ordering invariant: whenever both handoff.opMu and takeoverBridge.mu are
+// needed, ALWAYS acquire handoff.opMu BEFORE takeoverBridge.mu. Never hold
+// takeoverBridge.mu across blocking CDP or browser I/O.
 type handoff struct {
+	opMu                     sync.Mutex
 	ctx                      context.Context
+	opCtx                    context.Context
+	opCancel                 context.CancelFunc
 	run                      takeoverRun
 	id, origin, kind, status string
 	expires                  time.Time
@@ -147,6 +167,7 @@ type handoff struct {
 	digest                   [32]byte
 	focus                    string
 	ready                    bool
+	keyReady                 bool
 	sessionID                string
 	appName                  string
 	bundleID                 string
@@ -159,6 +180,16 @@ type handoff struct {
 	coverETag                string
 }
 
+func (h *handoff) workBase() context.Context {
+	if h != nil && h.opCtx != nil {
+		return h.opCtx
+	}
+	if h != nil && h.ctx != nil {
+		return h.ctx
+	}
+	return context.Background()
+}
+
 func (h *handoff) effectiveSource() string {
 	if h != nil && h.source != "" {
 		return h.source
@@ -168,21 +199,6 @@ func (h *handoff) effectiveSource() string {
 
 func (h *handoff) allowsInteractiveControl() bool {
 	return h != nil && !h.nonInteractive
-}
-func (h *handoff) validate(ctx context.Context) error {
-	if h == nil {
-		return errTakeoverPageLost
-	}
-	if h.page != nil {
-		return h.page.validate(ctx)
-	}
-	if h.validateFn != nil {
-		return h.validateFn(ctx)
-	}
-	if h.allowsInteractiveControl() {
-		return errTakeoverPageLost
-	}
-	return nil
 }
 
 func startTakeover(path, secret string) (*takeoverBridge, error) {
@@ -272,6 +288,9 @@ func (h *handoff) finish(state string) {
 	h.clear()
 	h.page = nil
 	h.validateFn = nil
+	if h.opCancel != nil {
+		h.opCancel()
+	}
 	close(h.done)
 }
 func (h *handoff) clear() {
@@ -282,6 +301,7 @@ func (h *handoff) clear() {
 	h.lease, h.phone, h.session = "", "", ""
 	h.focus = ""
 	h.ready = false
+	h.keyReady = false
 }
 
 func (b *takeoverBridge) revalidatePending() {
@@ -289,9 +309,23 @@ func (b *takeoverBridge) revalidatePending() {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if h := b.current; h != nil && h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
-		b.finishHandoffLocked(h, "lost", false)
+	h := b.current
+	if h == nil || h.status != "pending" || h.allowsInteractiveControl() || h.validateFn == nil {
+		b.mu.Unlock()
+		return
+	}
+	validateFn := h.validateFn
+	baseCtx := h.workBase()
+	b.mu.Unlock()
+
+	h.opMu.Lock()
+	defer h.opMu.Unlock()
+	if validateFn(baseCtx) != nil {
+		b.mu.Lock()
+		if h.status == "pending" {
+			b.finishHandoffLocked(h, "lost", false)
+		}
+		b.mu.Unlock()
 	}
 }
 
@@ -402,9 +436,13 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	if bundleID == "" {
 		bundleID = "com.google.Chrome"
 	}
+	handoffCtx, handoffCancel := context.WithCancel(wait)
+	defer handoffCancel()
 	h := &handoff{
 		desktop:     op.manager.lane(desktopLane),
 		ctx:         wait,
+		opCtx:       handoffCtx,
+		opCancel:    handoffCancel,
 		run:         run,
 		id:          rand.Text(),
 		origin:      p.origin,
@@ -438,6 +476,10 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	b.finishHandoffLocked(h, "expired", stoppedByUser)
 	state := h.status
 	b.mu.Unlock()
+	// Drain any in-flight page operation before returning the tab to the Agent
+	// or closing the takeover CDP session.
+	h.opMu.Lock()
+	h.opMu.Unlock()
 	text := "Browser takeover ended without a confirmed return. Stop here. Do not inspect, reopen or act on this page."
 	op.mu.Lock()
 	if state == "returned" {
@@ -490,21 +532,31 @@ func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDon
 				lastBeat = now
 			}
 			b.mu.Lock()
-			if h.status == "controlled" {
-				h.releaseInactive(now)
-				switch h.status {
-				case "pending":
-					b.notifyPending()
-					b.notifyLifecycleLocked()
-				case "lost":
-					b.recordEndedLocked(h, false)
-				}
-			} else if h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
-				b.finishHandoffLocked(h, "lost", false)
-				b.mu.Unlock()
-				return false
-			}
+			needRelease := h.status == "controlled" && h.isInactiveLocked(now)
+			needValidate := h.status == "pending" && !h.allowsInteractiveControl() && h.validateFn != nil
+			validateFn := h.validateFn
+			baseCtx := h.workBase()
 			b.mu.Unlock()
+			if needRelease {
+				if h.opMu.TryLock() {
+					b.releaseInactiveWithOpLock(h)
+					h.opMu.Unlock()
+				}
+			} else if needValidate {
+				if h.opMu.TryLock() {
+					err := validateFn(baseCtx)
+					if err != nil {
+						b.mu.Lock()
+						if h.status == "pending" {
+							b.finishHandoffLocked(h, "lost", false)
+						}
+						b.mu.Unlock()
+						h.opMu.Unlock()
+						return false
+					}
+					h.opMu.Unlock()
+				}
+			}
 		}
 	}
 }
@@ -514,17 +566,61 @@ type phoneViewport interface {
 	restoreViewport(context.Context) error
 }
 
-func (h *handoff) releaseInactive(now time.Time) {
-	if h.status == "controlled" && (now.Sub(h.last) >= phoneConnectionLimit || now.Sub(h.lastInput) >= phoneIdleLimit) {
-		ctx, cancel := context.WithTimeout(h.ctx, 3*time.Second)
-		defer cancel()
-		if p, ok := h.page.(phoneViewport); ok && p.restoreViewport(ctx) != nil {
-			h.finish("lost")
-			return
-		}
-		h.clear()
-		h.status = "pending"
+func (h *handoff) isInactiveLocked(now time.Time) bool {
+	return h.status == "controlled" && (now.Sub(h.last) >= phoneConnectionLimit || now.Sub(h.lastInput) >= phoneIdleLimit)
+}
+
+// releaseInactiveWithOpLock releases an idle/disconnected phone lease while
+// holding h.opMu (and NOT b.mu) so viewport restoration never blocks b.mu.
+// It samples time.Now() fresh before and after restoreViewport and caps the
+// restore deadline to h.expires so crossing h.expires always settles "expired".
+func (b *takeoverBridge) releaseInactiveWithOpLock(h *handoff) {
+	b.mu.Lock()
+	now := time.Now()
+	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
+		return
 	}
+	if !h.isInactiveLocked(now) {
+		b.mu.Unlock()
+		return
+	}
+	page := h.page
+	lease := h.lease
+	baseCtx := h.workBase()
+	expires := h.expires
+	b.mu.Unlock()
+
+	var restoreErr error
+	if p, ok := page.(phoneViewport); ok {
+		restoreDeadline := now.Add(3 * time.Second)
+		if expires.Before(restoreDeadline) {
+			restoreDeadline = expires
+		}
+		ctx, cancel := context.WithDeadline(baseCtx, restoreDeadline)
+		restoreErr = p.restoreViewport(ctx)
+		cancel()
+	}
+
+	b.mu.Lock()
+	now = time.Now()
+	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
+		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
+		return
+	}
+	if h.status == "controlled" && h.lease == lease {
+		if restoreErr != nil {
+			b.finishHandoffLocked(h, "lost", false)
+		} else {
+			h.clear()
+			h.status = "pending"
+			b.notifyPending()
+			b.notifyLifecycleLocked()
+		}
+	}
+	b.mu.Unlock()
 }
 
 // Called with mu held. A single broadcast wakes all current waiters,
@@ -603,9 +699,7 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		b.mu.Lock()
-		snap := b.lifecycleSnapshotLocked(prevSeq, hasPrev)
-		b.mu.Unlock()
+		snap := b.lifecycleSnapshot(prevSeq, hasPrev)
 		_ = json.NewEncoder(w).Encode(snap)
 		return
 	}
@@ -651,196 +745,71 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, int) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	h := b.current
+	var matched *handoff
+	var task string
 	if h != nil {
 		for _, run := range req.Runs {
-			task := run.TaskID
+			candidateTask := run.TaskID
 			run.TaskID = ""
 			run.AgentActorID = ""
 			if run == h.run {
-				wasActive := h.status == "pending" || h.status == "controlled"
-				wasControlled := h.status == "controlled"
-				result, code := h.apply(ctx, req, task)
-				if wasControlled && h.status == "pending" {
-					b.notifyPending()
-					b.notifyLifecycleLocked()
-				}
-				if wasActive && h.status != "pending" && h.status != "controlled" {
-					b.recordEndedLocked(h, false)
-				}
-				return result, code
+				matched = h
+				task = candidateTask
+				break
 			}
 		}
 	}
+	if matched == nil {
+		b.mu.Unlock()
+		if req.Command == nil {
+			return map[string]any{"takeover": nil}, 200
+		}
+		return nil, 403
+	}
 	if req.Command == nil {
-		return map[string]any{"takeover": nil}, 200
-	}
-	return nil, 403
-}
-
-func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (any, int) {
-	now := time.Now()
-	if h.ctx.Err() != nil || !now.Before(h.expires) {
-		h.finish("expired")
-	}
-	h.releaseInactive(now)
-	c := r.Command
-	if c == nil {
-		if !h.allowsInteractiveControl() {
+		now := time.Now()
+		if matched.ctx != nil && (matched.ctx.Err() != nil || !now.Before(matched.expires)) {
+			b.finishHandoffLocked(matched, "expired", false)
+		}
+		if matched.isInactiveLocked(now) {
+			b.mu.Unlock()
+			matched.opMu.Lock()
+			b.releaseInactiveWithOpLock(matched)
+			matched.opMu.Unlock()
+			b.mu.Lock()
+			now = time.Now()
+			if matched.ctx != nil && (matched.ctx.Err() != nil || !now.Before(matched.expires)) {
+				b.finishHandoffLocked(matched, "expired", false)
+			}
+		}
+		if !matched.allowsInteractiveControl() {
+			b.mu.Unlock()
 			return map[string]any{"takeover": nil}, 200
 		}
 		state := map[string]any{
-			"id":        h.id,
-			"kind":      h.kind,
-			"origin":    h.origin,
-			"status":    h.status,
-			"expiresAt": h.expires.UTC(),
+			"id":        matched.id,
+			"kind":      matched.kind,
+			"origin":    matched.origin,
+			"status":    matched.status,
+			"expiresAt": matched.expires.UTC(),
 		}
-		if r.includeHasCover {
-			state["hasCover"] = len(h.coverJPEG) > 0
+		if req.includeHasCover {
+			state["hasCover"] = len(matched.coverJPEG) > 0
 		}
 		if task != "" {
 			state["taskId"] = task
 		}
+		b.mu.Unlock()
 		return map[string]any{"takeover": state}, 200
 	}
-	if r.ID != h.id || (h.allowsInteractiveControl() && h.page == nil) {
-		return nil, 410
+	beforeLock := b.testBeforeOpLock
+	b.mu.Unlock()
+	if beforeLock != nil {
+		beforeLock()
 	}
-	if ctx.Err() != nil {
-		return nil, 409
-	}
-	// Once dispatched, finish against the original tab even if the phone
-	// switches routes. A lost HTTP receipt must never cause a replay.
-	deadline := now.Add(8 * time.Second)
-	if h.expires.Before(deadline) {
-		deadline = h.expires
-	}
-	work, cancel := context.WithDeadline(h.ctx, deadline)
-	defer cancel()
-	if c.Action == "claim" {
-		if !h.allowsInteractiveControl() {
-			return nil, 409
-		}
-		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
-			return nil, 409
-		}
-		if !h.hasDesktop && h.desktop != nil {
-			select {
-			case h.desktop <- struct{}{}:
-				h.hasDesktop = true
-			default:
-				return nil, 409
-			}
-		}
-		if h.page.validate(work) != nil {
-			h.finish("lost")
-			return nil, 410
-		}
-		if p, ok := h.page.(phoneViewport); ok && h.status != "controlled" && p.setPhoneViewport(work) != nil {
-			h.finish("lost")
-			return nil, 410
-		}
-		h.lastInput = now
-		h.phone, h.session, h.lease, h.last, h.status, h.ready = r.PhoneID, r.SessionID, rand.Text(), now, "controlled", false
-		return map[string]string{"lease": h.lease}, 200
-	}
-	// Lease-less return or cancel settles a pending takeover directly from the
-	// inline chat card without claiming or resizing the desktop tab.
-	if (c.Action == "return" || c.Action == "cancel") && c.Lease == "" {
-		if h.status == "controlled" {
-			return nil, 409
-		}
-		if h.status != "pending" {
-			return nil, 410
-		}
-		if c.Action == "return" {
-			if err := h.validate(work); err != nil {
-				if errors.Is(err, errTakeoverStale) {
-					return nil, 409
-				}
-				h.finish("lost")
-				return nil, 410
-			}
-			h.finish("returned")
-		} else {
-			h.finish("cancelled")
-		}
-		return struct{}{}, 200
-	}
-	if h.status != "controlled" || r.PhoneID != h.phone || r.SessionID != h.session || c.Lease != h.lease {
-		return nil, 403
-	}
-	h.last = now
-	var err error
-	if c.Action == "release" || c.Action == "return" || c.Action == "cancel" {
-		if p, ok := h.page.(phoneViewport); ok && p.restoreViewport(work) != nil {
-			h.finish("lost")
-			return nil, 410
-		}
-	}
-	switch c.Action {
-	case "release":
-		h.clear()
-		h.status = "pending"
-	case "return":
-		if err = h.page.validate(work); err == nil {
-			h.finish("returned")
-		}
-	case "cancel":
-		h.finish("cancelled")
-	case "frame":
-		wasReady := h.ready
-		h.ready = false
-		var frame takeoverFrame
-		frame, err = h.page.frame(work)
-		if err == nil {
-			sum := sha256.Sum256(frame.Image)
-			if !wasReady || sum != h.digest || frame.Focus != h.focus {
-				h.version++
-				h.digest, h.focus = sum, frame.Focus
-			}
-			h.ready = true
-			frame.Version = h.version
-			return frame, 200
-		}
-	default:
-		if !h.ready || c.Version != h.version {
-			return nil, 409
-		}
-		var x, y, tx, ty float64
-		switch c.Action {
-		case "scroll", "drag", "tap":
-			if c.X == nil || c.Y == nil {
-				return nil, 400
-			}
-			x, y = *c.X, *c.Y
-			if c.Action != "tap" {
-				if c.ToX == nil || c.ToY == nil {
-					return nil, 400
-				}
-				tx, ty = *c.ToX, *c.ToY
-			}
-		case "enter", "backspace":
-		case "text":
-			if len(c.Text) == 0 || len(c.Text) > 1024 {
-				return nil, 400
-			}
-		default:
-			return nil, 400
-		}
-		// Consume before dispatch, including when the reply is lost.
-		h.ready = false
-		h.lastInput = now
-		err = h.page.input(work, c.Action, x, y, tx, ty, c.Text)
-	}
-	if errors.Is(err, errTakeoverStale) {
-		return nil, 409
-	}
-	if err != nil {
-		h.finish("lost")
-		return nil, 410
-	}
-	return struct{}{}, 200
+
+	matched.opMu.Lock()
+	defer matched.opMu.Unlock()
+	return b.applyWithOpLock(ctx, matched, req)
 }

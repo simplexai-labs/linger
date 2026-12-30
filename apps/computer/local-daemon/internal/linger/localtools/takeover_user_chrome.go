@@ -130,8 +130,12 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 	if bundleID == "" {
 		bundleID = "com.google.Chrome"
 	}
+	handoffCtx, handoffCancel := context.WithCancel(wait)
+	defer handoffCancel()
 	h := &handoff{
 		ctx:            wait,
+		opCtx:          handoffCtx,
+		opCancel:       handoffCancel,
 		run:            run,
 		id:             rand.Text(),
 		origin:         origin,
@@ -177,6 +181,8 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 	b.finishHandoffLocked(h, "expired", stoppedByUser)
 	state := h.status
 	b.mu.Unlock()
+	h.opMu.Lock()
+	h.opMu.Unlock()
 	text := "Browser takeover ended without a confirmed return. Stop here. Do not inspect, reopen or act on this page."
 	op.mu.Lock()
 	if state == "returned" {
