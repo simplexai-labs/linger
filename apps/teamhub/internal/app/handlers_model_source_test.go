@@ -249,6 +249,23 @@ func TestWriteModelSourceFailureClassifiesTimeoutsCancelsAndRedactsAllowedMessag
 	}
 }
 
+func TestScrubComputerMessageRedactsModelScopeTokensOnly(t *testing.T) {
+	for _, token := range []string{
+		"ms-1a2b3c4d-5e6f-4789-abcd-ef0123456789",
+		"ms-0123456789abcdefghij",
+		"ms_0123456789abcdefghij",
+	} {
+		if got := scrubComputerMessage("refused " + token + ": retry"); got != "refused [REDACTED]: retry" {
+			t.Errorf("token not redacted: %q", got)
+		}
+	}
+	for _, name := range []string{"ms-playwright-mcp-browser-cache", "ms_some_ordinary_identifier"} {
+		if got := scrubComputerMessage(name); got != name {
+			t.Errorf("changed ordinary name %q to %q", name, got)
+		}
+	}
+}
+
 func TestModelSourceRejectsCloudSelectorForPrivateServer(t *testing.T) {
 	req := httpapi.ModelSourceSwitchRequest{Mode: "byok", SelfHosted: &httpapi.ByokInput{ModelId: "org/private"}}
 	status := nodeservicesinternal.ModelSourceStatus{Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/org/private", SelfHosted: &nodeservicesinternal.SelfHostedStatus{Active: true, Endpoint: nodeservicesinternal.ByokSummary{ModelId: new("org/private")}}}

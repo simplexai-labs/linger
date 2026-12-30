@@ -357,7 +357,7 @@ activity` past the recent block limit rather than pinning permanently; only
   confirmation dialog via `useBlocker`), groups sibling quantizations of
   the same logical model (preferring `localmodels`'s structured `group_id` and
   falling back to `source_url`) into one card showing the host's best version,
-  deduplicates `Model Market` against already-installed custom/imported models,
+  never hides a `Model Market` entry that shares a name with an added model,
   and splits the library into `My Models` (loaded, loading, standby, failed
   load), the `Model Market` (downloadable, downloading, stopped downloads, and
   models only short of disk space), and a collapsed `Too large for this
