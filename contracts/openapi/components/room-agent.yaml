@@ -135,6 +135,23 @@ components:
           type: string
           minLength: 1
           maxLength: 120
+    TurnSteering:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum:
+            [
+              immediate,
+              tool_boundary,
+              background_wake,
+              next_tool_boundary,
+              unavailable,
+            ]
+        reason:
+          type: string
     RoomRunStatus:
       type: object
       additionalProperties: false
@@ -150,6 +167,8 @@ components:
           updated_at,
         ]
       properties:
+        steering:
+          $ref: "#/components/schemas/TurnSteering"
         run_id:
           $ref: "./common.yaml#/components/schemas/Id"
         room_id:

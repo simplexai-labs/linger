@@ -61,7 +61,12 @@ WITH event AS (
     RETURNING room_seq
 ), published AS (
     UPDATE messages
-    SET room_seq=$4::bigint, mentioned_actor_ids=$8::text[]
+    SET room_seq=$4::bigint, mentioned_actor_ids=CASE
+      WHEN message_kind='conversation' AND card_context_message_id IS NULL THEN
+        coalesce((SELECT ARRAY[chat.agent_actor_id] FROM agent_chats chat
+          WHERE chat.room_id=collaboration_membership_room_id(messages.room_id)
+            AND chat.human_actor_id=messages.author_actor_id),$8::text[])
+      ELSE $8::text[] END
     WHERE id=$6::text AND tenant_id=$2::text
       AND room_id=$3::text AND room_seq IS NULL
     RETURNING id

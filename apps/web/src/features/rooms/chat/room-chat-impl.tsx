@@ -11,6 +11,7 @@ import { MessageVoiceSelectionControl } from "./voice-mode/message-voice-selecti
 import { useRoomChatData } from "./use-room-chat-data";
 import { useRoomChatConversationState } from "./use-room-chat-conversation-state";
 import { useRoomChatTimelineActions } from "./use-room-chat-timeline-actions";
+import { AgentChatTools } from "./agent-chat-tools";
 import { RoomChatTimelineSection } from "./room-chat-timeline-section";
 import { RoomChatComposerSection } from "./room-chat-composer-section";
 
@@ -51,7 +52,13 @@ export function RoomChatImpl() {
         testId="room-chat-file-drop-target"
         title={t(composerMessages.dropFilesTitle)}
       >
-        <RoomChatTimelineSection actions={actions} data={data} state={state} />
+        <AgentChatTools data={data}>
+          <RoomChatTimelineSection
+            actions={actions}
+            data={data}
+            state={state}
+          />
+        </AgentChatTools>
         {forwardMessage ? (
           <MessageForwardDialog
             client={client}

@@ -71,7 +71,9 @@ export function projectDirectPeerState(
 
   return {
     scopeId: `${room.tenant_id}:${room.id}`,
-    deleted: room.kind === "direct" && room.direct_peer_active === false,
+    deleted:
+      (room.kind === "direct" || Boolean(room.session_kind)) &&
+      room.direct_peer_active === false,
     directoryUnavailable:
       room.kind === "direct" &&
       room.direct_peer?.kind === "agent" &&

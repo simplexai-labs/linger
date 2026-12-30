@@ -74,6 +74,24 @@ func (e AgentChangeDecisionViewAction) Valid() bool {
 	}
 }
 
+// Defines values for AgentChatKind.
+const (
+	Fork AgentChatKind = "fork"
+	Side AgentChatKind = "side"
+)
+
+// Valid indicates whether the value is a known member of the AgentChatKind enum.
+func (e AgentChatKind) Valid() bool {
+	switch e {
+	case Fork:
+		return true
+	case Side:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentNoticeFieldChangeField.
 const (
 	AgentNoticeFieldDescription AgentNoticeFieldChangeField = "description"
@@ -2071,19 +2089,19 @@ func (e ExternalConnectionStatus) Valid() bool {
 
 // Defines values for ExternalConnectionWritePolicy.
 const (
-	AlwaysAllow ExternalConnectionWritePolicy = "always_allow"
-	AlwaysAsk   ExternalConnectionWritePolicy = "always_ask"
-	Auto        ExternalConnectionWritePolicy = "auto"
+	ExternalConnectionWritePolicyAlwaysAllow ExternalConnectionWritePolicy = "always_allow"
+	ExternalConnectionWritePolicyAlwaysAsk   ExternalConnectionWritePolicy = "always_ask"
+	ExternalConnectionWritePolicyAuto        ExternalConnectionWritePolicy = "auto"
 )
 
 // Valid indicates whether the value is a known member of the ExternalConnectionWritePolicy enum.
 func (e ExternalConnectionWritePolicy) Valid() bool {
 	switch e {
-	case AlwaysAllow:
+	case ExternalConnectionWritePolicyAlwaysAllow:
 		return true
-	case AlwaysAsk:
+	case ExternalConnectionWritePolicyAlwaysAsk:
 		return true
-	case Auto:
+	case ExternalConnectionWritePolicyAuto:
 		return true
 	default:
 		return false
@@ -5285,6 +5303,69 @@ func (e MessageActivityRedactedFieldReason) Valid() bool {
 	}
 }
 
+// Defines values for MessageCreateRequestDeliveryMode.
+const (
+	MessageCreateRequestDeliveryModeAuto  MessageCreateRequestDeliveryMode = "auto"
+	MessageCreateRequestDeliveryModeQueue MessageCreateRequestDeliveryMode = "queue"
+	MessageCreateRequestDeliveryModeSteer MessageCreateRequestDeliveryMode = "steer"
+)
+
+// Valid indicates whether the value is a known member of the MessageCreateRequestDeliveryMode enum.
+func (e MessageCreateRequestDeliveryMode) Valid() bool {
+	switch e {
+	case MessageCreateRequestDeliveryModeAuto:
+		return true
+	case MessageCreateRequestDeliveryModeQueue:
+		return true
+	case MessageCreateRequestDeliveryModeSteer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageDeliveryMode.
+const (
+	Queue MessageDeliveryMode = "queue"
+	Steer MessageDeliveryMode = "steer"
+)
+
+// Valid indicates whether the value is a known member of the MessageDeliveryMode enum.
+func (e MessageDeliveryMode) Valid() bool {
+	switch e {
+	case Queue:
+		return true
+	case Steer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageDeliveryStatus.
+const (
+	MessageDeliveryStatusApplied   MessageDeliveryStatus = "applied"
+	MessageDeliveryStatusQueued    MessageDeliveryStatus = "queued"
+	MessageDeliveryStatusSteering  MessageDeliveryStatus = "steering"
+	MessageDeliveryStatusUncertain MessageDeliveryStatus = "uncertain"
+)
+
+// Valid indicates whether the value is a known member of the MessageDeliveryStatus enum.
+func (e MessageDeliveryStatus) Valid() bool {
+	switch e {
+	case MessageDeliveryStatusApplied:
+		return true
+	case MessageDeliveryStatusQueued:
+		return true
+	case MessageDeliveryStatusSteering:
+		return true
+	case MessageDeliveryStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageForwardTargetKind.
 const (
 	MessageForwardTargetKindAgent MessageForwardTargetKind = "agent"
@@ -6694,19 +6775,19 @@ func (e SlackConversationKind) Valid() bool {
 
 // Defines values for TaskAttemptSummaryStatus.
 const (
-	TaskAttemptSummaryStatusPassed  TaskAttemptSummaryStatus = "passed"
-	TaskAttemptSummaryStatusRunning TaskAttemptSummaryStatus = "running"
-	TaskAttemptSummaryStatusStopped TaskAttemptSummaryStatus = "stopped"
+	Passed  TaskAttemptSummaryStatus = "passed"
+	Running TaskAttemptSummaryStatus = "running"
+	Stopped TaskAttemptSummaryStatus = "stopped"
 )
 
 // Valid indicates whether the value is a known member of the TaskAttemptSummaryStatus enum.
 func (e TaskAttemptSummaryStatus) Valid() bool {
 	switch e {
-	case TaskAttemptSummaryStatusPassed:
+	case Passed:
 		return true
-	case TaskAttemptSummaryStatusRunning:
+	case Running:
 		return true
-	case TaskAttemptSummaryStatusStopped:
+	case Stopped:
 		return true
 	default:
 		return false
@@ -6854,6 +6935,33 @@ func (e TenantAgentAvailabilityStatus) Valid() bool {
 	case TenantAgentAvailabilityStatusOnline:
 		return true
 	case TenantAgentAvailabilityStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TurnSteeringMode.
+const (
+	BackgroundWake   TurnSteeringMode = "background_wake"
+	Immediate        TurnSteeringMode = "immediate"
+	NextToolBoundary TurnSteeringMode = "next_tool_boundary"
+	ToolBoundary     TurnSteeringMode = "tool_boundary"
+	Unavailable      TurnSteeringMode = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the TurnSteeringMode enum.
+func (e TurnSteeringMode) Valid() bool {
+	switch e {
+	case BackgroundWake:
+		return true
+	case Immediate:
+		return true
+	case NextToolBoundary:
+		return true
+	case ToolBoundary:
+		return true
+	case Unavailable:
 		return true
 	default:
 		return false
@@ -8063,6 +8171,47 @@ type AgentChangeDecisionView struct {
 
 // AgentChangeDecisionViewAction defines model for AgentChangeDecisionView.Action.
 type AgentChangeDecisionViewAction string
+
+// AgentChatCreateRequest defines model for AgentChatCreateRequest.
+type AgentChatCreateRequest struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId Id            `json:"agent_actor_id"`
+	Kind         AgentChatKind `json:"kind"`
+
+	// OriginMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	OriginMessageId *Id `json:"origin_message_id,omitempty"`
+
+	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	OriginRoomId *Id     `json:"origin_room_id,omitempty"`
+	Title        *string `json:"title,omitempty"`
+}
+
+// AgentChatKind defines model for AgentChatKind.
+type AgentChatKind string
+
+// AgentChatOrigin defines model for AgentChatOrigin.
+type AgentChatOrigin struct {
+	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageId Id `json:"message_id"`
+
+	// Messages Frozen display text only. Use the authorized Message read to jump to the source.
+	Messages []AgentChatQuote `json:"messages"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id `json:"room_id"`
+
+	// SnapshotId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SnapshotId Id `json:"snapshot_id"`
+}
+
+// AgentChatQuote defines model for AgentChatQuote.
+type AgentChatQuote struct {
+	Author string `json:"author"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id   Id     `json:"id"`
+	Text string `json:"text"`
+}
 
 // AgentCreatedNotice The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room.
 type AgentCreatedNotice struct {
@@ -12694,7 +12843,8 @@ type Message struct {
 	Continues *bool `json:"continues,omitempty"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	CreatedAt Timestamp `json:"created_at"`
+	CreatedAt Timestamp        `json:"created_at"`
+	Delivery  *MessageDelivery `json:"delivery,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
@@ -12868,14 +13018,41 @@ type MessageCreateRequest struct {
 	// ContextMessageIds Ordered committed Messages from this Room selected as context. They do not create a Thread and do not select an Agent target.
 	ContextMessageIds *[]Id `json:"context_message_ids,omitempty"`
 
+	// DeliveryMode Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
+	DeliveryMode *MessageCreateRequestDeliveryMode `json:"delivery_mode,omitempty"`
+
 	// MessageKind Human Message creation only accepts conversation. TeamHub uses conversation when omitted.
 	MessageKind *MessageKind     `json:"message_kind,omitempty"`
 	RawMessage  string           `json:"raw_message"`
 	Segments    []MessageSegment `json:"segments"`
 
+	// TargetRunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TargetRunId *Id `json:"target_run_id,omitempty"`
+
 	// VoiceLiveTurn Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
 	VoiceLiveTurn *VoiceLiveTurnMarker `json:"voice_live_turn,omitempty"`
 }
+
+// MessageCreateRequestDeliveryMode Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
+type MessageCreateRequestDeliveryMode string
+
+// MessageDelivery defines model for MessageDelivery.
+type MessageDelivery struct {
+	Mode MessageDeliveryMode `json:"mode"`
+
+	// Reason Stable fallback or uncertainty reason. Read the Message again to check final delivery.
+	Reason *string               `json:"reason,omitempty"`
+	Status MessageDeliveryStatus `json:"status"`
+
+	// TargetRunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TargetRunId *Id `json:"target_run_id,omitempty"`
+}
+
+// MessageDeliveryMode defines model for MessageDelivery.Mode.
+type MessageDeliveryMode string
+
+// MessageDeliveryStatus defines model for MessageDelivery.Status.
+type MessageDeliveryStatus string
 
 // MessageForwardRequest defines model for MessageForwardRequest.
 type MessageForwardRequest struct {
@@ -13762,6 +13939,9 @@ type ReferenceSegmentTargetType string
 
 // Room A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID.
 type Room struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId *Id `json:"agent_actor_id,omitempty"`
+
 	// Channel External messaging channel bridged to this Room.
 	Channel *RoomChannel `json:"channel,omitempty"`
 
@@ -13773,9 +13953,10 @@ type Room struct {
 	DirectPeerActive *bool     `json:"direct_peer_active,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	Id   Id       `json:"id"`
-	Kind RoomKind `json:"kind"`
-	Name string   `json:"name"`
+	Id     Id               `json:"id"`
+	Kind   RoomKind         `json:"kind"`
+	Name   string           `json:"name"`
+	Origin *AgentChatOrigin `json:"origin,omitempty"`
 
 	// ParentRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ParentRoomId *Id `json:"parent_room_id,omitempty"`
@@ -13787,13 +13968,15 @@ type Room struct {
 	PushMode *RoomPushMode `json:"push_mode,omitempty"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RootMessageId *Id `json:"root_message_id,omitempty"`
+	RootMessageId *Id            `json:"root_message_id,omitempty"`
+	SessionKind   *AgentChatKind `json:"session_kind,omitempty"`
 
 	// SnapshotRoomSeq Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
 	SnapshotRoomSeq *int64 `json:"snapshot_room_seq,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TenantId Id `json:"tenant_id"`
+	TenantId Id      `json:"tenant_id"`
+	Title    *string `json:"title,omitempty"`
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
@@ -14013,6 +14196,9 @@ type RoomKind string
 
 // RoomListItem Room metadata plus the current Human's durable attention projection. The latest message is omitted until the Room has a Message. Counts exclude Messages authored by the caller and clear only through an explicit monotonic read-state update. Thread rooms are included for current parent Room members who opened the Thread, posted a non-seed reply, or were mentioned.
 type RoomListItem struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId *Id `json:"agent_actor_id,omitempty"`
+
 	// Channel External messaging channel bridged to this Room.
 	Channel *RoomChannel `json:"channel,omitempty"`
 
@@ -14047,12 +14233,14 @@ type RoomListItem struct {
 	ReadThroughRoomSeq int64         `json:"read_through_room_seq"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RootMessageId *Id `json:"root_message_id,omitempty"`
+	RootMessageId *Id            `json:"root_message_id,omitempty"`
+	SessionKind   *AgentChatKind `json:"session_kind,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TenantId           Id    `json:"tenant_id"`
-	UnreadMentionCount int64 `json:"unread_mention_count"`
-	UnreadMessageCount int64 `json:"unread_message_count"`
+	TenantId           Id      `json:"tenant_id"`
+	Title              *string `json:"title,omitempty"`
+	UnreadMentionCount int64   `json:"unread_mention_count"`
+	UnreadMessageCount int64   `json:"unread_message_count"`
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
@@ -14263,7 +14451,8 @@ type RoomRunStatus struct {
 	RunId Id `json:"run_id"`
 
 	// Status active while the Run is queued or running, completed once it succeeded, aborted once it failed or was canceled.
-	Status RoomRunStatusState `json:"status"`
+	Status   RoomRunStatusState `json:"status"`
+	Steering *TurnSteering      `json:"steering,omitempty"`
 
 	// StopReason The reason TeamHub recorded when the Run was canceled, such as task_terminal.
 	StopReason *string `json:"stop_reason,omitempty"`
@@ -15134,6 +15323,15 @@ type ThreadRoom struct {
 
 // Timestamp UTC timestamp in RFC 3339 format with an explicit offset.
 type Timestamp = time.Time
+
+// TurnSteering defines model for TurnSteering.
+type TurnSteering struct {
+	Mode   TurnSteeringMode `json:"mode"`
+	Reason *string          `json:"reason,omitempty"`
+}
+
+// TurnSteeringMode defines model for TurnSteering.Mode.
+type TurnSteeringMode string
 
 // UnifiedDocumentActor defines model for UnifiedDocumentActor.
 type UnifiedDocumentActor = ActorRef
@@ -16529,6 +16727,12 @@ type ListTenantAgentAvailabilityParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// CreateAgentChatParams defines parameters for CreateAgentChat.
+type CreateAgentChatParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // ListTenantAgentsParams defines parameters for ListTenantAgents.
 type ListTenantAgentsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -16964,6 +17168,9 @@ type ReadRoomHistoryShareJSONRequestBody = ReadRoomHistoryShare
 
 // PatchAccountProfileJSONRequestBody defines body for PatchAccountProfile for application/json ContentType.
 type PatchAccountProfileJSONRequestBody = AccountProfileUpdateRequest
+
+// CreateAgentChatJSONRequestBody defines body for CreateAgentChat for application/json ContentType.
+type CreateAgentChatJSONRequestBody = AgentChatCreateRequest
 
 // CreateTenantAgentJSONRequestBody defines body for CreateTenantAgent for application/json ContentType.
 type CreateTenantAgentJSONRequestBody = TenantAgentCreateRequest

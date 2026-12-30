@@ -2688,8 +2688,11 @@ export class ContextExecutor<TRuntimeSettings> {
     const state = this.#state;
     if (!execution || !state?.takeMessageSteers || this.#stopped) return;
     for (const steer of state.takeMessageSteers()) {
-      if (steer.message.runtimeResponses?.length) {
-        void this.#answerRuntimeQuestion(steer);
+      if (
+        steer.message.runtimeResponses?.length ||
+        (steer.runId && steer.message.targetRunId)
+      ) {
+        void this.#settleAssignedSteer(steer);
         continue;
       }
       this.#observeInboxInput(steer.message, {
@@ -2713,16 +2716,21 @@ export class ContextExecutor<TRuntimeSettings> {
     }
   }
 
-  // A Human's answer reaches the Run that asked; once that Run is gone the
-  // answer is settled as uncertain so the Context no longer waits on it.
-  async #answerRuntimeQuestion(steer: MessageSteer): Promise<void> {
+  // A recovered explicit assignment may already have reached the native turn.
+  // Only runtime answers have a known operation to resume on the same Run.
+  async #settleAssignedSteer(steer: MessageSteer): Promise<void> {
     const state = this.#requireState();
     const runId = steer.runId;
     let outcome: "applied" | "uncertain" = "uncertain";
     try {
       const execution = this.#execution;
-      if (execution && runId && execution.activeRunId() === runId) {
-        for (const response of steer.message.runtimeResponses ?? [])
+      if (
+        execution &&
+        runId &&
+        execution.activeRunId() === runId &&
+        steer.message.runtimeResponses?.length
+      ) {
+        for (const response of steer.message.runtimeResponses)
           await execution.respondToHumanInteraction(response);
         outcome = "applied";
       }

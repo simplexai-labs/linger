@@ -2556,6 +2556,36 @@ paths:
     parameters:
       - $ref: '#/components/parameters/RoomId'
     $ref: '../paths/teamhub-public-team-md.yaml#/roomTeamMd'
+  /v0/tenants/{tenantId}/agent-chats:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    post:
+      tags: [Rooms]
+      operationId: createAgentChat
+      summary: Create a private side chat or fork through a visible Message with the same Agent.
+      parameters:
+        - $ref: '../components/common.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/domain.yaml#/components/schemas/AgentChatCreateRequest'
+      responses:
+        '201':
+          description: Private Room. Only forks require and accept both origin identifiers.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/Room'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
   /v0/tenants/{tenantId}/direct-rooms:
     parameters:
       - $ref: '#/components/parameters/TenantId'
