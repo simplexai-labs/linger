@@ -2360,13 +2360,20 @@ func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseUR
 	return lastErr
 }
 
+func isNpmTarballTransportError(err error) bool {
+	var ke *kitUpdaterError
+	return errors.As(err, &ke) && (ke.code == "fetch_failed" || ke.code == "http_status_error")
+}
+
 func (u *KitUpdater) fetchManifestForNpmDistTag(ctx context.Context, feedBaseURL string, registries []string, distTag, curVer string, packuments map[string]*cachedNpmPackument, seenVersions map[string]struct{}) ([]byte, string, bool, error) {
 	var (
 		resolvedNpmVer string
-		tarballURL     string
+		tarballURLs    []string
 		lastErr        error
+		nextRegIdx     int
 	)
-	for _, reg := range registries {
+	for idx, reg := range registries {
+		nextRegIdx = idx + 1
 		ver, tb, err := u.resolveNpmDistTag(ctx, reg, distTag, packuments)
 		if err != nil || ver == "" {
 			if err != nil {
@@ -2374,11 +2381,11 @@ func (u *KitUpdater) fetchManifestForNpmDistTag(ctx context.Context, feedBaseURL
 			}
 			continue
 		}
-		if resolvedNpmVer == "" ||
-			compareKitVersionGT(npmSemverToPEP440(ver), npmSemverToPEP440(resolvedNpmVer)) ||
-			(resolvedNpmVer == ver && tarballURL == "" && tb != "") {
-			resolvedNpmVer = ver
-			tarballURL = tb
+		if resolvedNpmVer == "" || compareKitVersionGT(npmSemverToPEP440(ver), npmSemverToPEP440(resolvedNpmVer)) {
+			resolvedNpmVer, tarballURLs = ver, nil
+		}
+		if resolvedNpmVer == ver && tb != "" && !slices.Contains(tarballURLs, tb) {
+			tarballURLs = append(tarballURLs, tb)
 		}
 		if curVer == "" {
 			break
@@ -2399,7 +2406,6 @@ func (u *KitUpdater) fetchManifestForNpmDistTag(ctx context.Context, feedBaseURL
 	if _, dup := seenVersions[resolvedNpmVer]; dup {
 		return nil, "", false, nil
 	}
-	seenVersions[resolvedNpmVer] = struct{}{}
 
 	// Prefer immutable versioned CDN manifest first.
 	trimmedBase := strings.TrimRight(feedBaseURL, "/")
@@ -2412,22 +2418,49 @@ func (u *KitUpdater) fetchManifestForNpmDistTag(ctx context.Context, feedBaseURL
 		mURL := fmt.Sprintf("%s/%s/manifest.json", trimmedBase, url.PathEscape(verSegment))
 		rawManifest, sig, err := u.fetchManifestPair(ctx, mURL, mURL+".sig")
 		if err == nil {
+			seenVersions[resolvedNpmVer] = struct{}{}
 			return rawManifest, sig, true, nil
 		}
 		cdnErr = err
 	}
 
-	// If immutable CDN is unreachable too, extract signed manifest.json + .sig
-	// from the small @simplexai/localmodels npm meta-package tarball.
-	if tarballURL != "" {
-		if err := u.validateFetchURL(tarballURL); err != nil {
+	// Fail over across deduplicated same-version mirror tarballs on transport errors.
+	var lastTarErr error
+	tryTarball := func(tb string) ([]byte, string, bool, error) {
+		if err := u.validateFetchURL(tb); err != nil {
 			return nil, "", true, fmt.Errorf("immutable CDN failed (%w); invalid npm meta-package URL: %w", cdnErr, err)
 		}
-		rawManifest, sig, tarErr := u.fetchManifestFromNpmMetaTarball(ctx, tarballURL)
+		raw, sig, tarErr := u.fetchManifestFromNpmMetaTarball(ctx, tb)
 		if tarErr == nil {
-			return rawManifest, sig, true, nil
+			seenVersions[resolvedNpmVer] = struct{}{}
+			return raw, sig, true, nil
 		}
-		return nil, "", true, fmt.Errorf("immutable CDN failed (%w); npm meta-package extraction failed: %w", cdnErr, tarErr)
+		lastTarErr = tarErr
+		if !isNpmTarballTransportError(tarErr) || ctx.Err() != nil {
+			return nil, "", true, fmt.Errorf("immutable CDN failed (%w); npm meta-package extraction failed: %w", cdnErr, tarErr)
+		}
+		return nil, "", false, nil
+	}
+	for _, tb := range tarballURLs {
+		if raw, sig, done, err := tryTarball(tb); done {
+			return raw, sig, true, err
+		}
+	}
+	for _, reg := range registries[nextRegIdx:] {
+		if ctx.Err() != nil {
+			break
+		}
+		ver, tb, err := u.resolveNpmDistTag(ctx, reg, distTag, packuments)
+		if err != nil || ver != resolvedNpmVer || tb == "" || slices.Contains(tarballURLs, tb) {
+			continue
+		}
+		tarballURLs = append(tarballURLs, tb)
+		if raw, sig, done, err := tryTarball(tb); done {
+			return raw, sig, true, err
+		}
+	}
+	if lastTarErr != nil {
+		return nil, "", true, fmt.Errorf("immutable CDN failed (%w); npm meta-package extraction failed: %w", cdnErr, lastTarErr)
 	}
 	return nil, "", true, cdnErr
 }

@@ -3864,3 +3864,51 @@ func TestKitUpdaterNpmFallbackVersionedDistTags(t *testing.T) {
 		})
 	}
 }
+
+func TestKitUpdaterNpmFallbackSameVersionMirrorFailover(t *testing.T) {
+	t.Parallel()
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	if _, err := SetDownloadSourcePreference(nil, InstallerRegionFile(env.stateDir), LegacyRuntimeRegionFile(env.stateDir), "cn"); err != nil {
+		t.Fatal(err)
+	}
+	arch := buildRunnableKitArchive(t, "0.2.10", strings.Repeat("a", 40), fakeKitPythonConfig{})
+	raw, sig := signKitManifestForArchive(t, env.signer, KitChannelStable, 210, arch, nil, func(d map[string]any) {
+		d["compatibility"].(map[string]any)["cliContract"] = "5.0"
+	})
+	metaPath := filepath.Join(t.TempDir(), "meta.tgz")
+	writeTarGzFixture(t, metaPath, []tarFixtureEntry{{Name: "package/manifest.json", Body: raw}, {Name: "package/manifest.json.sig", Body: []byte(sig)}})
+	metaBytes, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarPath := "/@simplexai/localmodels/-/localmodels-" + arch.npmVersion + ".tgz"
+	var m1Hits, m2Hits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Host == "releases.heylinger.com":
+			http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+		case r.URL.Path == "/@simplexai/localmodels/v5-stable":
+			_, _ = fmt.Fprintf(w, `{"name":%q,"version":%q,"dist":{"tarball":"https://%s%s"}}`, DefaultKitNpmPackage, arch.npmVersion, r.Host, tarPath)
+		case r.Host == "registry.npmmirror.com" && r.URL.Path == tarPath:
+			m1Hits.Add(1)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case r.Host == "registry.npmjs.org" && r.URL.Path == tarPath:
+			m2Hits.Add(1)
+			_, _ = w.Write(metaBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	u := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+		StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-mirror-failover",
+		LingerVersion: "0.2.5", DaemonVersion: "0.79.0", PublicKeys: env.signer.publicKeys(),
+		HTTPClient: newRoutedTLSClient(ts), DisableAutoCheck: true,
+	})
+	defer u.Close()
+	st, err := u.Check(context.Background(), KitCheckOptions{Channel: KitChannelStable})
+	if err != nil || st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.2.10" || m1Hits.Load() != 1 || m2Hits.Load() != 1 {
+		t.Fatalf("got st=%+v err=%v hits=(%d,%d), want available 0.2.10 hits=(1,1)", st, err, m1Hits.Load(), m2Hits.Load())
+	}
+}
