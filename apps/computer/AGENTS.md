@@ -806,7 +806,15 @@
   (`Target.attachToTarget` + `Page.captureScreenshot` + awaited
   `Target.detachFromTarget`) serialized with `pinTakeoverPage` via
   `acquireViewportCaptureSlot`, rejects frames while a returned page target is
-  pending cleanup, and never modifies viewport metrics.
+  pending cleanup, and never modifies viewport metrics. Connected everyday
+  Chrome (`user_chrome`) observation uses the internal read-only in-memory
+  `browser_observe_screenshot` Playwright tool (patched into `playwright-core`
+  and verified by `apps/computer/scripts/bundle-computer-tools.mjs`) over
+  `mcpClient.requestUnobserved` (with `unobservedWriteGrace` so caller cancel
+  never kills the Playwright child), following the global lock order
+  `holdBrowserCalls -> browserLane -> holdBrowserFocus -> viewportCaptureSlot`
+  and invalidating cached frames on `navGeneration` / tab close / owner
+  disconnect.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

@@ -39,13 +39,14 @@ func phoneChallenge(args json.RawMessage) bool {
 // One request owns its Agent browser until return. The shared desktop is
 // reserved only while the phone actually controls the tab.
 type takeoverBridge struct {
-	manager   *Manager
-	server    *http.Server
-	secret    string
-	mu        sync.Mutex
-	reserving bool
-	current   *handoff
-	pending   chan struct{}
+	manager                  *Manager
+	server                   *http.Server
+	secret                   string
+	mu                       sync.Mutex
+	reserving                bool
+	current                  *handoff
+	pending                  chan struct{}
+	beforeUserChromeHoldWait func()
 }
 
 type takeoverRun struct {

@@ -3,6 +3,7 @@ package localtools
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
@@ -39,11 +40,107 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 			return nil, 0, 0, err
 		}
 		return normalizeLiveViewportJPEG(raw, spec.MaxWidth, spec.Quality)
-	case liveViewportSourceDesktopWindow, liveViewportSourceUserChrome:
+	case liveViewportSourceDesktopWindow:
 		return nil, 0, 0, errors.New("viewport source capture unavailable")
+	case liveViewportSourceUserChrome:
+		return captureUserChromeReadOnlyJPEG(ctx, op, snap.userChromeClient, spec)
 	default:
 		return nil, 0, 0, errors.New("unsupported viewport source")
 	}
+}
+
+var errViewportNoOpenPages = errors.New("browser has no open pages")
+
+const (
+	userChromeMinCaptureBudget     = 500 * time.Millisecond
+	userChromePlaywrightHeadroom   = 250 * time.Millisecond
+	userChromeMinPlaywrightTimeout = 200 * time.Millisecond
+)
+
+// captureUserChromeReadOnlyJPEG captures one tab-scoped read-only screenshot
+// through the active everyday-Chrome Playwright MCP client (bound strictly to
+// the Agent's owned tab inside the Chrome extension). Callers must already
+// hold holdBrowserCalls, browserLane, holdBrowserFocus, and the capture slot.
+func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *mcpClient, spec liveViewportCaptureSpec) ([]byte, int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	if client == nil || client.closed() || client.isRelayClosed() {
+		return nil, 0, 0, errors.New("everyday chrome session is not running")
+	}
+	// Derive the MCP write/call context from the Operation lifecycle instead of
+	// the HTTP request context so a phone closing its poll connection never
+	// triggers mcpClient.stop() and kills the Agent's Playwright child.
+	baseCtx := context.Background()
+	if op != nil && op.ctx != nil {
+		baseCtx = op.ctx
+	}
+	timeout := liveViewportCaptureTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem < timeout {
+			timeout = rem
+		}
+	}
+	if timeout < userChromeMinCaptureBudget {
+		return nil, 0, 0, errors.New("insufficient remaining capture budget")
+	}
+	playwrightTimeout := max(userChromeMinPlaywrightTimeout, timeout-userChromePlaywrightHeadroom)
+	reqCtx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+	// Use the internal read-only in-memory observation tool so capturing a frame
+	// never opens a replacement tab when the last controlled page closed, never
+	// steals focus, never writes temp files to disk, and never mutates tab header
+	// or snapshot state.
+	result, err := client.requestUnobserved(reqCtx, "tools/call", map[string]any{
+		"name": "browser_observe_screenshot",
+		"arguments": map[string]any{
+			"type":      "jpeg",
+			"quality":   clampLiveViewportQuality(spec.Quality),
+			"timeoutMs": int(playwrightTimeout / time.Millisecond),
+		},
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	raw, err := decodeMCPImageBytes(result)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return normalizeLiveViewportImage(raw, spec.MaxWidth, spec.Quality)
+}
+
+func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
+	var reply struct {
+		IsError           bool `json:"isError"`
+		StructuredContent struct {
+			Code string `json:"code"`
+		} `json:"structuredContent"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &reply) != nil {
+		return nil, errors.New("browser screenshot returned an error")
+	}
+	if reply.IsError {
+		if reply.StructuredContent.Code == "NO_OPEN_PAGES" {
+			return nil, errViewportNoOpenPages
+		}
+		return nil, errors.New("browser screenshot returned an error")
+	}
+	for _, item := range reply.Content {
+		if item.Type != "image" || item.Data == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(item.Data)
+		if err != nil || len(raw) == 0 {
+			return nil, errors.New("invalid browser screenshot encoding")
+		}
+		return raw, nil
+	}
+	return nil, errors.New("browser screenshot missing image payload")
 }
 
 func encodeLiveViewportImage(img image.Image, maxWidth, quality int) ([]byte, int, int, error) {
@@ -81,6 +178,21 @@ func encodeLiveViewportImage(img image.Image, maxWidth, quality int) ([]byte, in
 		}
 	}
 	return nil, 0, 0, errors.New("viewport frame exceeds maximum size")
+}
+
+func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
+		return normalizeLiveViewportJPEG(raw, maxWidth, quality)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8192 || cfg.Height > 8192 {
+		return nil, 0, 0, errors.New("invalid image frame")
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return encodeLiveViewportImage(img, maxWidth, quality)
 }
 
 func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
