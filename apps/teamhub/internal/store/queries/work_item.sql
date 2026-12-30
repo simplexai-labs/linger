@@ -26,7 +26,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet;
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision;
 
 -- name: GetWorkItemForHuman :one
 SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.priority,
@@ -38,7 +38,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.id=sqlc.arg(id)::text
   AND EXISTS (
@@ -58,7 +58,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.id=sqlc.arg(id)::text
   AND EXISTS (
@@ -79,7 +79,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.tenant_id=sqlc.arg(tenant_id)::text
   AND EXISTS (
@@ -90,6 +90,11 @@ WHERE wi.tenant_id=sqlc.arg(tenant_id)::text
         AND (
             sqlc.arg(scope_filter)::text <> 'personal'
             OR wi.created_by_actor_id=caller.id
+            OR EXISTS (
+                SELECT 1 FROM work_item_stale_reminders reminder
+                WHERE reminder.work_item_id=wi.id AND reminder.progress_revision=wi.progress_revision
+                  AND reminder.recipient_actor_id=caller.id
+            )
             OR EXISTS (
                 SELECT 1 FROM work_item_assignments direct_assignment
                 WHERE direct_assignment.work_item_id=wi.id
@@ -153,6 +158,7 @@ LIMIT sqlc.arg(page_limit)::int;
 -- name: UpdateWorkItemMetadata :one
 UPDATE work_items
 SET title=sqlc.arg(title),
+    progress_revision=progress_revision + sqlc.arg(progress_delta)::bigint,
     description=sqlc.arg(description),
     priority=sqlc.arg(priority),
     updated_by_actor_id=sqlc.arg(updated_by_actor_id),
@@ -167,7 +173,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet;
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision;
 
 -- name: TransitionWorkItem :one
 UPDATE work_items
@@ -185,7 +191,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet;
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision;
 
 -- name: SetWorkItemArchived :one
 UPDATE work_items
@@ -202,7 +208,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet;
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision;
 
 -- name: TouchWorkItem :exec
 UPDATE work_items

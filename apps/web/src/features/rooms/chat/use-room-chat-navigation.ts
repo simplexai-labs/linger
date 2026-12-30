@@ -1,6 +1,6 @@
 import { preloadDocumentEditor } from "../documents/document-editor-preload";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router";
 
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -18,6 +18,8 @@ import type {
   TeamHubMessageFileSegment,
 } from "@/features/teamhub/teamhub-types";
 
+import { translate } from "@/i18n/language";
+import { activityPanelMessages } from "../task-sidebar/adapters/activity-panel.messages";
 import { useRoomOutletContext } from "../room-connectivity";
 import { artifactPreviewCache } from "../files/artifact-preview-cache";
 import { prefetchArtifactPreview } from "../files/artifact-preview-loader";
@@ -45,6 +47,23 @@ export function useRoomChatNavigation(
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const { openPanelTab } = useRoomOutletContext();
+
+  useEffect(() => {
+    const run = searchParams.get("activityRun");
+    const actor = searchParams.get("agent");
+    if (!run || !actor) return;
+    openPanelTab({
+      kind: "agentActivity",
+      actorId: actor,
+      activityRunId: run,
+      activityRoomId: roomId,
+      title: translate(activityPanelMessages.activity),
+    });
+    const next = new URLSearchParams(searchParams);
+    next.delete("activityRun");
+    next.delete("agent");
+    setSearchParams(next, { replace: true });
+  }, [openPanelTab, roomId, searchParams, setSearchParams]);
 
   return useMemo(() => {
     function clearProfileParam() {

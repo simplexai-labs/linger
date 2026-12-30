@@ -136,10 +136,18 @@ func (p *mobilePhone) next() (mobileFrame, error) {
 
 // do sends one request and returns its status and body, or the reset code.
 func (p *mobilePhone) do(method, path string, body any) (int, []byte, string) {
+	return p.doWithKey(method, path, body, "")
+}
+
+func (p *mobilePhone) doWithKey(method, path string, body any, key string) (int, []byte, string) {
 	p.t.Helper()
 	stream := p.stream
 	p.stream += 2
-	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": map[string][]string{"Content-Type": {"application/json"}}})
+	headers := map[string][]string{"Content-Type": {"application/json"}}
+	if key != "" {
+		headers["Idempotency-Key"] = []string{key}
+	}
+	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": headers})
 	p.frame(1, stream, head)
 	if body != nil {
 		encoded, _ := json.Marshal(body)

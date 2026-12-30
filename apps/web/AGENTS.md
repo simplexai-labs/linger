@@ -39,6 +39,14 @@ clean tool completions and the next call, until a narrative beat or Run stop.
 
 ## Structure
 
+- `features/work-items` owns the tenant Dashboard and its detail route,
+  plus Automation, Live Center and Needs You. The Dashboard keeps the four
+  states, groups children by parent within each column and links to progress
+  reminders and visible conversations. Snapshot events trigger fresh reads.
+  Never merge event bodies into the personal queue. Drop expired decisions
+  locally and open the source card or Run on review. Automation reuses the
+  Room Routine editor and preserves minute intervals.
+
 - Connector authorization uses the Web completion route or, when the desktop
   bridge is available, its one-time browser callback. The signed-in desktop
   page asks TeamHub to verify the return and refreshes its connector queries.

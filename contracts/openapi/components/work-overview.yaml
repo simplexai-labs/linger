@@ -1,0 +1,127 @@
+components:
+  schemas:
+    AutomationTier:
+      type: string
+      enum: [P0, P1, P2]
+    AutomationCapability:
+      type: object
+      additionalProperties: false
+      required: [tier, trigger_types, sources]
+      properties:
+        tier:
+          $ref: "#/components/schemas/AutomationTier"
+        trigger_types:
+          type: array
+          items: { type: string }
+        sources:
+          type: array
+          items: { type: string }
+    Automation:
+      type: object
+      additionalProperties: false
+      description: P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}.
+      required:
+        [
+          id,
+          tier,
+          routine,
+          room_name,
+          trigger_type,
+          source,
+          condition,
+          action,
+          last_outcome,
+        ]
+      properties:
+        id: { type: string }
+        tier:
+          $ref: "#/components/schemas/AutomationTier"
+        routine:
+          $ref: "./routines.yaml#/components/schemas/Routine"
+        room_name: { type: string }
+        trigger_type: { type: string }
+        source: { type: string }
+        condition:
+          type: object
+          additionalProperties: false
+          properties:
+            kind: { type: string }
+            label_id: { type: string }
+            events:
+              type: array
+              items: { type: string }
+            channel: { type: string }
+            calendar_id: { type: string }
+            poll_interval_seconds: { type: integer }
+        action:
+          type: string
+          enum: [deliver, evaluate_event, poll]
+        connection_health:
+          type: string
+          enum: [connected, disconnected, degraded]
+        next_run_at: { type: string, format: date-time }
+        last_success_at: { type: string, format: date-time }
+        last_outcome:
+          type: string
+          enum: [never, succeeded, skipped, failed]
+        reason_code: { type: string }
+    AutomationPage:
+      type: object
+      additionalProperties: false
+      required: [items, capability_matrix, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Automation"
+        capability_matrix:
+          type: array
+          items:
+            $ref: "#/components/schemas/AutomationCapability"
+        page:
+          $ref: "./common.yaml#/components/schemas/PageMeta"
+    LiveWork:
+      type: object
+      additionalProperties: false
+      required: [room_id, room_name, title, status, category]
+      properties:
+        room_id: { type: string }
+        room_name: { type: string }
+        title: { type: string }
+        agent_actor_id: { type: string }
+        run_id: { type: string }
+        task_id: { type: string }
+        message_id: { type: string }
+        status: { type: string }
+        category:
+          type: string
+          enum: [running, queued, waiting, failed]
+    PersonalAction:
+      type: object
+      additionalProperties: false
+      required: [room_id, room_name, kind]
+      properties:
+        room_id: { type: string }
+        room_name: { type: string }
+        kind: { type: string }
+        decision_id: { type: string }
+        message_id: { type: string }
+        task_id: { type: string }
+        expires_at: { type: string, format: date-time }
+    WorkOverview:
+      type: object
+      additionalProperties: false
+      required: [snapshot_at, revision, live_center, needs_you]
+      properties:
+        snapshot_at: { type: string, format: date-time }
+        revision:
+          type: string
+          description: Opaque content revision. Replace both collections together on refresh.
+        live_center:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveWork"
+        needs_you:
+          type: array
+          items:
+            $ref: "#/components/schemas/PersonalAction"

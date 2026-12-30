@@ -4,7 +4,6 @@ import {
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
-  Delete02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
@@ -37,10 +36,9 @@ import {
   dayHeading,
   formatTimeOfDay,
   formatWhen,
-  isEditableRoutine,
   isScheduled,
 } from "./routine-cadence";
-import { deleteRoomRoutine, RoutineDialog } from "./routine-dialog";
+import { RoutineDialog } from "./routine-dialog";
 import { PanelLoading } from "./panel-loading";
 import { routinesMessages as m } from "./routines.messages";
 
@@ -75,9 +73,7 @@ export function RemindersPanel({
   );
   const open =
     openId && openId !== "new"
-      ? routines
-          .filter(isScheduled)
-          .find((item) => item.id === openId && isEditableRoutine(item))
+      ? routines.filter(isScheduled).find((item) => item.id === openId)
       : undefined;
 
   return (
@@ -157,7 +153,6 @@ function RoutineAgenda({
   const t = useT();
   const queryClient = useQueryClient();
   const [showDone, setShowDone] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   // The Routine as the last pause or enable left it, offered for undo for a
   // few seconds.
   const [offer, setOffer] = useState<{
@@ -207,13 +202,8 @@ function RoutineAgenda({
     );
   }
   const onToggled = (routine: TeamHubRoutine) => {
-    setDeleteError(null);
     undo.reset();
     setOffer({ routine, secondsLeft: UNDO_SECONDS });
-  };
-  const onDeleted = (routineId: string) => {
-    setDeleteError(null);
-    setOffer((current) => (current?.routine.id === routineId ? null : current));
   };
   const scheduled = routines.filter(isScheduled);
   const listeners = routines.filter((routine) => !isScheduled(routine));
@@ -235,18 +225,11 @@ function RoutineAgenda({
   const rowProps = {
     agentActorId,
     client,
-    onDeleteError: setDeleteError,
-    onDeleted,
     onToggled,
     tenantId,
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 pb-6 font-(family-name:--app-room-font)">
-      {deleteError ? (
-        <p className="px-1.5 text-sm text-destructive" role="alert">
-          {deleteError}
-        </p>
-      ) : null}
       {scheduled.length === 0 && listeners.length === 0 ? (
         <SettingsGroup ariaLabel={t(m.noRoutines)}>
           <SettingsRow icon={<Icon icon={Clock01Icon} size={16} />}>
@@ -430,16 +413,12 @@ interface ToggleProps {
 function RoutineRow({
   agentActorId,
   detail,
-  onDeleteError,
-  onDeleted,
   onOpen,
   routine,
   ...toggle
 }: ToggleProps & {
   agentActorId?: string;
   detail: string;
-  onDeleteError: (message: string | null) => void;
-  onDeleted: (routineId: string) => void;
   onOpen: () => void;
   routine: TeamHubScheduledRoutine;
 }) {
@@ -462,29 +441,6 @@ function RoutineRow({
       : target
         ? t(m.detailWakes, { detail, name: target.actor.display_name })
         : t(m.detailWakesAgent, { detail });
-  if (!isEditableRoutine(routine)) {
-    return (
-      <li>
-        <SettingsRow icon={<Icon icon={Clock01Icon} size={16} />}>
-          <SettingsRowText
-            description={description}
-            muted={!routine.enabled}
-            title={routine.name}
-          />
-          <div className="flex shrink-0 items-center gap-2">
-            <RoutineDeleteButton
-              client={toggle.client}
-              onDeleted={() => onDeleted(routine.id)}
-              onError={onDeleteError}
-              routine={routine}
-              tenantId={toggle.tenantId}
-            />
-            <RoutineSwitch routine={routine} {...toggle} />
-          </div>
-        </SettingsRow>
-      </li>
-    );
-  }
   return (
     <li className="group transition-colors duration-150 hover:bg-muted/40">
       <SettingsRow icon={<Icon icon={Clock01Icon} size={16} />}>
@@ -502,48 +458,6 @@ function RoutineRow({
         <RoutineSwitch routine={routine} {...toggle} />
       </SettingsRow>
     </li>
-  );
-}
-
-function RoutineDeleteButton({
-  client,
-  onDeleted,
-  onError,
-  routine,
-  tenantId,
-}: {
-  client: TeamHubClient;
-  onDeleted: () => void;
-  onError: (message: string | null) => void;
-  routine: TeamHubScheduledRoutine;
-  tenantId: string;
-}) {
-  const t = useT();
-  const queryClient = useQueryClient();
-  const remove = useMutation({
-    mutationFn: () => deleteRoomRoutine(client, routine),
-    onMutate: () => onError(null),
-    onSuccess: async () => {
-      onDeleted();
-      await queryClient.invalidateQueries({
-        queryKey: roomRoutinesQueryKey(tenantId, routine.room_id),
-      });
-    },
-    onError: (cause) =>
-      onError(cause instanceof Error ? cause.message : t(m.deleteFailed)),
-  });
-  return (
-    <button
-      data-voice-risk="never"
-      aria-label={t(m.deleteRoutine)}
-      className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-      disabled={remove.isPending}
-      onClick={() => remove.mutate()}
-      title={t(m.deleteRoutine)}
-      type="button"
-    >
-      <Icon icon={Delete02Icon} size={14} />
-    </button>
   );
 }
 

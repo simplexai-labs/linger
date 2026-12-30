@@ -494,6 +494,93 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	}
 }
 
+// Defines values for AutomationAction.
+const (
+	Deliver       AutomationAction = "deliver"
+	EvaluateEvent AutomationAction = "evaluate_event"
+	Poll          AutomationAction = "poll"
+)
+
+// Valid indicates whether the value is a known member of the AutomationAction enum.
+func (e AutomationAction) Valid() bool {
+	switch e {
+	case Deliver:
+		return true
+	case EvaluateEvent:
+		return true
+	case Poll:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationConnectionHealth.
+const (
+	AutomationConnectionHealthConnected    AutomationConnectionHealth = "connected"
+	AutomationConnectionHealthDegraded     AutomationConnectionHealth = "degraded"
+	AutomationConnectionHealthDisconnected AutomationConnectionHealth = "disconnected"
+)
+
+// Valid indicates whether the value is a known member of the AutomationConnectionHealth enum.
+func (e AutomationConnectionHealth) Valid() bool {
+	switch e {
+	case AutomationConnectionHealthConnected:
+		return true
+	case AutomationConnectionHealthDegraded:
+		return true
+	case AutomationConnectionHealthDisconnected:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationLastOutcome.
+const (
+	AutomationLastOutcomeFailed    AutomationLastOutcome = "failed"
+	AutomationLastOutcomeNever     AutomationLastOutcome = "never"
+	AutomationLastOutcomeSkipped   AutomationLastOutcome = "skipped"
+	AutomationLastOutcomeSucceeded AutomationLastOutcome = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the AutomationLastOutcome enum.
+func (e AutomationLastOutcome) Valid() bool {
+	switch e {
+	case AutomationLastOutcomeFailed:
+		return true
+	case AutomationLastOutcomeNever:
+		return true
+	case AutomationLastOutcomeSkipped:
+		return true
+	case AutomationLastOutcomeSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationTier.
+const (
+	P0 AutomationTier = "P0"
+	P1 AutomationTier = "P1"
+	P2 AutomationTier = "P2"
+)
+
+// Valid indicates whether the value is a known member of the AutomationTier enum.
+func (e AutomationTier) Valid() bool {
+	switch e {
+	case P0:
+		return true
+	case P1:
+		return true
+	case P2:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionErrorCode.
 const (
 	BrowserConnectionErrorBrowserBusy           BrowserConnectionErrorCode = "BROWSER_BUSY"
@@ -2255,6 +2342,30 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 	case LibraryDocumentSelectionViewOwned:
 		return true
 	case LibraryDocumentSelectionViewShared:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveWorkCategory.
+const (
+	LiveWorkCategoryFailed  LiveWorkCategory = "failed"
+	LiveWorkCategoryQueued  LiveWorkCategory = "queued"
+	LiveWorkCategoryRunning LiveWorkCategory = "running"
+	LiveWorkCategoryWaiting LiveWorkCategory = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the LiveWorkCategory enum.
+func (e LiveWorkCategory) Valid() bool {
+	switch e {
+	case LiveWorkCategoryFailed:
+		return true
+	case LiveWorkCategoryQueued:
+		return true
+	case LiveWorkCategoryRunning:
+		return true
+	case LiveWorkCategoryWaiting:
 		return true
 	default:
 		return false
@@ -4831,22 +4942,22 @@ func (e PersonalProfileTimelineEntryKind) Valid() bool {
 
 // Defines values for PersonalWikiFailureReason.
 const (
-	ComputerOffline     PersonalWikiFailureReason = "computer_offline"
-	RuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
-	RuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
-	RuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
+	PersonalWikiFailureReasonComputerOffline     PersonalWikiFailureReason = "computer_offline"
+	PersonalWikiFailureReasonRuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
+	PersonalWikiFailureReasonRuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
+	PersonalWikiFailureReasonRuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
 )
 
 // Valid indicates whether the value is a known member of the PersonalWikiFailureReason enum.
 func (e PersonalWikiFailureReason) Valid() bool {
 	switch e {
-	case ComputerOffline:
+	case PersonalWikiFailureReasonComputerOffline:
 		return true
-	case RuntimeAuthRequired:
+	case PersonalWikiFailureReasonRuntimeAuthRequired:
 		return true
-	case RuntimeIncompatible:
+	case PersonalWikiFailureReasonRuntimeIncompatible:
 		return true
-	case RuntimeUnavailable:
+	case PersonalWikiFailureReasonRuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -7040,6 +7151,24 @@ func (e WorkItemTaskExecutionSummaryDesiredControl) Valid() bool {
 	}
 }
 
+// Defines values for WorkItemUpdateRequestProgress.
+const (
+	DeliverableAccepted WorkItemUpdateRequestProgress = "deliverable_accepted"
+	Submitted           WorkItemUpdateRequestProgress = "submitted"
+)
+
+// Valid indicates whether the value is a known member of the WorkItemUpdateRequestProgress enum.
+func (e WorkItemUpdateRequestProgress) Valid() bool {
+	switch e {
+	case DeliverableAccepted:
+		return true
+	case Submitted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListLibraryDocumentsParamsView.
 const (
 	ListLibraryDocumentsParamsViewOwned     ListLibraryDocumentsParamsView = "owned"
@@ -7619,6 +7748,58 @@ type ArtifactTreeSegment1 = interface{}
 
 // AttachmentUploadToken Service-signed upload credential. It names the uploading Human, the Room, and the stored file, and it expires at the upload's expires_at; clients must not construct or parse it.
 type AttachmentUploadToken = string
+
+// Automation P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}.
+type Automation struct {
+	Action    AutomationAction `json:"action"`
+	Condition struct {
+		CalendarId          *string   `json:"calendar_id,omitempty"`
+		Channel             *string   `json:"channel,omitempty"`
+		Events              *[]string `json:"events,omitempty"`
+		Kind                *string   `json:"kind,omitempty"`
+		LabelId             *string   `json:"label_id,omitempty"`
+		PollIntervalSeconds *int      `json:"poll_interval_seconds,omitempty"`
+	} `json:"condition"`
+	ConnectionHealth *AutomationConnectionHealth `json:"connection_health,omitempty"`
+	Id               string                      `json:"id"`
+	LastOutcome      AutomationLastOutcome       `json:"last_outcome"`
+	LastSuccessAt    *time.Time                  `json:"last_success_at,omitempty"`
+	NextRunAt        *time.Time                  `json:"next_run_at,omitempty"`
+	ReasonCode       *string                     `json:"reason_code,omitempty"`
+	RoomName         string                      `json:"room_name"`
+
+	// Routine A Routine has exactly one of cadence and listener. A listener Routine is AnotherMe's app listener; it can only be paused and resumed, and goes away when the Human revokes AnotherMe's access to the app.
+	Routine     Routine        `json:"routine"`
+	Source      string         `json:"source"`
+	Tier        AutomationTier `json:"tier"`
+	TriggerType string         `json:"trigger_type"`
+}
+
+// AutomationAction defines model for Automation.Action.
+type AutomationAction string
+
+// AutomationConnectionHealth defines model for Automation.ConnectionHealth.
+type AutomationConnectionHealth string
+
+// AutomationLastOutcome defines model for Automation.LastOutcome.
+type AutomationLastOutcome string
+
+// AutomationCapability defines model for AutomationCapability.
+type AutomationCapability struct {
+	Sources      []string       `json:"sources"`
+	Tier         AutomationTier `json:"tier"`
+	TriggerTypes []string       `json:"trigger_types"`
+}
+
+// AutomationPage defines model for AutomationPage.
+type AutomationPage struct {
+	CapabilityMatrix []AutomationCapability `json:"capability_matrix"`
+	Items            []Automation           `json:"items"`
+	Page             PageMeta               `json:"page"`
+}
+
+// AutomationTier defines model for AutomationTier.
+type AutomationTier string
 
 // BrowserConnectionConfigureRequest The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it.
 type BrowserConnectionConfigureRequest struct {
@@ -9511,6 +9692,22 @@ type LibraryDocumentSelection struct {
 
 // LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
 type LibraryDocumentSelectionView string
+
+// LiveWork defines model for LiveWork.
+type LiveWork struct {
+	AgentActorId *string          `json:"agent_actor_id,omitempty"`
+	Category     LiveWorkCategory `json:"category"`
+	MessageId    *string          `json:"message_id,omitempty"`
+	RoomId       string           `json:"room_id"`
+	RoomName     string           `json:"room_name"`
+	RunId        *string          `json:"run_id,omitempty"`
+	Status       string           `json:"status"`
+	TaskId       *string          `json:"task_id,omitempty"`
+	Title        string           `json:"title"`
+}
+
+// LiveWorkCategory defines model for LiveWork.Category.
+type LiveWorkCategory string
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -11712,6 +11909,17 @@ type PasswordChangeRequest struct {
 
 	// NewPassword 8-1024 UTF-8 bytes. TeamHub counts bytes; minLength and maxLength count characters, so they bound the byte rule only loosely.
 	NewPassword *string `json:"new_password,omitempty"`
+}
+
+// PersonalAction defines model for PersonalAction.
+type PersonalAction struct {
+	DecisionId *string    `json:"decision_id,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	Kind       string     `json:"kind"`
+	MessageId  *string    `json:"message_id,omitempty"`
+	RoomId     string     `json:"room_id"`
+	RoomName   string     `json:"room_name"`
+	TaskId     *string    `json:"task_id,omitempty"`
 }
 
 // PersonalInsight defines model for PersonalInsight.
@@ -14341,8 +14549,9 @@ type WebSiteAuthorizationList struct {
 // WorkItem defines model for WorkItem.
 type WorkItem struct {
 	// ArchivedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ArchivedAt *Timestamp           `json:"archived_at,omitempty"`
-	Assignees  []WorkItemAssignment `json:"assignees"`
+	ArchivedAt       *Timestamp           `json:"archived_at,omitempty"`
+	Assignees        []WorkItemAssignment `json:"assignees"`
+	ChildWorkItemIds *[]Id                `json:"child_work_item_ids,omitempty"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt            Timestamp             `json:"created_at"`
@@ -14354,6 +14563,9 @@ type WorkItem struct {
 	Id   Id           `json:"id"`
 	Kind WorkItemKind `json:"kind"`
 
+	// LastProgressAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastProgressAt *Timestamp `json:"last_progress_at,omitempty"`
+
 	// Number Stable Tenant-scoped Work Item display number.
 	Number int64 `json:"number"`
 
@@ -14361,12 +14573,20 @@ type WorkItem struct {
 	OriginMessageId *Id `json:"origin_message_id,omitempty"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId     *Id                           `json:"origin_room_id,omitempty"`
-	Priority         WorkItemPriority              `json:"priority"`
-	ReferencedActors []ActorRef                    `json:"referenced_actors"`
-	Resolution       *WorkItemResolution           `json:"resolution,omitempty"`
-	State            WorkItemState                 `json:"state"`
-	TaskExecution    *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
+	OriginRoomId *Id `json:"origin_room_id,omitempty"`
+
+	// ParentWorkItemId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ParentWorkItemId *Id                 `json:"parent_work_item_id,omitempty"`
+	Priority         WorkItemPriority    `json:"priority"`
+	ProgressRevision *int64              `json:"progress_revision,omitempty"`
+	ReferencedActors []ActorRef          `json:"referenced_actors"`
+	Resolution       *WorkItemResolution `json:"resolution,omitempty"`
+	SessionRoomIds   *[]Id               `json:"session_room_ids,omitempty"`
+
+	// StaleReminderAt Current Human's outstanding reminder. Open this Work Item to review.
+	StaleReminderAt *time.Time                    `json:"stale_reminder_at,omitempty"`
+	State           WorkItemState                 `json:"state"`
+	TaskExecution   *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id     `json:"tenant_id"`
@@ -14527,10 +14747,16 @@ type WorkItemCreateRequest struct {
 	Kind             WorkItemKind `json:"kind"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId       *Id               `json:"origin_room_id,omitempty"`
+	OriginRoomId *Id `json:"origin_room_id,omitempty"`
+
+	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
+	ParentWorkItemId   *string           `json:"parent_work_item_id,omitempty"`
 	Priority           *WorkItemPriority `json:"priority,omitempty"`
 	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
-	Title              string            `json:"title"`
+
+	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
+	SessionRoomIds *[]Id  `json:"session_room_ids,omitempty"`
+	Title          string `json:"title"`
 }
 
 // WorkItemKind defines model for WorkItemKind.
@@ -14597,16 +14823,38 @@ type WorkItemTransitionRequest struct {
 
 // WorkItemUpdateRequest defines model for WorkItemUpdateRequest.
 type WorkItemUpdateRequest struct {
-	Description        *string           `json:"description,omitempty"`
-	ExpectedVersion    int64             `json:"expected_version"`
-	Priority           *WorkItemPriority `json:"priority,omitempty"`
-	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
-	Title              *string           `json:"title,omitempty"`
+	Description     *string `json:"description,omitempty"`
+	ExpectedVersion int64   `json:"expected_version"`
+
+	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
+	ParentWorkItemId *string           `json:"parent_work_item_id,omitempty"`
+	Priority         *WorkItemPriority `json:"priority,omitempty"`
+
+	// Progress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
+	Progress           *WorkItemUpdateRequestProgress `json:"progress,omitempty"`
+	ReferencedActorIds *[]Id                          `json:"referenced_actor_ids,omitempty"`
+
+	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
+	SessionRoomIds *[]Id   `json:"session_room_ids,omitempty"`
+	Title          *string `json:"title,omitempty"`
 }
+
+// WorkItemUpdateRequestProgress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
+type WorkItemUpdateRequestProgress string
 
 // WorkItemVersionRequest defines model for WorkItemVersionRequest.
 type WorkItemVersionRequest struct {
 	ExpectedVersion int64 `json:"expected_version"`
+}
+
+// WorkOverview defines model for WorkOverview.
+type WorkOverview struct {
+	LiveCenter []LiveWork       `json:"live_center"`
+	NeedsYou   []PersonalAction `json:"needs_you"`
+
+	// Revision Opaque content revision. Replace both collections together on refresh.
+	Revision   string    `json:"revision"`
+	SnapshotAt time.Time `json:"snapshot_at"`
 }
 
 // ActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -14996,6 +15244,12 @@ type DeleteAgentSkillBindingParams struct {
 type UploadAgentSkillPackageParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListTenantAutomationsParams defines parameters for ListTenantAutomations.
+type ListTenantAutomationsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // UploadTenantDocumentParams defines parameters for UploadTenantDocument.

@@ -16,25 +16,6 @@ import (
 // transaction; a listener never wakes the mentioned Agent itself.
 type EventRouter func(ctx context.Context, tx pgx.Tx, record store.RoomReminder, events []ListenerEvent) error
 
-// routeListenerEventsTx records the routed events as delivered so a later poll
-// never hands them over again.
-func routeListenerEventsTx(ctx context.Context, tx pgx.Tx, queries *store.Queries, record store.RoomReminder, events []ListenerEvent, router EventRouter) error {
-	if err := router(ctx, tx, record, events); err != nil {
-		return err
-	}
-	for _, event := range events {
-		if event.EventID == "" {
-			continue
-		}
-		if _, err := queries.InsertRoutineEventDelivery(ctx, store.InsertRoutineEventDeliveryParams{
-			RoutineID: record.ID, Source: event.Source, UpstreamEventID: event.EventID,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // InstallListenerInTx installs a listener Routine that an Agent owns under a
 // template key and that mentions that Agent, in the caller's transaction.
 func InstallListenerInTx(ctx context.Context, tx pgx.Tx, queries *store.Queries, authority Authority, agentID, key, name, instruction string, trigger json.RawMessage) error {
