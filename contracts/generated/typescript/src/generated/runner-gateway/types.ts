@@ -36,7 +36,8 @@ export type AgentToDaemonEnvelope =
   | ModelInvokeCancel
   | LocalTtsStreamCancel
   | OperationAck
-  | ComputerToolCall;
+  | ComputerToolCall
+  | CapabilityProcessResources;
 export type ProtocolVersion = "2";
 export type Id = string;
 export type PositiveInteger = number;
@@ -90,7 +91,8 @@ export type ServiceFeature =
   | "activity_progress"
   | "local_plugins"
   | "local_plugin_setup"
-  | "local_plugin_media";
+  | "local_plugin_media"
+  | "process_resources";
 export type JsonValue =
   | null
   | boolean
@@ -727,6 +729,10 @@ export type OperationAck = OperationIdentity & {
   command_id: Id;
   through_seq: PositiveInteger;
 };
+export type CapabilityProcessResources = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "process_resources";
+};
 export type DaemonToAgentEnvelope =
   | RunnerHello
   | RunnerHeartbeat
@@ -786,7 +792,9 @@ export type DaemonToAgentEnvelope =
   | OperationCompleted
   | OperationFailed
   | OperationCancelled
-  | ComputerToolResult;
+  | ComputerToolResult
+  | CapabilityProcessResourcesSucceeded
+  | CapabilityProcessResourcesFailed;
 /**
  * @minItems 1
  * @maxItems 5
@@ -1814,6 +1822,18 @@ export type OperationCancelled = OperationIdentity & {
   type: "operation.cancelled";
   seq: PositiveInteger;
   reason: string;
+};
+export type CapabilityProcessResourcesSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "process_resources";
+  outcome: "succeeded";
+  metrics: ProcessSnapshot;
+};
+export type CapabilityProcessResourcesFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "process_resources";
+  outcome: "failed";
+  error: AgentRunnerError;
 };
 
 export interface RunnerWelcome {
@@ -5131,4 +5151,75 @@ export interface ComputerToolResult {
   agent_id: Id;
   result: OpaqueObject;
   kind: "computer_tool";
+}
+export interface ProcessSnapshot {
+  generation: Id;
+  sampled_at: string;
+  partial: boolean;
+  /**
+   * @maxItems 8
+   */
+  batches:
+    | []
+    | [ProcessBatch]
+    | [ProcessBatch, ProcessBatch]
+    | [ProcessBatch, ProcessBatch, ProcessBatch]
+    | [ProcessBatch, ProcessBatch, ProcessBatch, ProcessBatch]
+    | [ProcessBatch, ProcessBatch, ProcessBatch, ProcessBatch, ProcessBatch]
+    | [
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+      ]
+    | [
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+      ]
+    | [
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+        ProcessBatch,
+      ];
+}
+export interface ProcessBatch {
+  /**
+   * @maxItems 1024
+   */
+  processes: ProcessResource[];
+}
+export interface ProcessResource {
+  pid: number;
+  parent_pid?: number;
+  birth?: string;
+  category: "attributed" | "shared" | "external" | "unknown";
+  idle_resident?: boolean;
+  cpu_percent?: number;
+  rss_bytes?: number;
+  threads?: number;
+  reason?:
+    | "first_sample"
+    | "generation_changed"
+    | "permission_denied"
+    | "partial_failure";
+  /**
+   * @maxItems 128
+   */
+  runs?: ProcessRun[];
+}
+export interface ProcessRun {
+  run_id: Id;
+  operation_id: Id;
 }

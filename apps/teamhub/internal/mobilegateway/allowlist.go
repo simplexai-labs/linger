@@ -80,6 +80,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/external-connections/:/agent-grants"},
 	{"PUT", "/v0/external-connections/:/agent-grants/:"},
 	{"GET", "/v0/tenants/:/local-computers"},
+	{"GET", "/v0/tenants/:/local-computers/:/processes"},
 	{"POST", "/v0/tenants/:/agents"},
 	{"PATCH", "/v0/tenants/:/agents/:"},
 	{"DELETE", "/v0/tenants/:/agents/:"},

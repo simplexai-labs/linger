@@ -187,6 +187,7 @@ func codexLaunch(profile Profile, spec RunSpec, executable, home, key string, at
 		front: front,
 	}
 	proc.res.bind(key, profile)
+	proc.res.observe(proc.pid)
 	proc.transport.noticeHook = proc.dispatchNotice
 	proc.transport.serverCallHook = proc.answerServerCall
 	go func() {
@@ -215,6 +216,7 @@ func (p *codexProcess) logger() *slog.Logger {
 // external; later actions never change that.
 func (p *codexProcess) reap() {
 	err := p.cmd.Wait()
+	p.res.lease.Release()
 	p.mu.Lock()
 	p.waitErr, p.state, p.reaped = err, p.cmd.ProcessState, true
 	p.external = !p.terminated

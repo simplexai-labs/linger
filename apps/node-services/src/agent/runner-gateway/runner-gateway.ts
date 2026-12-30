@@ -21,6 +21,7 @@ import {
   type LocalModelRequestMetricsCommand,
   type LocalModelSourceCommand,
   type LocalModelsStaticMetricsCommand,
+  type ProcessResourcesCommand,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
@@ -454,6 +455,10 @@ export class RunnerGateway
     command: LocalModelsKitActionCommand,
   ): Promise<LocalModelsKitActionAck> {
     return this.#localModelsKit.act(command);
+  }
+
+  async readProcesses(command: ProcessResourcesCommand) {
+    return this.#localModelsStaticMetrics.readProcesses(command);
   }
 
   async readLocalModelsStaticMetrics(

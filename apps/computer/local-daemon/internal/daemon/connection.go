@@ -380,6 +380,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("download_source.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityProcessResources:
+		if !d.welcomeSeen || !d.processResources || command.ConnectionEpoch != d.connectionEpoch || command.RunnerID != d.computerID {
+			return errors.New("unnegotiated process snapshot")
+		}
+		go func() {
+			if err := d.handleProcessResources(connectionCtx, stream, command); err != nil && connectionCtx.Err() == nil {
+				slog.Warn("process_resources.outcome_not_sent")
+			}
+		}()
 	case protocol.CommandCapabilityLocalModelsStaticMetrics:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Local models static metrics command uses a stale connection epoch")
@@ -446,6 +455,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.setGatewayState("connected")
 	d.byokEndpoint.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokEndpoint))
 	d.byokConcurrency.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokConcurrency))
+	d.processResources = slices.Contains(command.ServiceFeatures, wire.KindProcessResources)
 	d.selfHostedModels.Store(slices.Contains(command.ServiceFeatures, "self_hosted_models"))
 	d.directPiModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDirectPiModelSource))
 	d.antigravityModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityModelSource))
