@@ -788,10 +788,17 @@
   (`background_wait: true`, `stop_hook_active: true`) to settle immediately
   when a visible final Room reply is confirmed while keeping unreplied,
   `--continuing`, steered, AlterEgo Task, and orchestration-tool waits intact.
-  The same helper binary also exposes a ScreenCaptureKit-free `--query-daemon`
-  JSON-line mode used by `internal/linger/localtools/cua_mac_query_darwin.go`
-  (mirrored in embedded `mac_cg_query_darwin.swift` for unbundled developer
-  runs, with automatic fallback to `/usr/bin/osascript`).
+  The same helper binary (compiled with
+  `apps/desktop/packaging/mac/DesktopTakeover.swift` alongside
+  `linger-window-share.swift` and `FloatingPIP.swift`) also exposes a
+  ScreenCaptureKit-free `--query-daemon` JSON-line mode used by
+  `internal/linger/localtools/cua_mac_query_darwin.go` and macOS desktop window
+  takeover backend `internal/linger/localtools/takeover_desktop_darwin.go`.
+  Core query ops are mirrored in embedded `mac_cg_query_darwin.swift` for
+  unbundled developer runs (with automatic fallback to `/usr/bin/osascript`),
+  while `desktop_takeover_v1` ops live exclusively in packaged
+  `DesktopTakeover.swift` so unbundled fallbacks omit the capability and fail
+  closed with `unsupported_op`.
 - Live computer viewport supervision (`internal/linger/localtools/live_viewport_state.go`,
   `live_viewport_bridge.go`, `live_viewport_capture.go`) extends the private
   `takeoverBridge` IPC endpoint (Unix domain socket on macOS/Linux via

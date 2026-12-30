@@ -434,6 +434,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
 
     def test_window_share_swift_supports_query_daemon_mode(self):
         swift_path = os.path.join(HERE, "mac", "linger-window-share.swift")
+        takeover_path = os.path.join(HERE, "mac", "DesktopTakeover.swift")
         embedded_path = os.path.join(
             HERE, "..", "..", "..", "apps", "computer", "local-daemon", "internal", "linger", "localtools", "mac_cg_query_darwin.swift"
         )
@@ -441,10 +442,15 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
             text = source.read()
         with open(embedded_path, encoding="utf-8") as embedded_source:
             embedded_text = embedded_source.read()
+        with open(takeover_path, encoding="utf-8") as source:
+            takeover_text = source.read()
         self.assertEqual(
             self._extract_shared_mac_query_block(text, "linger-window-share.swift"),
             self._extract_shared_mac_query_block(embedded_text, "mac_cg_query_darwin.swift"),
         )
+        self.assertIn('"desktop_takeover_v1"', takeover_text)
+        self.assertIn("handleMacDesktopTakeoverQueryOp", text)
+        self.assertNotIn("desktop_takeover_v1", embedded_text)
         self.assertIn('"--query-daemon"', text)
         self.assertIn('"linger-cg-query-v1"', text)
         for op_name in (
@@ -461,7 +467,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
             out_bin = os.path.join(tempfile.mkdtemp(prefix="lws-query-test-"), "linger-window-share")
             self.addCleanup(shutil.rmtree, os.path.dirname(out_bin), True)
             floating_pip_path = os.path.join(HERE, "mac", "FloatingPIP.swift")
-            subprocess.run([swiftc_bin, "-sdk", sdk_dir, "-O", swift_path, floating_pip_path, "-o", out_bin], check=True)
+            subprocess.run([swiftc_bin, "-sdk", sdk_dir, "-O", swift_path, floating_pip_path, takeover_path, "-o", out_bin], check=True)
             with subprocess.Popen(
                 [out_bin, "--query-daemon"],
                 stdin=subprocess.PIPE,
@@ -470,7 +476,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
             ) as proc:
                 assert proc.stdin is not None and proc.stdout is not None
                 banner = json.loads(proc.stdout.readline())
-                self.assertEqual(banner, {"ready": "linger-cg-query-v1"})
+                self.assertEqual(banner, {"ready": "linger-cg-query-v1", "capabilities": ["desktop_takeover_v1"]})
                 proc.stdin.write(json.dumps({"id": 1, "op": "window_display_info", "pid": os.getpid(), "window_id": 999999999}) + "\n")
                 proc.stdin.flush()
                 reply = json.loads(proc.stdout.readline())

@@ -30,6 +30,10 @@ const windowSharePipSource = path.join(
   desktop,
   "packaging/mac/FloatingPIP.swift",
 );
+const windowShareDesktopTakeoverSource = path.join(
+  desktop,
+  "packaging/mac/DesktopTakeover.swift",
+);
 const windowShareIcon = path.join(desktop, "resources/linger.icns");
 const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
 const WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
@@ -193,6 +197,7 @@ async function stageWindowShareHelper(target, go, version) {
       go.swiftTarget,
       windowShareSource,
       windowSharePipSource,
+      windowShareDesktopTakeoverSource,
       "-o",
       output,
     ]);
