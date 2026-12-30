@@ -217,22 +217,32 @@ func TestRefreshRejectsStatusOutsideTheContract(t *testing.T) {
 
 	healthy := model("healthy-keep:Q4_K_M", "idle")
 	broken := model(testModel, "warming")
-	// An Agent stores pi_model whole, so one longer than the contract is not cut.
-	long := model("other:Q4_K_M", "idle")
-	long["pi_model"] = "localmodels-library/" + strings.Repeat("x", 200)
 	badURL := model("bad-url:Q4_K_M", "absent")
 	badURL["source_url"] = "http://huggingface.co/Qwen/Qwen3-4B"
 	badPromptSpeed := model("bad-speed:Q4_K_M", "loaded")
 	badPromptSpeed["prompt_tokens_per_second"] = -5.0
-	for _, entry := range []map[string]any{broken, long, badURL, badPromptSpeed} {
+	for _, entry := range []map[string]any{broken, badURL, badPromptSpeed} {
 		fake.write("status.json", status(healthy, entry))
 		snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
 		if !snapshot.Available {
 			t.Fatalf("expected healthy sibling to survive incompatible row, got %+v", snapshot)
 		}
 		if len(snapshot.Models) != 1 || snapshot.Models[0].ID != "healthy-keep:Q4_K_M" {
-			t.Fatalf("expected only healthy sibling row to survive, got %+v", snapshot.Models)
+			t.Fatalf("expected only healthy sibling row to survive, got %+v", snapshot)
 		}
+	}
+
+	// An Agent stores pi_model whole, so one longer than the contract is never cut,
+	// but the installed row survives with pi_model omitted so users can still remove it.
+	long := model("other:Q4_K_M", "idle")
+	long["pi_model"] = "localmodels-library/" + strings.Repeat("x", 200)
+	fake.write("status.json", status(healthy, long))
+	snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+	if !snapshot.Available || len(snapshot.Models) != 2 {
+		t.Fatalf("expected oversized pi_model row to survive with empty pi_model, got %+v", snapshot)
+	}
+	if other := modelState(snapshot, "other:Q4_K_M"); other == nil || other.PiModel != "" {
+		t.Fatalf("expected other:Q4_K_M with empty pi_model, got %+v", other)
 	}
 }
 

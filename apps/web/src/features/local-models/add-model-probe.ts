@@ -34,6 +34,7 @@ export type AddModelInspectionState =
       readonly selectedVariantId: string;
     }
   | {
+      readonly accessReason?: "gated" | "not_found_or_private";
       readonly hub: CustomModelHub;
       readonly invalidToken: boolean;
       readonly kind: "gated";
@@ -202,6 +203,7 @@ export async function executeCustomModelProbe(params: {
       return {
         kind: "inspection",
         state: {
+          accessReason: response.access_reason,
           hub: response.hub ?? options.hub ?? "huggingface",
           invalidToken: Boolean(scopedToken),
           kind: "gated",
@@ -291,7 +293,7 @@ export async function executeCustomModelProbe(params: {
     });
     if (
       options.autoDownloadIfGood &&
-      (verdict.verdict === "best" || verdict.verdict === "good") &&
+      verdict.verdict === "good" &&
       response.repo
     ) {
       return {

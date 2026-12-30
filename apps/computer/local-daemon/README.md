@@ -1112,7 +1112,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   `engine_done` progress fields or status row), `engine: "mlx"`,
   `host.supported_formats`, and
   hub error codes) are sent only when `runner.welcome`'s
-  `service_features` names `local_models_custom` (Computer 0.84.0 or later) and
+  `service_features` names `local_models_custom` (and the Daemon reports
+  `custom_models_supported: true` on `runner.local_models`) and
   are stripped/downgraded otherwise. Search uses transient tokens in memory.
   Custom `probe` and `custom_download` pass tokens to `localmodels` over
   stdin (`--config-stdin`, never argv), redact `hf_` and `ms_`/`ms-` tokens

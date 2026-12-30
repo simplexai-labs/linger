@@ -5591,6 +5591,9 @@ type LocalModelsKitUpdateStatus struct {
 type LocalModelsSnapshot struct {
 	Available bool `json:"available"`
 
+	// CustomModelsSupported Positive capability acknowledgement from the Computer after local_models_custom negotiation: true when the Daemon supports execute:local_models_custom and local_models custom_download.
+	CustomModelsSupported *bool `json:"custom_models_supported,omitempty"`
+
 	// Debug Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 	Debug *LocalModelsDebugInfo `json:"debug,omitempty"`
 

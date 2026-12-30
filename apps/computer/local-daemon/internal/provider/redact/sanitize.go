@@ -254,7 +254,7 @@ func tokenLabel(token string) string {
 	if strings.HasPrefix(token, "hf_") && len(token) >= 19 && isAlphaNum(token[3:]) {
 		return "[REDACTED HF TOKEN]"
 	}
-	if (strings.HasPrefix(token, "ms_") || strings.HasPrefix(token, "ms-")) && len(token) >= 19 && isHubTokenBody(token[3:]) {
+	if isModelScopeToken(token) {
 		return "[REDACTED MODELSCOPE TOKEN]"
 	}
 	if strings.HasPrefix(token, "AKIA") && len(token) == 20 {
@@ -298,12 +298,45 @@ func isAlphaNum(s string) bool {
 	return true
 }
 
-func isHubTokenBody(s string) bool {
+func isModelScopeToken(token string) bool {
+	if strings.HasPrefix(token, "ms_") {
+		body := token[3:]
+		return len(body) >= 16 && isAlphaNum(body) && hasDigit(body)
+	}
+	if strings.HasPrefix(token, "ms-") {
+		body := token[3:]
+		if isUUID(body) {
+			return true
+		}
+		return len(body) >= 20 && isAlphaNum(body) && hasDigit(body)
+	}
+	return false
+}
+
+func hasDigit(s string) bool {
+	for i := range len(s) {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func isHex(s string) bool {
 	for i := range len(s) {
 		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			return false
 		}
 	}
-	return true
+	return len(s) > 0
+}
+
+// isUUID matches canonical 8-4-4-4-12 hyphenated hex UUIDs (e.g. ModelScope SDK tokens).
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	return s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-' &&
+		isHex(s[0:8]) && isHex(s[9:13]) && isHex(s[14:18]) && isHex(s[19:23]) && isHex(s[24:36])
 }

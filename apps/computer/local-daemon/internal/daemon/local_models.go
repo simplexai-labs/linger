@@ -492,6 +492,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	if !d.localModelsCustom.Load() {
 		snapshot = stripLocalModelsCustom(snapshot)
+	} else {
+		supported := true
+		snapshot.CustomModelsSupported = &supported
 	}
 	if !d.localModelsDiagnostics.Load() {
 		snapshot = downgradeLocalModelsSnapshot(snapshot)
@@ -930,6 +933,7 @@ func stripLocalModelsExternalHolders(snapshot wire.LocalModelsSnapshot) wire.Loc
 // Engine "mlx" is separately gated by local_models_forward_compat or
 // local_models_custom in downgradeLocalModelsForwardCompat.
 func stripLocalModelsCustom(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	snapshot.CustomModelsSupported = nil
 	if snapshot.Host != nil && len(snapshot.Host.SupportedFormats) > 0 {
 		hostCopy := *snapshot.Host
 		hostCopy.SupportedFormats = nil

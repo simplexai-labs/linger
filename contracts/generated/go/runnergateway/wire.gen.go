@@ -2397,6 +2397,7 @@ type LocalModelsSnapshot struct {
 	Models                  []LocalModel                  `json:"models"`
 	Debug                   *LocalModelsDebugInfo         `json:"debug,omitempty"`
 	LocalImportSupported    *bool                         `json:"local_import_supported,omitempty"`
+	CustomModelsSupported   *bool                         `json:"custom_models_supported,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsSnapshot.

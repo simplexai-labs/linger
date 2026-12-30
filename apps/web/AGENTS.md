@@ -451,11 +451,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `use-add-model-flow.ts`, `add-model-probe.ts`, `add-model-search-results.tsx`,
   `probe-guardrail-card.tsx`, and `import-local-model-modal.tsx`): a two-tab
   modal (`Download` and `From this computer`). `Download` provides one
-  universal search / Hugging Face / ModelScope link input, hardware-tiered
-  ranking (folding oversized results behind `Too large for this computer`),
-  silent zero-download probing before download (cancelled if the user switches
-  tabs), plain-language fit verdicts with a `Size` selector, an on-demand
-  repo-scoped token field on gated repositories, and raw non-GGUF auto-rescue.
+  universal search / Hugging Face / ModelScope link input, popularity-sorted
+  community search results (never guessing fit or file size from repo names),
+  silent zero-download probing on full URLs or explicit submit/Download clicks
+  (cancelled if the user switches tabs), Kit-authoritative fit verdicts with a
+  `Size` selector, a `not_found_or_private` state with an optional token
+  disclosure alongside the on-demand repo-scoped token field for genuinely
+  gated repositories, and exact-stem raw non-GGUF auto-rescue.
   `From this computer` auto-scans local model folders (Ollama, LM Studio,
   Hugging Face / ModelScope caches, and saved folders) with minimalist
   `Source · Size` rows and native desktop `Choose file…` / `Choose folder…`

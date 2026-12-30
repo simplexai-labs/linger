@@ -20,7 +20,8 @@ export const localImportMessages = defineMessages("localModelImport", {
   // From this computer panel inside Add model.
   rescan: "Rescan",
   lookingForModels: "Looking for models…",
-  lookingForModelsHint: "Linger, Ollama, LM Studio, and your saved folders",
+  lookingForModelsHint:
+    "Ollama, LM Studio, Hugging Face, ModelScope, and your saved folders",
   foundOnThisComputer: "Found on this computer",
   notListed: "Not listed?",
   chooseFileSimpleAction: "Choose file…",

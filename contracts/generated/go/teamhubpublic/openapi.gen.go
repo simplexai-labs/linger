@@ -11743,19 +11743,10 @@ type LocalModelsError struct {
 	Code    LocalModelsErrorCode `json:"code"`
 	Details *[]ErrorDetail       `json:"details,omitempty"`
 
-	// FreeBytes Structured available byte count on disk or memory refusals.
-	FreeBytes *int64 `json:"free_bytes,omitempty"`
-
 	// Message Human-readable summary safe to display; clients branch on code, not message.
-	Message string `json:"message"`
-
-	// NeedBytes Structured byte requirement on disk or memory refusals.
-	NeedBytes *int64 `json:"need_bytes,omitempty"`
-
-	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
-	Pool      *LocalModelPoolId `json:"pool,omitempty"`
-	RequestId string            `json:"request_id"`
-	Retryable *bool             `json:"retryable,omitempty"`
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
 }
 
 // LocalModelsErrorCode error.code of a refused local-models action (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. LOCAL_MODEL_ACTION_FORBIDDEN: the viewer is not the Computer owner. LOCAL_MODELS_UNAVAILABLE: the Computer has no usable localmodels tool. LOCAL_MODEL_ACTION_FAILED: the Computer refused with a library error that has no code of its own here (502). LOCAL_MODELS_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). LOCAL_MODEL_ACTION_UNCONFIRMED: the connected Computer had not decided by the action's deadline; it may still run the action, and the library snapshots show the outcome (504). The other LOCAL_MODEL_ codes are the Computer's refusal codes of the same name (409).

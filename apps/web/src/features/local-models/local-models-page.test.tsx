@@ -7859,4 +7859,22 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toHaveValue("https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF");
     expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
   });
+
+  it("prioritizes discrete GPU VRAM over larger system RAM in the free-memory readout", async () => {
+    const fixture = setup([
+      labView({
+        pools: [
+          memoryPool("system", 64, [{ gb: 20, id: "sys", name: "System" }]),
+          gpuPool(0, 16, [{ gb: 4, id: "m1", name: "Model" }]),
+        ],
+      }),
+    ]);
+
+    await renderPage(fixture);
+    await findModels();
+
+    const freeBtn = document.querySelector("[data-free-memory]");
+    expect(freeBtn).not.toBeNull();
+    expect(freeBtn).toHaveTextContent("12 GB VRAM free");
+  });
 });

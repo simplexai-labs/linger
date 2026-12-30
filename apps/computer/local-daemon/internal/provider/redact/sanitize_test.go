@@ -38,7 +38,7 @@ func TestRecognizableTokensWithoutFieldNames(t *testing.T) {
 			t.Errorf("bad boundary for %s: %q", prefix, out)
 		}
 	}
-	for _, token := range []string{"AKIA" + strings.Repeat("Q", 16), "AIza" + strings.Repeat("a", 34) + "-", "ey" + strings.Repeat("a", 12) + "." + strings.Repeat("b", 12) + "." + strings.Repeat("c", 12)} {
+	for _, token := range []string{"AKIA" + strings.Repeat("Q", 16), "AIza" + strings.Repeat("a", 34) + "-", "ms-1a2b3c4d-5e6f-4789-abcd-ef0123456789", "ey" + strings.Repeat("a", 12) + "." + strings.Repeat("b", 12) + "." + strings.Repeat("c", 12)} {
 		if got := Text("value=" + token + "."); strings.Contains(got, token) || !strings.HasSuffix(got, ".") {
 			t.Errorf("token not bounded: %q", got)
 		}
@@ -61,7 +61,19 @@ func TestTextWithSecretsScrubsLiteralTokens(t *testing.T) {
 }
 
 func TestOrdinaryDiagnosticDataSurvives(t *testing.T) {
-	for _, input := range []string{"/Users/example/project/api_key.go:12", "token_count=5 password_length=8", "sk-short", "pk_live_public_fixture", "https://example.test/a?q=1", "Compilation échouée : fichier introuvable\nnext line", "-----BEGIN PUBLIC KEY-----\npublic\n-----END PUBLIC KEY-----"} {
+	for _, input := range []string{
+		"/Users/example/project/api_key.go:12",
+		"token_count=5 password_length=8",
+		"sk-short",
+		"pk_live_public_fixture",
+		"ms-playwright-mcp-browser-cache",
+		"ms-edge-webview2-runtime",
+		"ms-vscode-remote-containers",
+		"ms_some_ordinary_identifier",
+		"https://example.test/a?q=1",
+		"Compilation échouée : fichier introuvable\nnext line",
+		"-----BEGIN PUBLIC KEY-----\npublic\n-----END PUBLIC KEY-----",
+	} {
 		if got := Text(input); got != input {
 			t.Errorf("changed ordinary data %q to %q", input, got)
 		}

@@ -1380,6 +1380,12 @@ components:
             local_models_import negotiation: true when both the Daemon and
             installed localmodels Kit support zero-copy local weight import,
             false when the Daemon supports it but the Kit is missing or older.
+        custom_models_supported:
+          type: boolean
+          description: >-
+            Positive capability acknowledgement from the Computer after
+            local_models_custom negotiation: true when the Daemon supports
+            execute:local_models_custom and local_models custom_download.
     RecordLocalModelsRequest:
       description: >-
         The latest runner.local_models snapshot of one Computer. TeamHub keeps
@@ -2268,19 +2274,6 @@ components:
         retryable:
           type: boolean
           default: false
-        need_bytes:
-          description: Structured byte requirement on disk or memory refusals.
-          type: integer
-          format: int64
-          minimum: 0
-        free_bytes:
-          description: Structured available byte count on disk or memory refusals.
-          type: integer
-          format: int64
-          minimum: 0
-        pool:
-          $ref: "#/components/schemas/LocalModelPoolId"
-          description: Memory pool implicated in a LOAD_NO_ROOM refusal.
     LocalModelsErrorResponse:
       type: object
       additionalProperties: false

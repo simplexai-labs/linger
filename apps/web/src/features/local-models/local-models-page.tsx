@@ -1793,12 +1793,24 @@ function Library({
 
   const primaryPool = useMemo(() => {
     if (!view.pools?.length) return undefined;
-    return [...view.pools].sort((a, b) => b.total_bytes - a.total_bytes)[0];
+    const gpus = view.pools.filter((pool) => pool.kind === "gpu");
+    const unified = view.pools.filter((pool) => pool.kind === "unified");
+    const candidates = gpus.length
+      ? gpus
+      : unified.length
+        ? unified
+        : view.pools;
+    return [...candidates].sort(
+      (a, b) =>
+        b.total_bytes - a.total_bytes || poolFreeBytes(b) - poolFreeBytes(a),
+    )[0];
   }, [view.pools]);
   const freeMemoryBytes = primaryPool ? poolFreeBytes(primaryPool) : undefined;
   const freeMemoryText =
-    freeMemoryBytes !== undefined
-      ? t(m.memoryFreeLabel, { free: formatGigabytes(freeMemoryBytes, t) })
+    primaryPool && freeMemoryBytes !== undefined
+      ? t(primaryPool.kind === "gpu" ? m.vramFreeLabel : m.memoryFreeLabel, {
+          free: formatGigabytes(freeMemoryBytes, t),
+        })
       : null;
   const canAddModel = !offline && !readOnly && !blocker;
 
