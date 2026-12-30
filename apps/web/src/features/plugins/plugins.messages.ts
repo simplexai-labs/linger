@@ -108,6 +108,7 @@ export const pluginsMessages = defineMessages("plugins", {
   unlockHint: "Unlock the credential store on this Computer and retry.",
   statusNeedsAttention: "Needs attention",
   configureButton: "Configure",
+  setupGuide: "Setup guide \u2197",
   uninstall: "Uninstall",
   uninstallRecoveryNotice:
     "Settings and credentials will be removed. The unverified package will be kept at {path} for recovery. Separate plugin data is kept.",

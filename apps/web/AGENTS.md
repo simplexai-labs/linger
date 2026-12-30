@@ -229,7 +229,8 @@ activity` past the recent block limit rather than pinning permanently; only
   progress like a built-in runtime. Closing the dialog leaves the install running, and only its Cancel
   button stops it. An install changes the package, so the dialog adopts the
   new fingerprint only after it has watched that install finish. Group `docs_url` and `subscription_url` beside the first
-  primary field or in the footer when there is none. Hide Subscription
+  primary field or in the footer when there is none. A plugin with nothing to
+  configure links `docs_url` as Setup guide in its details instead. Hide Subscription
   without a plan URL. A plugin that reports `sign_in` gets a browser sign-in
   button above its fields, with `subscription_url` beside it. Either an account
   or a key is enough. The button sends `sign_in` with the reviewed fingerprint

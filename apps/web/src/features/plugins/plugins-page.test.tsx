@@ -2252,6 +2252,35 @@ it("shows offline instead of a pairing error for a previously pairable channel",
   expect(screen.queryByText("Needs attention")).toBeNull();
 });
 
+it("links the guide of a channel with no settings", async () => {
+  const fixture = createTestTeamHubRuntime();
+  const { items } =
+    await fixture.client.listTenantLocalComputers("tenant-northstar");
+  const plugin: TeamHubLocalComputerPlugin = {
+    id: "sample",
+    name: "Sample",
+    source: "local",
+    installed: true,
+    enabled: true,
+    status: "ready",
+    docs_url: "https://example.org/guide",
+    allowed_env: [],
+    configured_env_keys: [],
+    models: [],
+    capabilities: ["channel"],
+    channels: [{ id: "chat", name: "Sample chat", status: "pairable" }],
+  };
+  fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+    items: [{ ...items[0]!, status: "online", local_plugins: [plugin] }],
+  }));
+  renderPlugins(fixture);
+  fireEvent.click(await screen.findByRole("link", { name: "Sample" }));
+  expect(
+    await screen.findByRole("link", { name: "Setup guide \u2197" }),
+  ).toHaveAttribute("href", plugin.docs_url);
+  expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+});
+
 it("asks the owner to review a plugin that changed while its setup was open", async () => {
   const fixture = createTestTeamHubRuntime();
   const { items } =

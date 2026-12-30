@@ -327,7 +327,6 @@ export function PluginDetails({
   const canConfigure =
     Boolean(plugin.install) ||
     plugin.allowed_env.length > 0 ||
-    Boolean(plugin.docs_url) ||
     (Boolean(plugin.install_hint) &&
       !plugin.connectors?.some((c) => c.authorization)) ||
     hasAcpRuntimeCapability(plugin);
@@ -428,6 +427,15 @@ export function PluginDetails({
                   : pluginsMessages.configureButton,
               )}
             </Button>
+          ) : plugin.docs_url ? (
+            <a
+              className="text-xs text-muted-foreground hover:text-foreground"
+              href={plugin.docs_url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t(pluginsMessages.setupGuide)}
+            </a>
           ) : null}
           <Button
             aria-label={t(pluginsMessages.uninstallAria, { name: plugin.name })}
