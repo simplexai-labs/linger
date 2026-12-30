@@ -19,7 +19,7 @@ import (
 )
 
 func TestWorkOverviewTaskRooms(t *testing.T) {
-	allowParallelIntegrationTest(t)
+	serialIntegrationTest(t, serialWallClockBound)
 	dir, err := os.MkdirTemp("", "ov-")
 	if err != nil {
 		t.Fatal(err)
