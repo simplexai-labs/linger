@@ -17,7 +17,11 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { roomDialogMessages as m } from "./room-dialogs.messages";
-import { roomQueryKey, tenantRoomsQueryKey } from "./room-queries";
+import {
+  chatLayoutQueryKey,
+  roomQueryKey,
+  tenantRoomsQueryKey,
+} from "./room-queries";
 
 export function RoomDeleteDialog({
   closeAfterNavigation = false,
@@ -116,11 +120,16 @@ export function RoomDeleteDialog({
             ? {
                 ...current,
                 items: current.items.filter(
-                  (candidate) => candidate.id !== room.id,
+                  (candidate) =>
+                    candidate.id !== room.id &&
+                    candidate.parent_room_id !== room.id,
                 ),
               }
             : current,
       );
+      void queryClient.invalidateQueries({
+        queryKey: chatLayoutQueryKey(tenantId),
+      });
       if (!navigateOnDelete) {
         removeDeletedRoomQuery();
         onClose();

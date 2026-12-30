@@ -16,6 +16,7 @@ import type { TeamHubRoomEvent } from "@/features/teamhub/teamhub-types";
 import { applyTeamHubEventSignal, TeamHubEventSync } from "./event-sync";
 import { artifactPreviewCache } from "./files/artifact-preview-cache";
 import {
+  chatLayoutQueryKey,
   roomBackgroundTasksQueryKey,
   roomMembersQueryKey,
   roomQueryKey,
@@ -97,6 +98,20 @@ describe("TeamHub event signals", () => {
     room.stop();
     other.stop();
   });
+
+  it.each(["room.deleted", "room.member.removed"] as const)(
+    "invalidates personal placements on %s",
+    async (eventType) => {
+      const client = new QueryClient();
+      const layout = [...chatLayoutQueryKey("tenant-a"), "viewer"];
+      client.setQueryData(layout, {});
+      await applyTeamHubEventSignal(client, {
+        type: "room.event",
+        event: roomEvent(eventType),
+      });
+      expect(client.getQueryState(layout)?.isInvalidated).toBe(true);
+    },
+  );
 
   it("marks an unmounted Room list stale until it mounts", async () => {
     const queryClient = new QueryClient();

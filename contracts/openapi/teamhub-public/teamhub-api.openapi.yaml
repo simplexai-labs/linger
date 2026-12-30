@@ -490,10 +490,10 @@ paths:
     get:
       tags: [Agents]
       operationId: listTenantAgents
-      summary: List every Agent Registration in an accessible Tenant.
+      summary: List visible active Agents, including those without a Direct Room.
       description: >-
-        Returns complete Agent Registration records for every status. Product Clients use
-        created_by and status to determine Sponsor-owned admission candidates.
+        Includes Agents visible through shared membership. Use created_by and visibility_scope
+        to limit chat suggestions to the caller's own and workspace-visible Agents.
       parameters:
         - $ref: '../components/common.yaml#/components/parameters/Cursor'
         - $ref: '../components/common.yaml#/components/parameters/Limit'
@@ -2533,6 +2533,55 @@ paths:
             application/json:
               schema:
                 $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+  /v0/tenants/{tenantId}/me/chat-layout:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Rooms]
+      operationId: getChatLayout
+      summary: Read the calling Human's chat layout, initially empty at revision zero.
+      responses:
+        '200':
+          description: The current personal layout.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/ChatLayout'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+    put:
+      tags: [Rooms]
+      operationId: updateChatLayout
+      summary: Replace the calling Human's chat layout.
+      description: >-
+        Arrays define order. Use unique client-assigned group IDs and place each Room at most
+        once. Omit group_id for ungrouped Rooms. Omitted Rooms are ungrouped and unranked.
+        Omitting a group never deletes its chats. Inaccessible Rooms, unknown groups, duplicate
+        IDs and blank names are rejected. On 409 CHAT_LAYOUT_CONFLICT reload before editing.
+        A successful edit emits a personal chat-layout resource.invalidated hint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/domain.yaml#/components/schemas/UpdateChatLayoutRequest'
+      responses:
+        '200':
+          description: The current personal layout.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/ChatLayout'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
   /v0/tenants/{tenantId}/room-activity:
     $ref: '../paths/room-run-control.yaml#/tenantRoomActivity'
   /v0/rooms/{roomId}/background-tasks:

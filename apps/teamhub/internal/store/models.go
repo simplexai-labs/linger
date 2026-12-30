@@ -450,6 +450,36 @@ type CaptureTranscriptCoverage struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ChatGroup struct {
+	TenantID  string             `json:"tenant_id"`
+	ActorID   string             `json:"actor_id"`
+	GroupID   string             `json:"group_id"`
+	Name      string             `json:"name"`
+	Position  int64              `json:"position"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ChatLayout struct {
+	TenantID string `json:"tenant_id"`
+	ActorID  string `json:"actor_id"`
+	Revision int64  `json:"revision"`
+}
+
+type ChatLayoutRoom struct {
+	TenantID string `json:"tenant_id"`
+	ActorID  string `json:"actor_id"`
+	RoomID   string `json:"room_id"`
+}
+
+type ChatPlacement struct {
+	TenantID string      `json:"tenant_id"`
+	ActorID  string      `json:"actor_id"`
+	RoomID   string      `json:"room_id"`
+	GroupID  pgtype.Text `json:"group_id"`
+	Position int64       `json:"position"`
+}
+
 type CommandReplay struct {
 	Scope          string             `json:"scope"`
 	Operation      string             `json:"operation"`
