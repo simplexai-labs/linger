@@ -154,10 +154,15 @@ activity` past the recent block limit rather than pinning permanently; only
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.
-  Show the execution policy switch only when its own value is reported.
+  The Computer reports whether unverified plugins may run programs. While that
+  is off, offer to allow it only when such a plugin is installed, and ask first.
+  While it is on, always show the switch that turns it off. Enabling waits for it
+  only when `runtimeBlockedByPolicy` says that nothing in the package can work
+  without it. Skills and HTTP connectors need no program.
   With the marketplace bridge on the selected local Desktop, keep installed
   inventory separate from catalog browsing. Add supports a public GitHub
-  marketplace or the native ZIP picker. Marketplace refresh and removal change
+  marketplace or the native ZIP picker. A search on the Marketplaces page covers
+  every source and names each repository. Marketplace refresh and removal change
   only subscriptions and cached catalogs. The official badge follows the
   built-in repository, never catalog text. Show the icon the catalog publishes,
   or one for the first capability. Display the actual repository before

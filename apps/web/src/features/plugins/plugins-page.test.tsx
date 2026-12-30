@@ -37,11 +37,7 @@ import { defineGlobalProperty } from "@/test/global-properties";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
-import {
-  PLUGINS_ENTRY_SEEN_STORAGE_KEY,
-  PLUGINS_MARKETPLACES_SEEN_STORAGE_KEY,
-  resetPluginsNewBadgeStateForTest,
-} from "./plugins-new-badge";
+import { PLUGINS_MARKETPLACES_SEEN_STORAGE_KEY } from "./first-visit-badge";
 import { PluginsPage } from "./plugins-page";
 
 const dshIconSvg =
@@ -145,7 +141,6 @@ function resetLocalStorage() {
       setItem: (key: string, value: string) => values.set(key, value),
     } satisfies Storage,
   });
-  resetPluginsNewBadgeStateForTest();
 }
 
 describe("PluginsPage", () => {
@@ -155,7 +150,6 @@ describe("PluginsPage", () => {
 
   afterEach(() => {
     cleanup();
-    resetPluginsNewBadgeStateForTest();
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   });
 
@@ -857,7 +851,6 @@ describe("PluginsPage", () => {
       description: "Search the workspace.",
       icon_svg: dshIconSvg,
       source: "local",
-      allow_unverified: true,
       enabled: false,
       installed: true,
       allowed_env: [],
@@ -1209,7 +1202,7 @@ describe("PluginsPage", () => {
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
     const dshLink = screen.getByRole("link", { name: "DeepSeek Harness" });
     const openDetails = () => fireEvent.click(dshLink);
-    expect(dshLink).not.toHaveTextContent(readyDshHarness.description!);
+    expect(dshLink).toHaveTextContent(readyDshHarness.description!);
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       readyDshHarness.description!,
     );
@@ -1229,7 +1222,7 @@ describe("PluginsPage", () => {
     await waitFor(() => expect(enable()).toBeChecked());
     expect(
       screen.getByRole("link", { name: "DeepSeek Harness" }),
-    ).toHaveTextContent("DeepSeek coding agent plugin (dsh)…");
+    ).toHaveTextContent(readyDshHarness.description!);
     expect(
       screen.getByRole("heading", { level: 2, name: "Runtime" }),
     ).toBeVisible();
@@ -1419,11 +1412,8 @@ describe("PluginsPage", () => {
       within(menu).getByRole("menuitem", { name: /Skill.*2/ }),
     ).toBeVisible();
     expect(screen.getByRole("link", { name: "Memory Kit" })).toHaveTextContent(
-      "Knowledge graph MCP server…",
+      compositePlugin.description!,
     );
-    expect(
-      screen.getByRole("link", { name: "Memory Kit" }),
-    ).not.toHaveTextContent(compositePlugin.description!);
     expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /MCP.*1/ }));
     expect(categoryTrigger()).toHaveTextContent("MCP");
@@ -1775,7 +1765,6 @@ describe("PluginsPage", () => {
         name: "Marketplaces",
       })
     )[0]!;
-    expect(localStorage.getItem(PLUGINS_ENTRY_SEEN_STORAGE_KEY)).toBe("1");
     expect(within(entry).getByText("New")).toBeVisible();
     expect(
       localStorage.getItem(PLUGINS_MARKETPLACES_SEEN_STORAGE_KEY),
@@ -1808,22 +1797,22 @@ describe("PluginsPage", () => {
     expect(within(reloadedEntry).queryByText("New")).toBeNull();
   });
 
-  it("surfaces unverified local plugin policy only on demand and confirms via dialog", async () => {
+  it("asks before allowing unverified plugins and lets the owner turn that off again", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =
       await fixture.client.listTenantLocalComputers("tenant-northstar");
     const computerId = items[0]!.computer_id;
     let allowUnverified = false;
     const blockedPlugin: TeamHubLocalComputerPlugin = {
-      id: "local-zip-skill",
-      name: "Local Script",
-      description: "Runs local scripts.",
+      id: "local-zip-runtime",
+      name: "Local Runtime",
+      description: "Runs a local Agent.",
       source: "local",
       enabled: false,
       installed: true,
       status: "disabled",
       fingerprint: "f".repeat(64),
-      capabilities: ["skill"],
+      capabilities: ["runtime"],
       allowed_env: [],
       configured_env_keys: [],
       models: [],
@@ -1873,7 +1862,7 @@ describe("PluginsPage", () => {
     // Home shows on-demand warning banner and warning subtitle on blocked tile.
     expect(
       await screen.findByText(
-        "Unverified local plugins are blocked by your security policy and cannot run.",
+        "Unverified local plugins cannot run programs on this Computer.",
       ),
     ).toBeVisible();
     expect(
@@ -1882,7 +1871,7 @@ describe("PluginsPage", () => {
 
     // Clicking the blocked plugin switch opens the confirmation dialog instead of enabling.
     fireEvent.click(
-      screen.getByRole("switch", { name: "Enable Local Script" }),
+      screen.getByRole("switch", { name: "Enable Local Runtime" }),
     );
     const dialog = await screen.findByRole("dialog", {
       name: "Allow unverified local plugins",
@@ -1896,9 +1885,9 @@ describe("PluginsPage", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // Detail page also shows the on-demand banner; confirming enables policy and hides banner.
-    fireEvent.click(screen.getByRole("link", { name: "Local Script" }));
+    fireEvent.click(screen.getByRole("link", { name: "Local Runtime" }));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Local Script" }),
+      await screen.findByRole("heading", { level: 1, name: "Local Runtime" }),
     ).toBeVisible();
     expect(
       document.querySelector("[data-plugins-unverified-banner]"),
@@ -1919,9 +1908,27 @@ describe("PluginsPage", () => {
     expect(policyCalls).toEqual([
       { pluginId: "local-policy", body: { allow_unverified: true } },
     ]);
+
+    // The permission stays visible while it is on, and one click takes it back.
+    fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
+    const allowed = await screen.findByRole("switch", {
+      name: "Allow unverified local plugins",
+    });
+    expect(allowed).toBeChecked();
+    fireEvent.click(allowed);
+    await waitFor(() => expect(allowed).not.toBeInTheDocument());
+    expect(policyCalls.at(-1)).toEqual({
+      pluginId: "local-policy",
+      body: { allow_unverified: false },
+    });
+    expect(
+      screen.getByText(
+        "Unverified local plugins cannot run programs on this Computer.",
+      ),
+    ).toBeVisible();
   });
 
-  it("renders a frameless 2-column capability grid without collapse and jumps to marketplaces on empty search", async () => {
+  it("renders a frameless 2-column capability grid without collapse and searches every marketplace", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =
       await fixture.client.listTenantLocalComputers("tenant-northstar");
@@ -1948,33 +1955,42 @@ describe("PluginsPage", () => {
         },
       ],
     }));
+    const listing = (id: string, name: string) => ({
+      id,
+      name,
+      version: "1.0.0",
+      sha256: "9".repeat(64),
+      description: "Works with vaults.",
+      capabilities: ["skill"],
+      platforms: [],
+      requirements: [],
+      npm_packages: [],
+      connector_urls: [],
+      runs_local_code: true,
+      manifest_version: 1,
+    });
+    const catalog = (name: string, plugins: ReturnType<typeof listing>[]) => ({
+      name,
+      release: "catalog-1",
+      withdrawn: [],
+      plugins,
+    });
     const marketplace = vi.fn(async () => ({
       ok: true,
       state: {
         sources: [
           {
             repo: "simplexai-labs/linger-plugins",
-            catalog: {
-              name: "Linger Plugins",
-              release: "catalog-1",
-              withdrawn: [],
-              plugins: [
-                {
-                  id: "obsidian",
-                  name: "Obsidian",
-                  version: "1.0.0",
-                  sha256: "9".repeat(64),
-                  description: "Manage Obsidian vaults.",
-                  capabilities: ["skill"],
-                  platforms: [],
-                  requirements: [],
-                  npm_packages: [],
-                  connector_urls: [],
-                  runs_local_code: true,
-                  manifest_version: 1,
-                },
-              ],
-            },
+            catalog: catalog("Linger Plugins", [
+              listing("obsidian", "Obsidian"),
+            ]),
+          },
+          {
+            repo: "acme/tools",
+            catalog: catalog("Acme Tools", [
+              listing("obsidian-sync", "Obsidian Sync"),
+              listing("acme-lint", "Acme Lint"),
+            ]),
           },
         ],
         installed: [],
@@ -2004,25 +2020,38 @@ describe("PluginsPage", () => {
       expect(list).toHaveClass("grid", "sm:grid-cols-2");
     }
 
-    // Typing a query with no installed matches offers clear + Search in marketplaces.
+    // A search without installed matches continues in every marketplace.
     const search = screen.getByRole("searchbox", { name: "Search plugins" });
     fireEvent.change(search, { target: { value: "Obsidian" } });
     expect(screen.getByRole("button", { name: "Clear search" })).toBeVisible();
     fireEvent.click(
-      screen.getByRole("button", { name: "Search in marketplaces" }),
+      screen.getByRole("link", { name: "Search in marketplaces" }),
     );
 
-    // Marketplace detail opens with the search term pre-filled and filters directly to Obsidian.
     expect(
-      await screen.findByRole("heading", {
-        level: 1,
-        name: "Official marketplace",
-      }),
+      await screen.findByRole("heading", { level: 1, name: "Marketplaces" }),
     ).toBeVisible();
     expect(
-      screen.getByRole("searchbox", { name: "Search in marketplace…" }),
+      screen.getByRole("searchbox", { name: "Search plugins" }),
     ).toHaveValue("Obsidian");
-    expect(await screen.findByText("Obsidian")).toBeVisible();
+    expect(
+      within(
+        await screen.findByRole("list", {
+          name: "simplexai-labs/linger-plugins",
+        }),
+      ).getByRole("button", { name: "Obsidian" }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByRole("list", { name: "acme/tools" })).getByRole(
+        "button",
+        { name: "Obsidian Sync" },
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("Acme Lint")).toBeNull();
+
+    // Without a search the page lists the marketplaces themselves.
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getByRole("link", { name: "Acme Tools" })).toBeVisible();
   });
 });
 
@@ -2277,7 +2306,6 @@ it("keeps a finished import and a confirmed execution switch when the list is be
     );
   } finally {
     cleanup();
-    resetPluginsNewBadgeStateForTest();
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   }
 });
@@ -2305,7 +2333,6 @@ it("keeps the parts that need no program usable before an install", async () => 
     ...mail,
     id: "notes",
     name: "Notes",
-    allow_unverified: true,
     capabilities: ["connector", "skill"],
   };
   fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({

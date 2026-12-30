@@ -12,10 +12,7 @@ import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineGlobalProperty } from "@/test/global-properties";
 
-import {
-  PLUGINS_ENTRY_SEEN_STORAGE_KEY,
-  resetPluginsNewBadgeStateForTest,
-} from "@/features/plugins/plugins-new-badge";
+import { PLUGINS_ENTRY_SEEN_STORAGE_KEY } from "@/features/plugins/first-visit-badge";
 import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
@@ -51,7 +48,6 @@ beforeEach(() => {
       setItem: (key: string, value: string) => values.set(key, value),
     } satisfies Storage,
   });
-  resetPluginsNewBadgeStateForTest();
 });
 
 describe("Settings surfaces", () => {

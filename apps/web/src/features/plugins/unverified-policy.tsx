@@ -4,25 +4,10 @@ import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import type {
-  TeamHubLocalComputer,
-  TeamHubLocalComputerPlugin,
-} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { pluginsMessages as m } from "./plugins.messages";
-
-export function isUnverifiedBlocked(
-  computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
-  plugin: Pick<TeamHubLocalComputerPlugin, "source" | "allow_unverified">,
-): boolean {
-  return (
-    computer.allow_unverified_plugins === false &&
-    plugin.source === "local" &&
-    plugin.allow_unverified !== true
-  );
-}
 
 export function UnverifiedPolicyBanner({
   disabled,

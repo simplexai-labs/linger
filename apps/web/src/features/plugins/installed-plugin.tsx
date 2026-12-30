@@ -1,5 +1,5 @@
 import { PlugSocketIcon, SparklesIcon } from "@hugeicons/core-free-icons";
-import { type MouseEvent, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import { Button, buttonClassName } from "@/components/ui/button";
@@ -19,17 +19,14 @@ import {
   SettingsCard,
   SettingsSection,
 } from "@/features/settings/settings-ui";
-import type {
-  TeamHubLocalComputerPlugin,
-  TeamHubPluginCapability,
-} from "@/features/teamhub/teamhub-types";
+import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { summarizePluginDescription } from "./plugin-description";
 import { PluginIcon } from "./plugin-icon";
+import { blurPointerClick } from "./plugin-list";
 import {
   canDisconnect,
   connectorAction,
@@ -39,48 +36,6 @@ import {
   type ConnectorState,
 } from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
-
-export const CAPABILITY_ORDER: readonly TeamHubPluginCapability[] = [
-  "runtime",
-  "connector",
-  "skill",
-  "channel",
-];
-
-export interface CapabilityGroup<T> {
-  readonly key: TeamHubPluginCapability | "other";
-  readonly items: readonly T[];
-}
-
-export function groupByCapability<T>(
-  items: readonly T[],
-  getCapabilities: (item: T) => readonly TeamHubPluginCapability[] | undefined,
-): CapabilityGroup<T>[] {
-  const buckets: Record<TeamHubPluginCapability, T[]> = {
-    runtime: [],
-    connector: [],
-    skill: [],
-    channel: [],
-  };
-  const other: T[] = [];
-  for (const item of items) {
-    const capSet = new Set(getCapabilities(item) ?? []);
-    const primary = CAPABILITY_ORDER.find((cat) => capSet.has(cat));
-    if (primary) buckets[primary].push(item);
-    else other.push(item);
-  }
-  const groups: CapabilityGroup<T>[] = [];
-  for (const cat of CAPABILITY_ORDER) {
-    const list = buckets[cat];
-    if (list.length) groups.push({ key: cat, items: list });
-  }
-  if (other.length) groups.push({ key: "other", items: other });
-  return groups;
-}
-
-export function blurPointerClick(event: MouseEvent<HTMLElement>) {
-  if (event.detail > 0) event.currentTarget.blur();
-}
 
 const CONNECTOR_ISSUE_STATES = new Set<ConnectorState>([
   "failed",
@@ -217,10 +172,7 @@ export function PluginRow({
   }
 
   const desc = plugin.description?.trim() || undefined;
-  const shortDesc = summarizePluginDescription(desc);
-  const categoryFallback = pluginCategory(plugin, t) || undefined;
-  const subtitle = statusText ?? shortDesc ?? categoryFallback;
-  const ariaDesc = statusText ?? desc ?? categoryFallback;
+  const subtitle = statusText ?? desc ?? pluginCategory(plugin, t);
 
   const capabilities = resolvePluginCapabilities(plugin);
   const canSwitch = capabilities.length > 0;
@@ -326,7 +278,7 @@ export function PluginRow({
         text={statusText ? undefined : desc}
       >
         <Link
-          aria-description={ariaDesc}
+          aria-description={subtitle}
           aria-label={plugin.name}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={blurPointerClick}
@@ -347,7 +299,6 @@ export function PluginRow({
                       ? "text-app-warning"
                       : "text-muted-foreground",
                 )}
-                data-plugin-desc=""
               >
                 {subtitle}
               </span>

@@ -31,7 +31,7 @@ export const pluginsMessages = defineMessages("plugins", {
   refreshAfterInstall:
     "Installed. Refresh the plugin list on the original Computer.",
   updateWarning:
-    "Review the new version before enabling it again. You may need to sign in or pair channels again.",
+    "Review the new version before enabling it again. It can then use the channel accounts you already connected. You may still need to sign in or pair again.",
   runsCode: "Can run programs on this Computer",
   requirements: "Requires",
   npm: "Installs via npm",
@@ -121,8 +121,10 @@ export const pluginsMessages = defineMessages("plugins", {
   uninstallAria: "Uninstall {name}",
   enableAria: "Enable {name}",
   allowUnverifiedTitle: "Allow unverified local plugins",
+  allowUnverifiedDescription:
+    "Plugins from outside the official marketplace can run programs on this Computer.",
   unverifiedBlockedNotice:
-    "Unverified local plugins are blocked by your security policy and cannot run.",
+    "Unverified local plugins cannot run programs on this Computer.",
   allowUnverifiedAction: "Allow",
   allowUnverifiedConfirm: "Allow",
   allowUnverifiedRiskBody:
