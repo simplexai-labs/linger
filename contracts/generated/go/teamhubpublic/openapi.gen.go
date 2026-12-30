@@ -494,6 +494,72 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	}
 }
 
+// Defines values for BackgroundModelSource.
+const (
+	BackgroundModelSourceAgentBinding        BackgroundModelSource = "agent_binding"
+	BackgroundModelSourceAnotherMe           BackgroundModelSource = "another_me"
+	BackgroundModelSourceNativeSessionLocked BackgroundModelSource = "native_session_locked"
+	BackgroundModelSourceOverride            BackgroundModelSource = "override"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundModelSource enum.
+func (e BackgroundModelSource) Valid() bool {
+	switch e {
+	case BackgroundModelSourceAgentBinding:
+		return true
+	case BackgroundModelSourceAnotherMe:
+		return true
+	case BackgroundModelSourceNativeSessionLocked:
+		return true
+	case BackgroundModelSourceOverride:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackgroundTaskKind.
+const (
+	BackgroundTaskKindAgentMemory           BackgroundTaskKind = "agent_memory"
+	BackgroundTaskKindContextCompaction     BackgroundTaskKind = "context_compaction"
+	BackgroundTaskKindMemoryDailyWeekly     BackgroundTaskKind = "memory_daily_weekly"
+	BackgroundTaskKindPersonalInsight       BackgroundTaskKind = "personal_insight"
+	BackgroundTaskKindPersonalProfile       BackgroundTaskKind = "personal_profile"
+	BackgroundTaskKindProactiveDreaming     BackgroundTaskKind = "proactive_dreaming"
+	BackgroundTaskKindSessionFactExtraction BackgroundTaskKind = "session_fact_extraction"
+	BackgroundTaskKindTrackingItems         BackgroundTaskKind = "tracking_items"
+	BackgroundTaskKindVoiceLiveSummary      BackgroundTaskKind = "voice_live_summary"
+	BackgroundTaskKindWiki                  BackgroundTaskKind = "wiki"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundTaskKind enum.
+func (e BackgroundTaskKind) Valid() bool {
+	switch e {
+	case BackgroundTaskKindAgentMemory:
+		return true
+	case BackgroundTaskKindContextCompaction:
+		return true
+	case BackgroundTaskKindMemoryDailyWeekly:
+		return true
+	case BackgroundTaskKindPersonalInsight:
+		return true
+	case BackgroundTaskKindPersonalProfile:
+		return true
+	case BackgroundTaskKindProactiveDreaming:
+		return true
+	case BackgroundTaskKindSessionFactExtraction:
+		return true
+	case BackgroundTaskKindTrackingItems:
+		return true
+	case BackgroundTaskKindVoiceLiveSummary:
+		return true
+	case BackgroundTaskKindWiki:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionErrorCode.
 const (
 	BrowserConnectionErrorBrowserBusy           BrowserConnectionErrorCode = "BROWSER_BUSY"
@@ -6029,6 +6095,48 @@ func (e UrlPreviewFramingFraming) Valid() bool {
 	}
 }
 
+// Defines values for UsageClass.
+const (
+	UsageBackground   UsageClass = "background"
+	UsageForeground   UsageClass = "foreground"
+	UsageUnclassified UsageClass = "unclassified"
+)
+
+// Valid indicates whether the value is a known member of the UsageClass enum.
+func (e UsageClass) Valid() bool {
+	switch e {
+	case UsageBackground:
+		return true
+	case UsageForeground:
+		return true
+	case UsageUnclassified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageEventMeasurement.
+const (
+	Estimated UsageEventMeasurement = "estimated"
+	Measured  UsageEventMeasurement = "measured"
+	Unknown   UsageEventMeasurement = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the UsageEventMeasurement enum.
+func (e UsageEventMeasurement) Valid() bool {
+	switch e {
+	case Estimated:
+		return true
+	case Measured:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceCaptureTranscriptRecoveryStatus.
 const (
 	VoiceCaptureTranscriptRecoveryStatusFailed    VoiceCaptureTranscriptRecoveryStatus = "failed"
@@ -7556,6 +7664,36 @@ type ArtifactTreeSegment1 = interface{}
 
 // AttachmentUploadToken Service-signed upload credential. It names the uploading Human, the Room, and the stored file, and it expires at the upload's expires_at; clients must not construct or parse it.
 type AttachmentUploadToken = string
+
+// BackgroundAgentBinding defines model for BackgroundAgentBinding.
+type BackgroundAgentBinding struct {
+	AgentActorId string `json:"agent_actor_id"`
+	Model        string `json:"model"`
+	Name         string `json:"name"`
+}
+
+// BackgroundModel defines model for BackgroundModel.
+type BackgroundModel struct {
+	// EffectiveModel Empty for runtime defaults and when the model varies by Agent or native session.
+	EffectiveModel    string                `json:"effective_model"`
+	OverrideSupported bool                  `json:"override_supported"`
+	Paused            bool                  `json:"paused"`
+	Revision          int64                 `json:"revision"`
+	Source            BackgroundModelSource `json:"source"`
+	TaskKind          BackgroundTaskKind    `json:"task_kind"`
+}
+
+// BackgroundModelSource defines model for BackgroundModel.Source.
+type BackgroundModelSource string
+
+// BackgroundModelList defines model for BackgroundModelList.
+type BackgroundModelList struct {
+	Bindings []BackgroundAgentBinding `json:"bindings"`
+	Items    []BackgroundModel        `json:"items"`
+}
+
+// BackgroundTaskKind defines model for BackgroundTaskKind.
+type BackgroundTaskKind string
 
 // BrowserConnectionConfigureRequest The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it.
 type BrowserConnectionConfigureRequest struct {
@@ -13517,6 +13655,15 @@ type UnifiedDocumentVersionRef struct {
 	VersionNumber int    `json:"version_number"`
 }
 
+// UpdateBackgroundModel defines model for UpdateBackgroundModel.
+type UpdateBackgroundModel struct {
+	ExpectedRevision int64 `json:"expected_revision"`
+
+	// OverrideModel Omit to retain the current choice. An empty string restores inheritance.
+	OverrideModel *string `json:"override_model,omitempty"`
+	Paused        *bool   `json:"paused,omitempty"`
+}
+
 // UpdateMobileRelayNodeRequest defines model for UpdateMobileRelayNodeRequest.
 type UpdateMobileRelayNodeRequest struct {
 	Enabled bool `json:"enabled"`
@@ -13573,6 +13720,75 @@ type UrlPreviewFraming struct {
 
 // UrlPreviewFramingFraming refused: the final response forbids framing by another site (X-Frame-Options DENY or SAMEORIGIN, or a CSP frame-ancestors that allows no page of the Linger page's scheme), so the panel offers a new tab instead of a frame. allowed: it does not. unknown: TeamHub did not read the page, because it was unreachable, slow or redirected too often, TeamHub was busy with other probes, or it is on a non-public address or a port other than 80 and 443, which TeamHub never requests; the panel frames it and lets the browser decide.
 type UrlPreviewFramingFraming string
+
+// UsageBucket defines model for UsageBucket.
+type UsageBucket struct {
+	AgentActorId string `json:"agent_actor_id"`
+	Attempts     int64  `json:"attempts"`
+
+	// Day Calendar date in the requested timezone.
+	Day             string     `json:"day"`
+	EstimatedTokens *int64     `json:"estimated_tokens"`
+	ExecutionClass  UsageClass `json:"execution_class"`
+	MeasuredTokens  *int64     `json:"measured_tokens"`
+	Model           string     `json:"model"`
+	Provider        string     `json:"provider"`
+	TaskKind        string     `json:"task_kind"`
+	UnknownCount    int64      `json:"unknown_count"`
+}
+
+// UsageClass defines model for UsageClass.
+type UsageClass string
+
+// UsageDimensions defines model for UsageDimensions.
+type UsageDimensions struct {
+	AgentActorId string `json:"agent_actor_id"`
+
+	// Day Calendar date in the requested timezone.
+	Day            string     `json:"day"`
+	ExecutionClass UsageClass `json:"execution_class"`
+	Model          string     `json:"model"`
+	Provider       string     `json:"provider"`
+	TaskKind       string     `json:"task_kind"`
+}
+
+// UsageEvent defines model for UsageEvent.
+type UsageEvent struct {
+	AgentActorId string `json:"agent_actor_id"`
+
+	// Day Calendar date in the requested timezone.
+	Day            string                `json:"day"`
+	ExecutionClass UsageClass            `json:"execution_class"`
+	Id             string                `json:"id"`
+	Measurement    UsageEventMeasurement `json:"measurement"`
+	MissingReason  *string               `json:"missing_reason,omitempty"`
+	Model          string                `json:"model"`
+	OccurredAt     time.Time             `json:"occurred_at"`
+	Outcome        string                `json:"outcome"`
+	Provider       string                `json:"provider"`
+	TaskKind       string                `json:"task_kind"`
+	TaskSubkind    string                `json:"task_subkind"`
+	Tokens         *int64                `json:"tokens"`
+}
+
+// UsageEventMeasurement defines model for UsageEvent.Measurement.
+type UsageEventMeasurement string
+
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	Buckets    []UsageBucket `json:"buckets"`
+	Events     []UsageEvent  `json:"events"`
+	NextCursor *string       `json:"next_cursor,omitempty"`
+	Summary    UsageSummary  `json:"summary"`
+}
+
+// UsageSummary defines model for UsageSummary.
+type UsageSummary struct {
+	Attempts        int64  `json:"attempts"`
+	EstimatedTokens *int64 `json:"estimated_tokens"`
+	MeasuredTokens  *int64 `json:"measured_tokens"`
+	UnknownCount    int64  `json:"unknown_count"`
+}
 
 // VoiceCapture defines model for VoiceCapture.
 type VoiceCapture struct {
@@ -14935,6 +15151,19 @@ type ListSkillManifestsParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// GetTokenUsageParams defines parameters for GetTokenUsage.
+type GetTokenUsageParams struct {
+	From           *time.Time `form:"from,omitempty" json:"from,omitempty"`
+	To             *time.Time `form:"to,omitempty" json:"to,omitempty"`
+	Timezone       *string    `form:"timezone,omitempty" json:"timezone,omitempty"`
+	ExecutionClass *string    `form:"execution_class,omitempty" json:"execution_class,omitempty"`
+	TaskKind       *string    `form:"task_kind,omitempty" json:"task_kind,omitempty"`
+	AgentId        *string    `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+	Model          *string    `form:"model,omitempty" json:"model,omitempty"`
+	Limit          *int       `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor         *string    `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // ListWorkItemsParams defines parameters for ListWorkItems.
 type ListWorkItemsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -15286,6 +15515,9 @@ type PutAgentSkillBindingJSONRequestBody = AgentSkillBindingPutRequest
 
 // UploadAgentSkillPackageMultipartRequestBody defines body for UploadAgentSkillPackage for multipart/form-data ContentType.
 type UploadAgentSkillPackageMultipartRequestBody = AgentSkillPackageUploadRequest
+
+// UpdateBackgroundModelJSONRequestBody defines body for UpdateBackgroundModel for application/json ContentType.
+type UpdateBackgroundModelJSONRequestBody = UpdateBackgroundModel
 
 // OpenDirectRoomJSONRequestBody defines body for OpenDirectRoom for application/json ContentType.
 type OpenDirectRoomJSONRequestBody = DirectRoomOpenRequest

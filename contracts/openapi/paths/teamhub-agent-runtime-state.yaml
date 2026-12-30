@@ -1182,3 +1182,32 @@ permissionReviews:
         $ref: ../components/common.yaml#/components/responses/Conflict
       "503":
         $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+
+backgroundModels:
+  get:
+    tags: [Agent Runtime State]
+    operationId: getRuntimeBackgroundModels
+    summary: Resolve current policies by Agent management ID or tenant and owner.
+    parameters:
+      - { name: agent_id, in: query, schema: { type: string } }
+      - { name: tenant_id, in: query, schema: { type: string } }
+      - { name: owner_actor_id, in: query, schema: { type: string } }
+    responses:
+      "200":
+        description: Current task policies.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: "../components/background-usage.yaml#/components/schemas/BackgroundModel"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"

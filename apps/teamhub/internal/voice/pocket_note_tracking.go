@@ -68,8 +68,16 @@ type PocketNoteTrackingRefresher interface {
 // AddPocketNoteTrackingWorker registers the refresh. Without Memory each
 // refresh is cancelled; the page still reaches Tracking Items at midnight.
 func AddPocketNoteTrackingWorker(workers *river.Workers, queries *store.Queries, refresher PocketNoteTrackingRefresher) {
+	var refresh func(context.Context, string, string, string) error
+	if refresher != nil {
+		refresh = func(ctx context.Context, tenantID, ownerID, date string) error {
+			return jobs.RunBackgroundTask(ctx, queries, tenantID, ownerID, "tracking_items", func() error {
+				return refresher.RefreshPocketNoteTracking(ctx, tenantID, ownerID, date)
+			})
+		}
+	}
 	river.AddWorker(workers, &pocketNoteTrackingWorker{
-		refresher: refresher,
+		refresh: refresh,
 		changedAt: func(ctx context.Context, args PocketNoteTrackingArgs) (time.Time, error) {
 			day, err := time.Parse(PocketNoteDateLayout, args.Date)
 			if err != nil {
@@ -89,7 +97,7 @@ func AddPocketNoteTrackingWorker(workers *river.Workers, queries *store.Queries,
 
 type pocketNoteTrackingWorker struct {
 	river.WorkerDefaults[PocketNoteTrackingArgs]
-	refresher PocketNoteTrackingRefresher
+	refresh func(context.Context, string, string, string) error
 	// changedAt is when the page last changed; zero when it has no row.
 	changedAt func(context.Context, PocketNoteTrackingArgs) (time.Time, error)
 	now       func() time.Time
@@ -101,7 +109,7 @@ func (w *pocketNoteTrackingWorker) Timeout(*river.Job[PocketNoteTrackingArgs]) t
 
 func (w *pocketNoteTrackingWorker) Work(ctx context.Context, job *river.Job[PocketNoteTrackingArgs]) error {
 	args := job.Args
-	if w.refresher == nil {
+	if w.refresh == nil {
 		return river.JobCancel(errors.New("Memory is not configured for Pocket Note tracking"))
 	}
 	// A closed day belongs to its midnight Daily, which reads the whole day.
@@ -112,7 +120,7 @@ func (w *pocketNoteTrackingWorker) Work(ctx context.Context, job *river.Job[Pock
 	if err != nil {
 		return err
 	}
-	if err := w.refresher.RefreshPocketNoteTracking(ctx, args.TenantID, args.OwnerActorID, args.Date); err != nil {
+	if err := w.refresh(ctx, args.TenantID, args.OwnerActorID, args.Date); err != nil {
 		return err
 	}
 	after, err := w.changedAt(ctx, args)

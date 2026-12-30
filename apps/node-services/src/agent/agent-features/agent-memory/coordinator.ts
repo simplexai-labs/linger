@@ -656,6 +656,7 @@ export class AgentMemoryCoordinator {
       })
       .catch((error) => {
         this.#settled.delete(agentId);
+        if (error instanceof ModelCallError && error.kind === "pending") return;
         const failures = (backoff?.failures ?? 0) + 1;
         this.#backoff.set(agentId, {
           failures,
@@ -705,6 +706,11 @@ export class AgentMemoryCoordinator {
       runtimeType: runtime,
       ...(ghost.runtime.model ? { model: ghost.runtime.model } : {}),
     };
+    await this.options.modelCall.checkBackground?.(
+      { placement },
+      "agent_memory",
+      signal,
+    );
     const targetKey = memoryTargetKey(
       computerId,
       runtime,
@@ -717,7 +723,7 @@ export class AgentMemoryCoordinator {
     const budgetOf = async (): Promise<MemoryBudget> => {
       resolvedWindow ??= {
         value: await this.options.modelCall.contextWindow?.(
-          { placement },
+          { placement, taskKind: "agent_memory" },
           signal,
         ),
       };

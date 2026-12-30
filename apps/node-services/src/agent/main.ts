@@ -1,3 +1,4 @@
+import { createBackgroundPolicyReader } from "../background-models.js";
 import { join } from "node:path";
 
 import type { Flashback } from "../flashback.js";
@@ -113,10 +114,12 @@ export async function startAgentService(host: AgentRoleHost): Promise<{
         : undefined;
     const localContextRuntime = config.runnerGateway?.localContextRuntime;
     const modelCallLogger = createAgentLogger({ component: "model-call" });
+    const readPolicy = createBackgroundPolicyReader(roomBaseUrl, serviceToken);
     const runnerGateway =
       runnerGatewayConfiguration && localComputerRegistry
         ? new RunnerGateway({
             openConnectionsLater: true,
+            readPolicy,
             ...(localContextRuntime
               ? {
                   contextContent: {
@@ -145,6 +148,7 @@ export async function startAgentService(host: AgentRoleHost): Promise<{
                 run_id: record.runId,
                 operation_id: record.operationId,
                 runtime_type: record.runtimeType,
+                ...(record.outcome ? { outcome: record.outcome } : {}),
                 ...(record.turnId ? { turn_id: record.turnId } : {}),
                 ...(record.usage ? { usage: [...record.usage] } : {}),
               });
@@ -166,6 +170,7 @@ export async function startAgentService(host: AgentRoleHost): Promise<{
       runnerGateway &&
       createRuntimeModelCall({
         gateway: runtimeModelGateway(runnerGateway),
+        readPolicy,
         placements: createTeamHubAnotherMePlacementSource({
           baseUrl: roomBaseUrl,
           serviceToken,

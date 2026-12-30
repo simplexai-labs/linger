@@ -505,6 +505,9 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 	if s.activitySyncer == nil {
 		return river.JobCancel(errors.New("activity syncer is not configured"))
 	}
+	if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+		return err
+	}
 	if building, err := buildingSince(ctx, s.pool, args.TenantID, args.OwnerActorID); err != nil {
 		return err
 	} else if building != nil {
@@ -652,6 +655,9 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 	if err != nil {
 		return err
 	}
+	if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+		return err
+	}
 	result, err := s.activitySyncer.SyncFromActivity(ctx, ActivitySyncRequest{
 		OutputLanguage: language, BaselineLanguage: baselineLanguage,
 		TenantID:           args.TenantID,
@@ -664,6 +670,9 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 		HumanMessages:      styleSample,
 	})
 	if errors.Is(err, roomagent.ErrModelCallComputerOffline) || errors.Is(err, roomagent.ErrModelCallPending) {
+		if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+			return err
+		}
 		return snoozeOrCancelActivitySync(createdAt, jobs.ComputerOfflineRetryDelay, err)
 	}
 	if err != nil {

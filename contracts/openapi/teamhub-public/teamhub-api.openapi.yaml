@@ -566,6 +566,107 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/background-models:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Agents]
+      operationId: listBackgroundModels
+      summary: List the current owner's task policies and Agent bindings.
+      responses:
+        '200':
+          description: List the current owner's task policies and Agent bindings.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/background-usage.yaml#/components/schemas/BackgroundModelList'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/background-models/{taskKind}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: taskKind
+        in: path
+        required: true
+        schema:
+          $ref: '../components/background-usage.yaml#/components/schemas/BackgroundTaskKind'
+    patch:
+      tags: [Agents]
+      operationId: updateBackgroundModel
+      summary: Change one background task at its current revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/background-usage.yaml#/components/schemas/UpdateBackgroundModel'
+      responses:
+        '200':
+          description: Change one background task at its current revision.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/background-usage.yaml#/components/schemas/BackgroundModel'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+  /v0/tenants/{tenantId}/usage:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Agents]
+      operationId: getTokenUsage
+      summary: Read owner usage for a half-open time range. Summaries cover all pages.
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: timezone
+          in: query
+          schema: { type: string }
+        - name: execution_class
+          in: query
+          schema: { type: string }
+        - name: task_kind
+          in: query
+          schema: { type: string }
+        - name: agent_id
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Read owner usage for a half-open time range. Summaries cover all pages.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/background-usage.yaml#/components/schemas/UsageReport'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
   /v0/tenants/{tenantId}/another-me:
     parameters:
       - $ref: '#/components/parameters/TenantId'

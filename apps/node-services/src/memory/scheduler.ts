@@ -13,7 +13,21 @@ import {
   type MemorySubjectFailure,
   type MemoryWikiRefresh,
 } from "./run-telemetry.js";
-import { isComputerOffline } from "../runtime-model-call.js";
+import {
+  isComputerOffline,
+  BackgroundPausedError,
+} from "../runtime-model-call.js";
+
+import type { DailyFollowUp } from "./daily-cli.js";
+
+export type SessionStep = "wiki" | "tracking_items" | "daily";
+
+/** The trigger owns only the steps that did not finish. */
+export class PausedSessionSteps extends BackgroundPausedError {
+  constructor(readonly steps: SessionStep[]) {
+    super();
+  }
+}
 
 export type MemoryScheduledTask =
   | {
@@ -24,11 +38,13 @@ export type MemoryScheduledTask =
       readonly roomId?: string;
       readonly recordingId?: string;
       readonly resumeDownstream?: boolean;
+      readonly resumeSteps?: SessionStep[];
       /** Publish the recording summary and leave follow-ups on its durable trigger. */
       readonly stageOnly?: boolean;
     }
   | {
       readonly task: "daily";
+      readonly followUp?: DailyFollowUp;
       readonly date: string;
       readonly concurrency: number;
       readonly memorySubjectKey?: string;
@@ -71,7 +87,7 @@ interface MemorySchedulerRun {
   readonly startedAt: string;
   finishedAt?: string;
   wikiRefreshes?: MemoryWikiRefresh[];
-  status: "failed" | "running" | "succeeded";
+  status: "failed" | "running" | "succeeded" | "paused";
   error?: string;
   subjectFailures?: MemorySubjectFailure[];
 }
@@ -718,6 +734,23 @@ export class MemoryScheduler {
     );
   }
 
+  /** Park an independent step in the existing calendar before acknowledging its parent. */
+  async deferFollowUp(
+    input: Extract<MemoryScheduledTask, { task: "daily" | "wiki" }>,
+  ): Promise<void> {
+    const step = input.task === "daily" ? input.followUp : "wiki";
+    const due: DueTask = {
+      input,
+      period: `deferred:${input.memorySubjectKey}:${input.date}:${step}`,
+      reason: "daily",
+      nextAttemptAt: this.#now + COMPUTER_OFFLINE_RETRY_DELAY_MS,
+    };
+    const key = taskKey(due);
+    this.#completed.delete(key);
+    if (!this.#pending.has(key)) this.#pending.set(key, due);
+    await this.#persistCalendar();
+  }
+
   /** Recordings take the subject lane only for staging and local writes.
    * The durable trigger stays pending while their independent follow-ups run. */
   runTarget(
@@ -775,6 +808,24 @@ export class MemoryScheduler {
       return true;
     } catch (error) {
       attachRunTelemetry(run, subjectFailures);
+      if (
+        error instanceof BackgroundPausedError ||
+        (subjectFailures.length > 0 && subjectFailures.every((f) => f.paused))
+      ) {
+        run.status = "paused";
+        this.#scheduled.delete(taskKey(due));
+        if (due.reason === "idle" || due.reason === "recording") throw error;
+        due.attempts = Math.max(0, (due.attempts ?? 1) - 1);
+        due.nextAttemptAt = this.#now + COMPUTER_OFFLINE_RETRY_DELAY_MS;
+        if (subjectFailures.length)
+          due.retrySubjects = [
+            ...carried,
+            ...subjectFailures.map((f) => f.memory_subject_key),
+          ];
+        this.#pending.set(taskKey(due), due);
+        await this.#persistCalendar();
+        return false;
+      }
       run.error = error instanceof Error ? error.message : String(error);
       run.status = "failed";
       await this.#settleFailed(due, error, run.error, carried, subjectFailures);

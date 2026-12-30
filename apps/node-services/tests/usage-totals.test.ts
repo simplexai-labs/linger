@@ -338,5 +338,29 @@ describe("usage-totals helpers", () => {
         },
       ],
     });
+
+    const identity = {
+      runtimeType: "codex",
+      agentId: "agent",
+      outcome: "compacted",
+      model: "primary",
+    } as const;
+    report({ ...identity, compactId: "missing" });
+    report({
+      ...identity,
+      compactId: "auxiliary",
+      usageEntries: [
+        { model: "aux", input: 1, cache_read: 0, cache_write: 0, output: 0 },
+      ],
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetch.mock.calls[1]![1]?.body as string)).toMatchObject({
+      attribution: { compact_id: "missing", measurement: "unknown" },
+      usage: [],
+    });
+    expect(JSON.parse(fetch.mock.calls[2]![1]?.body as string)).toMatchObject({
+      attribution: { compact_id: "auxiliary", measurement: "measured" },
+      usage: [{ model: "aux", input: 1 }],
+    });
   });
 });

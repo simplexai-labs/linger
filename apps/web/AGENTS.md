@@ -581,6 +581,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
      Agent replies via `voice-dictation-reply-watcher.ts` and
      `linger.voice.dictation.tts`, and exposes the reply `soundOff` mute toggle
      in both `VoiceModeControls` and `VoiceModeMiniWindow`.
+- `src/features/background-usage` shows the owner's model inheritance,
+  overrides and pause switches in Settings. Refresh policies after a conflict.
+  Offer ready models on Another Me's Computer or the intersection of owned
+  placements for Agent memory. Keep sibling filters available after selection.
+  Usage filters apply to the full summary and daily buckets. Only the events
+  page uses a cursor. Render missing usage separately from measured zero.
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
