@@ -251,6 +251,9 @@ async function managedRuntimeState(instance: Instance) {
     : (await readSetupChoice(instance)) === "local-models";
   const localModels = await localmodelsComputerTool(home, pinnedToolSource(), {
     installIfMissing: local,
+    // Standalone installs have no Desktop shell version to compare against;
+    // the Go Daemon enforces the kit's compatibility when it activates it.
+    allowMissingLingerVersion: true,
   });
   const fingerprint = createHash("sha256")
     .update(

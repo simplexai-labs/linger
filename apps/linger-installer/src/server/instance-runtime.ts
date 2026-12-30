@@ -95,6 +95,9 @@ export async function instanceRuntime(
       timed("tool", () =>
         localmodelsComputerTool(home, pinnedToolSource(), {
           installIfMissing: false,
+          // The installer has no Desktop shell version to compare against; the
+          // Go Daemon enforces the kit's compatibility when it activates it.
+          allowMissingLingerVersion: true,
         }),
       ),
     ]);
@@ -114,7 +117,9 @@ export async function instanceRuntime(
     if (!tool && requiresLocalModelsTool) {
       if (toolResult.status === "rejected") throw toolResult.reason;
       tool = await timed("tool", () =>
-        localmodelsComputerTool(home, pinnedToolSource()),
+        localmodelsComputerTool(home, pinnedToolSource(), {
+          allowMissingLingerVersion: true,
+        }),
       );
     }
     const found: Record<string, string | undefined> = {

@@ -29,6 +29,8 @@ export function verifySignedPinManifest(rawBytes, signature, options = {}) {
   validateLocalmodelsManifestCompatibility(manifest, {
     lingerVersion,
     daemonVersion,
+    allowMissingLingerVersion: lingerVersion === undefined,
+    allowMissingDaemonVersion: daemonVersion === undefined,
   });
 
   const parsedVersion = parseLocalmodelsVersion(manifest.version);

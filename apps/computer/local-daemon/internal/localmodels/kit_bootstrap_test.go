@@ -37,7 +37,7 @@ func signedBootstrapOptions(t *testing.T) (KitUpdaterOptions, *atomic.Int32) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	opts := KitUpdaterOptions{ToolsRoot: filepath.Join(t.TempDir(), "tools", "localmodels"), StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-1", LingerVersion: "0.2.5", DaemonVersion: "0.75.0", UpdateChannel: KitChannelNext, PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(server), DisableNpmFallback: true}
+	opts := KitUpdaterOptions{ToolsRoot: filepath.Join(t.TempDir(), "tools", "localmodels"), StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-1", LingerVersion: "0.2.5", DaemonVersion: "0.79.0", UpdateChannel: KitChannelNext, PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(server), DisableNpmFallback: true}
 	return opts, &requests
 }
 
@@ -201,7 +201,7 @@ func TestInferenceKitRollbackAvailability(t *testing.T) {
 			updater := NewKitUpdater(KitUpdaterOptions{
 				ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
 				StateDirectory: env.stateDir, BaseDirectory: env.baseDir,
-				LingerVersion: "0.2.5", DaemonVersion: "0.75.0", UpdateChannel: KitChannelNext,
+				LingerVersion: "0.2.5", DaemonVersion: "0.79.0", UpdateChannel: KitChannelNext,
 				PublicKeys: env.signer.publicKeys(), PrepareInference: PrepareInferenceKit, DisableAutoCheck: true,
 			})
 			defer updater.Close()
@@ -715,7 +715,7 @@ func TestUpdaterSkipsStableWithoutInferenceHTTP(t *testing.T) {
 	u := NewKitUpdater(KitUpdaterOptions{
 		ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
 		StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-1",
-		LingerVersion: "0.2.8", DaemonVersion: "0.75.0", UpdateChannel: KitChannelStable,
+		LingerVersion: "0.2.8", DaemonVersion: "0.79.0", UpdateChannel: KitChannelStable,
 		PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(ts),
 		DisableNpmFallback: true, PrepareInference: PrepareInferenceKit,
 	})

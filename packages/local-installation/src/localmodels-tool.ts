@@ -906,6 +906,9 @@ async function resolveToolForPrepare(
   const baseline = dependencies.source ?? pinnedToolSource();
   const resolved = await resolveEffectiveToolSource(home, baseline, {
     retireStale: true,
+    // Installer and headless callers have no Desktop shell version; the Go
+    // Daemon enforces the kit's compatibility when it activates it.
+    allowMissingLingerVersion: true,
     ...(dependencies.publicKeys ? { publicKeys: dependencies.publicKeys } : {}),
   });
   if (!resolved.source) {
@@ -1978,7 +1981,11 @@ export async function stopLocalmodels(
   try {
     if (dependencies.installed) installed = await dependencies.installed(home);
     else {
-      tool ??= await installedPinnedTool(home);
+      // Stopping never installs a kit, so an unknown Shell version must not
+      // downgrade or hide the active kit the caller is stopping.
+      tool ??= await installedPinnedTool(home, undefined, {
+        allowMissingLingerVersion: true,
+      });
       installed = tool !== undefined;
     }
   } catch (error) {
@@ -2058,7 +2065,12 @@ export async function stopLocalmodels(
         home,
         args,
         options,
-        () => installedPinnedTool(home),
+        // A stop never installs a kit, so an unknown Shell version must not
+        // downgrade or hide the active kit the caller is stopping.
+        () =>
+          installedPinnedTool(home, undefined, {
+            allowMissingLingerVersion: true,
+          }),
         dependencies.runProcess,
       ));
   // If an earlier stack-managed or Bifrost release left run records or gateway
@@ -2521,6 +2533,8 @@ export async function installedPinnedTool(
   pinnedSource?: LocalmodelsToolSource,
   options: {
     lingerVersion?: string;
+    daemonVersion?: string;
+    allowMissingLingerVersion?: boolean;
     updateChannel?: string;
     platform?: NodeJS.Platform;
     arch?: string;
@@ -2536,6 +2550,12 @@ export async function installedPinnedTool(
       retireStale: false,
       ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.daemonVersion !== undefined
+        ? { daemonVersion: options.daemonVersion }
+        : {}),
+      ...(options.allowMissingLingerVersion !== undefined
+        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
         : {}),
       ...(options.updateChannel !== undefined
         ? { updateChannel: options.updateChannel }
