@@ -1267,7 +1267,6 @@
     "acpBrowserSignedIn": "已在 {computer} 上登录。",
     "acpOrApiKey": "或使用 API 密钥",
     "acpGetKeyLink": "获取密钥 ↗",
-    "acpSavedBadge": "已保存",
     "acpReplaceValue": "已保存，输入新内容可替换。",
     "acpRemoveValue": "移除 {label}",
     "acpConfirmRemoval": "移除 {label}？",

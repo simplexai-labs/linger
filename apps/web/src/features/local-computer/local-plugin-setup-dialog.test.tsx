@@ -664,7 +664,10 @@ describe("PluginSetupDialog", () => {
     const field = screen.getByLabelText("DeepSeek API key");
     expect(field).toHaveValue("");
     expect(field).toHaveAttribute("type", "password");
-    expect(field).toHaveAttribute("placeholder", "••••••••••••");
+    expect(field).toHaveAttribute(
+      "placeholder",
+      "Saved. Type to replace the saved value.",
+    );
     fireEvent.change(field, { target: { value: "draft" } });
     expect(
       screen.queryByRole("button", { name: "Remove DeepSeek API key" }),
@@ -709,6 +712,95 @@ describe("PluginSetupDialog", () => {
       fingerprint: "reviewed",
       clear_env_keys: ["DEEPSEEK_BASE_URL"],
     });
+  });
+
+  it("keeps a channel's settings open after its token is removed and until one is saved", async () => {
+    const saved: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      status: "ready",
+      capabilities: ["channel"],
+      allowed_env: [
+        { key: "BOT_TOKEN", label: "Bot token", secret: true, required: true },
+      ],
+      configured_env_keys: ["BOT_TOKEN"],
+      models: [],
+      channels: [{ id: "chat", name: "Chat", status: "pairable" }],
+    };
+    const removed: TeamHubLocalComputerPlugin = {
+      ...saved,
+      status: "authentication_required",
+      configured_env_keys: [],
+      channels: [
+        { id: "chat", name: "Chat", status: "authentication_required" },
+      ],
+    };
+    const onSave = vi
+      .fn()
+      .mockResolvedValueOnce({ plugin: removed })
+      .mockResolvedValueOnce({ plugin: removed })
+      .mockResolvedValue({ plugin: saved });
+    const onClose = vi.fn();
+    const dialog = (plugin: TeamHubLocalComputerPlugin) => (
+      <PluginSetupDialog
+        computer={sampleComputer([plugin])}
+        plugin={plugin}
+        onSave={onSave}
+        onClose={onClose}
+      />
+    );
+    const { rerender } = render(dialog(saved));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Bot token" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    rerender(dialog(removed));
+    const submit = await screen.findByRole("button", { name: "Save & enable" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Bot token is required.",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Bot token"), {
+      target: { value: "new-token" },
+    });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenLastCalledWith({
+      enabled: true,
+      env: { BOT_TOKEN: "new-token" },
+    });
+  });
+
+  it("closes after saving a connector that still needs a browser sign-in", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      capabilities: ["connector"],
+      status: "authentication_required",
+      allowed_env: [{ key: "REGION", label: "Region", secret: false }],
+      models: [],
+      connectors: [
+        {
+          id: "docs",
+          name: "Docs",
+          transport: "http",
+          status: "authentication_required",
+          authorization: "required",
+          tool_count: 0,
+        },
+      ],
+    };
+    const onClose = vi.fn();
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer([plugin])}
+        plugin={plugin}
+        onSave={vi.fn().mockResolvedValue({ plugin })}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
   it("masks saved keys, supports clearing them, and reports rejected credentials", async () => {

@@ -218,10 +218,15 @@ export function PluginSetupDialog({
         ...request,
         ...(reviewed ? { fingerprint: reviewed } : {}),
       });
+      // The owner can type a new value next.
+      if (request.clear_env_keys) return;
       if (
         request.enabled &&
-        isStandaloneRuntime(plugin) &&
-        view.plugin.status === "authentication_required"
+        ((isStandaloneRuntime(plugin) &&
+          view.plugin.status === "authentication_required") ||
+          view.plugin.channels?.some(
+            (channel) => channel.status === "authentication_required",
+          ))
       ) {
         setErrorMessage(authError);
         return;
@@ -309,9 +314,6 @@ export function PluginSetupDialog({
         className="[overflow-wrap:anywhere]"
         label={spec.label}
         labelAction={spec === linkField ? links : undefined}
-        aria-description={
-          saved ? t(computersMessages.acpReplaceValue) : undefined
-        }
         onChange={(event) => {
           const value = event.target.value;
           setErrorMessage(null);
@@ -321,9 +323,7 @@ export function PluginSetupDialog({
         }}
         placeholder={
           saved
-            ? spec.secret
-              ? "••••••••••••"
-              : t(computersMessages.acpSavedBadge)
+            ? t(computersMessages.acpReplaceValue)
             : (spec.placeholder ?? spec.key)
         }
         spellCheck={false}

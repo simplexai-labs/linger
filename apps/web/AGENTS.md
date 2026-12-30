@@ -237,10 +237,11 @@ activity` past the recent block limit rather than pinning permanently; only
   Computer and a CLI can take a minute to open it, so say at once that it is
   opening, disable the button, offer Cancel and poll the inventory while an
   attempt is `pending`. No step after Sign in counts as done until the attempt
-  ends. Saved secrets use a masked placeholder. Type
+  ends. The placeholder of a saved field says that it is saved. Type
   directly to replace them. Empty fields and checks preserve stored values
   without sending them. Saving enables the plugin. Removing one saved value
-  requires separate confirmation and must never activate a disabled plugin.
+  requires separate confirmation, keeps the dialog open for a new value and
+  must never activate a disabled plugin.
   Keep the enable switch on the plugin's row and page, never in setup.
   Following a link never changes authorization. For a CLI with no input
   fields, show its login instruction when it requests authentication.
