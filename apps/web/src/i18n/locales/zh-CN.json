@@ -4864,7 +4864,7 @@
     "qrAlt": "{name} 配对二维码",
     "useChannel": "使用{name}",
     "reconnect": "重新连接",
-    "openBrowser": "前往 {host} 授权 ↗"
+    "openBrowser": "前往 {host} 继续 ↗"
   },
   "libraryGuides": {
     "examplePages": "示例页面",
