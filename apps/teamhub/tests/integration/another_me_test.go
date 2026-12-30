@@ -73,7 +73,7 @@ func newConnectedAnotherMeEnv(t *testing.T, configure func(*config.Config), opti
 	t.Cleanup(application.Close)
 	server := httptest.NewServer(application.Handler())
 	registerIntegrationServerCleanup(t, server)
-	env := &testEnv{t: t, databaseURL: databaseURL, pool: pool, server: server}
+	env := &testEnv{t: t, databaseURL: databaseURL, pool: pool, server: server, application: application}
 	if connectAnotherMeComputer(t, env, acmeTenant, "actor_acme_alice") == "" {
 		t.Fatal("connecting the Computer created no Another Me")
 	}

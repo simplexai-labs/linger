@@ -69,7 +69,7 @@ func (a *App) createWorkItem(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Work Item input is invalid")
 		return
 	}
-	input := workitem.CreateInput{Kind: string(request.Kind), Title: request.Title, Priority: "medium"}
+	input := workitem.CreateInput{ParentWorkItemID: request.ParentWorkItemId, SessionRoomIDs: request.SessionRoomIds, Kind: string(request.Kind), Title: request.Title, Priority: "medium"}
 	if request.Description != nil {
 		input.Description = *request.Description
 	}
@@ -110,8 +110,11 @@ func (a *App) updateWorkItem(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Work Item update is invalid")
 		return
 	}
-	input := workitem.UpdateInput{
+	input := workitem.UpdateInput{ParentWorkItemID: request.ParentWorkItemId, SessionRoomIDs: request.SessionRoomIds,
 		ExpectedVersion: request.ExpectedVersion, Title: request.Title, Description: request.Description,
+	}
+	if request.Progress != nil {
+		input.Progress = string(*request.Progress)
 	}
 	if request.Priority != nil {
 		value := string(*request.Priority)
@@ -261,6 +264,14 @@ func workItemModel(item workitem.Item) httpapi.WorkItem {
 	if item.Resolution != nil {
 		value := httpapi.WorkItemResolution(*item.Resolution)
 		model.Resolution = &value
+	}
+	if item.ProgressRevision > 0 {
+		model.ParentWorkItemId = item.ParentWorkItemID
+		model.ChildWorkItemIds = &item.ChildWorkItemIDs
+		model.SessionRoomIds = &item.SessionRoomIDs
+		model.LastProgressAt = &item.LastProgressAt
+		model.ProgressRevision = &item.ProgressRevision
+		model.StaleReminderAt = item.StaleReminderAt
 	}
 	model.OriginRoomId = item.OriginRoomID
 	model.OriginMessageId = item.OriginMessageID

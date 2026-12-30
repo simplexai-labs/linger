@@ -1891,6 +1891,15 @@ type RoutineEventDelivery struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
+type RoutineOutcome struct {
+	RoutineID     string             `json:"routine_id"`
+	BindingID     string             `json:"binding_id"`
+	Tier          string             `json:"tier"`
+	Outcome       string             `json:"outcome"`
+	ReasonCode    string             `json:"reason_code"`
+	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
+}
+
 type RuntimeLocalComputer struct {
 	ComputerID            string             `json:"computer_id"`
 	DisplayName           string             `json:"display_name"`
@@ -2437,6 +2446,9 @@ type WorkItem struct {
 	TaskLeaseGeneration           pgtype.Int8        `json:"task_lease_generation"`
 	TaskLeaseExpiresAt            pgtype.Timestamptz `json:"task_lease_expires_at"`
 	Quiet                         bool               `json:"quiet"`
+	ParentWorkItemID              pgtype.Text        `json:"parent_work_item_id"`
+	LastProgressAt                pgtype.Timestamptz `json:"last_progress_at"`
+	ProgressRevision              int64              `json:"progress_revision"`
 }
 
 type WorkItemAccessGrant struct {
@@ -2507,4 +2519,17 @@ type WorkItemRoomLink struct {
 	OriginMessageID pgtype.Text        `json:"origin_message_id"`
 	LinkedByActorID string             `json:"linked_by_actor_id"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+type WorkItemSessionLink struct {
+	WorkItemID string `json:"work_item_id"`
+	TenantID   string `json:"tenant_id"`
+	RoomID     string `json:"room_id"`
+}
+
+type WorkItemStaleReminder struct {
+	WorkItemID       string             `json:"work_item_id"`
+	ProgressRevision int64              `json:"progress_revision"`
+	RecipientActorID string             `json:"recipient_actor_id"`
+	RemindedAt       pgtype.Timestamptz `json:"reminded_at"`
 }

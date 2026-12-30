@@ -104,7 +104,7 @@ describe("Web app route contract", () => {
     );
     expect(
       matchRoutes(routes, "/t/tenant-a/dashboard")?.at(-1)?.route.path,
-    ).toBe("*");
+    ).toBe("dashboard");
     expect(
       matchRoutes(routes, "/t/tenant-a/dashboard/work-item-a")?.at(-1)?.route
         .path,

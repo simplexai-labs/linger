@@ -355,6 +355,25 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   three calendar months. Both the legacy `prune` body flag and the
   `X-TeamHub-Prune-Closed` header select this policy. Pocket Note
   retractions delete the item explicitly.
+- Tenant `work-overview` reads each visible Run and Task alongside personal
+  pending decisions in one read-only snapshot. Live Center returns up to 200
+  entries, with active work ahead of failures from the last 24 hours. Each
+  non-quiet Task uses its origin or Live home Room. The optional Daemon probe
+  has a 500 ms budget. A takeover requires current access to both the display
+  and execution Rooms, Computer, Agent and Run. The opaque revision compares
+  the two collections, independent of read time.
+  The Mobile Gateway serves the same reads and Work Item mutations.
+- Tenant `automations` pages scheduled Routines (P0), event rules (P1) and
+  listener health (P2). A rule and its listener share one Routine revision
+  and pause switch. Polls claim event IDs before routing and commit delivery,
+  outcomes and cursor together.
+- Human Work Item edits serialize parent changes per Tenant before checking
+  ancestry. Session links expose only Rooms the caller can still access.
+  A state change or explicit `progress` of `submitted` or
+  `deliverable_accepted` advances the progress revision and clears reminders.
+  River checks open, unarchived items every minute. After 72 elapsed hours
+  it records one reminder per revision for each Human creator, assignee or
+  Agent sponsor. A scan never updates or resolves an item.
 - A Room permits 100 Routines: recurring ones count while they exist, and
   one-shot ones count until they fire. There is no separate one-shot limit.
   Interval Routines store `interval_minutes` (10 to 10080 in 10-minute

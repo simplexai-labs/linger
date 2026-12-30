@@ -270,6 +270,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/tenants/:tenantId/voice-media-policy", nil, session, a.getVoiceMediaPolicy),
 		route(http.MethodGet, "/v0/tenants/:tenantId/voice-settings", nil, session, a.getVoiceSettings),
 		route(http.MethodPut, "/v0/tenants/:tenantId/voice-settings", nil, session, a.updateVoiceSettings),
+		route(http.MethodGet, "/v0/tenants/:tenantId/automations", httpapi.ListTenantAutomationsParams{}, session, a.listTenantAutomations),
+		route(http.MethodGet, "/v0/tenants/:tenantId/work-overview", nil, session, a.getWorkOverview),
 		route(http.MethodGet, "/v0/tenants/:tenantId/work-items", httpapi.ListWorkItemsParams{}, session, a.listWorkItems),
 		route(http.MethodPost, "/v0/tenants/:tenantId/work-items", httpapi.CreateWorkItemParams{}, session, a.createWorkItem),
 		route(http.MethodGet, "/v0/voice-captures/:captureSessionId", nil, session, a.getVoiceCapture),

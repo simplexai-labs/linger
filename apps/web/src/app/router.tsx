@@ -322,6 +322,15 @@ export function createAppRoutes(
           },
           path: "profile",
         },
+        createWorkItemDashboardRoute(queryClient, client, "dashboard"),
+        ...["automations", "live-center", "needs-you"].map((path) => ({
+          path,
+          ErrorBoundary: PanelRouteErrorSurface,
+          lazy: async () => ({
+            Component: (await import("@/features/work-items/work-overview"))
+              .WorkOverviewPage,
+          }),
+        })),
         createWorkItemDashboardRoute(
           queryClient,
           client,
@@ -403,7 +412,7 @@ export function createAppRoutes(
 function createWorkItemDashboardRoute(
   queryClient: QueryClient,
   client: TeamHubClient,
-  path: "dashboard/:workItemId",
+  path: "dashboard" | "dashboard/:workItemId",
 ): RouteObject {
   return {
     ErrorBoundary: PanelRouteErrorSurface,

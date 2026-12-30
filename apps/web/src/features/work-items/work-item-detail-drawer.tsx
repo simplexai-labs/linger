@@ -35,10 +35,12 @@ import {
   tenantWorkItemCommentsQueryOptions,
   type TeamHubWorkItemComment,
 } from "./work-item-queries";
+import { WorkItemLinks } from "./work-item-links";
 import { workItemsMessages as m } from "./work-items.messages";
 
 export interface WorkItemDetailDrawerProps {
   item: TeamHubWorkItem;
+  items?: readonly TeamHubWorkItem[];
   onClose: () => void;
   originRoomLabel: string;
   rooms: readonly TeamHubRoomListItem[];
@@ -48,6 +50,7 @@ export interface WorkItemDetailDrawerProps {
 
 export function WorkItemDetailDrawer({
   item,
+  items,
   onClose,
   originRoomLabel,
   rooms,
@@ -225,6 +228,14 @@ export function WorkItemDetailDrawer({
           </dd>
         </dl>
 
+        {items && item.progress_revision !== undefined ? (
+          <WorkItemLinks
+            key={item.id}
+            item={item}
+            items={items}
+            rooms={rooms}
+          />
+        ) : null}
         <WorkItemCommentsList tenantId={tenantId} workItemId={item.id} />
       </div>
 

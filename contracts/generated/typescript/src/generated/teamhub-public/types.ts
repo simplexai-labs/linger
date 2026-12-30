@@ -2983,6 +2983,44 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/automations": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** List visible schedules, event triggers and connected listeners. */
+    get: operations["listTenantAutomations"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/work-overview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** Read current Runs, Tasks and personal actions from one snapshot. */
+    get: operations["getWorkOverview"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/work-items": {
     parameters: {
       query?: never;
@@ -10269,6 +10307,76 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     /** @enum {string} */
+    AutomationTier: "P0" | "P1" | "P2";
+    /** @description P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}. */
+    Automation: {
+      id: string;
+      tier: components["schemas"]["AutomationTier"];
+      routine: components["schemas"]["Routine"];
+      room_name: string;
+      trigger_type: string;
+      source: string;
+      condition: {
+        kind?: string;
+        label_id?: string;
+        events?: string[];
+        channel?: string;
+        calendar_id?: string;
+        poll_interval_seconds?: number;
+      };
+      /** @enum {string} */
+      action: "deliver" | "evaluate_event" | "poll";
+      /** @enum {string} */
+      connection_health?: "connected" | "disconnected" | "degraded";
+      /** Format: date-time */
+      next_run_at?: string;
+      /** Format: date-time */
+      last_success_at?: string;
+      /** @enum {string} */
+      last_outcome: "never" | "succeeded" | "skipped" | "failed";
+      reason_code?: string;
+    };
+    AutomationCapability: {
+      tier: components["schemas"]["AutomationTier"];
+      trigger_types: string[];
+      sources: string[];
+    };
+    AutomationPage: {
+      items: components["schemas"]["Automation"][];
+      capability_matrix: components["schemas"]["AutomationCapability"][];
+      page: components["schemas"]["PageMeta"];
+    };
+    LiveWork: {
+      room_id: string;
+      room_name: string;
+      title: string;
+      agent_actor_id?: string;
+      run_id?: string;
+      task_id?: string;
+      message_id?: string;
+      status: string;
+      /** @enum {string} */
+      category: "running" | "queued" | "waiting" | "failed";
+    };
+    PersonalAction: {
+      room_id: string;
+      room_name: string;
+      kind: string;
+      decision_id?: string;
+      message_id?: string;
+      task_id?: string;
+      /** Format: date-time */
+      expires_at?: string;
+    };
+    WorkOverview: {
+      /** Format: date-time */
+      snapshot_at: string;
+      /** @description Opaque content revision. Replace both collections together on refresh. */
+      revision: string;
+      live_center: components["schemas"]["LiveWork"][];
+      needs_you: components["schemas"]["PersonalAction"][];
+    };
+    /** @enum {string} */
     WorkItemKind: "issue" | "task";
     /** @enum {string} */
     WorkItemState: "open" | "in_progress" | "resolved";
@@ -10316,6 +10424,17 @@ export interface components {
       execution_updated_at: components["schemas"]["Timestamp"];
     };
     WorkItem: {
+      parent_work_item_id?: components["schemas"]["Id"];
+      child_work_item_ids?: components["schemas"]["Id"][];
+      session_room_ids?: components["schemas"]["Id"][];
+      last_progress_at?: components["schemas"]["Timestamp"];
+      /** Format: int64 */
+      progress_revision?: number;
+      /**
+       * Format: date-time
+       * @description Current Human's outstanding reminder. Open this Work Item to review.
+       */
+      stale_reminder_at?: string;
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       /**
@@ -10352,6 +10471,10 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     WorkItemCreateRequest: {
+      /** @description Same-tenant parent. Send an empty string to detach. */
+      parent_work_item_id?: string;
+      /** @description Replace additional linked conversations. Origin and work Rooms are independent. */
+      session_room_ids?: components["schemas"]["Id"][];
       /** @description Direct creation accepts issue only; Tasks use the managed Task creation flow. */
       kind: components["schemas"]["WorkItemKind"];
       title: string;
@@ -11117,6 +11240,15 @@ export interface components {
       updated_at: components["schemas"]["Timestamp"];
     };
     WorkItemUpdateRequest: {
+      /** @description Same-tenant parent. Send an empty string to detach. */
+      parent_work_item_id?: string;
+      /** @description Replace additional linked conversations. Origin and work Rooms are independent. */
+      session_room_ids?: components["schemas"]["Id"][];
+      /**
+       * @description Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
+       * @enum {string}
+       */
+      progress?: "submitted" | "deliverable_accepted";
       /** Format: int64 */
       expected_version: number;
       title?: string;
@@ -16904,6 +17036,125 @@ export interface operations {
         };
       };
       401: components["responses"]["Unauthenticated"];
+    };
+  };
+  listTenantAutomations: {
+    parameters: {
+      query?: {
+        cursor?: components["parameters"]["Cursor"];
+        limit?: components["parameters"]["Limit"];
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description List visible schedules, event triggers and connected listeners. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutomationPage"];
+        };
+      };
+      /** @description Invalid request. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Sign in required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Tenant not found. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Internal error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  getWorkOverview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Read current Runs, Tasks and personal actions from one snapshot. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WorkOverview"];
+        };
+      };
+      /** @description Invalid request. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Sign in required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Tenant not found. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Internal error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   listWorkItems: {
