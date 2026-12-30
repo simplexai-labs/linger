@@ -53,6 +53,14 @@ components:
             connected_app_keys;
             Agent Service compares it at Run boundaries.
           pattern: "^[a-f0-9]{64}$"
+        runtime_effective_sha256:
+          type: string
+          description: >-
+            Stable digest covering only the effective Skill set and
+            deployment-level connected_apps capability, omitting per-user
+            connected_app_keys and web_search_key_backends delivered via turn
+            context.
+          pattern: "^[a-f0-9]{64}$"
         connected_apps:
           type: boolean
           description: >-

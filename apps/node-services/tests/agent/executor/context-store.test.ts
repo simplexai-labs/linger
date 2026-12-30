@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ExecutionContextRecord } from "../../../src/agent/executor/context-ref.js";
-import { TeamHubExecutionContextStore } from "../../../src/agent/executor/context-store.js";
+import {
+  TeamHubExecutionContextStore,
+  toWirePromptDeliveryState,
+} from "../../../src/agent/executor/context-store.js";
 import {
   TeamHubRuntimeStateError,
   type RuntimeContext,
@@ -623,6 +626,310 @@ describe("TeamHub Execution Context store", () => {
       expect(() =>
         store.observeCompactionState(roomRef, undefined),
       ).not.toThrow();
+    }
+  });
+
+  it("hydrates and updates promptDeliveryState without emitting rebind listeners", async () => {
+    const initialHashA = "a".repeat(64);
+    const initialHashB = "b".repeat(64);
+    const nextHashA = "c".repeat(64);
+    const context = {
+      ...runtimeContext("active"),
+      last_claimed_run_id: "run-1",
+      prompt_delivery_state: {
+        user_memory_sha256: initialHashA,
+        context_resources_sha256: initialHashB,
+        confirmed_run_id: "run-1",
+      },
+    };
+    const store = await startedStore({
+      ensureContext: async () => ({ created: false, context }),
+    });
+    try {
+      const listener = vi.fn();
+      const unsubscribe = store.subscribe(listener);
+      const { record: loaded } = await store.ensure(roomRef, "active");
+      expect(loaded.lastClaimedRunId).toBe("run-1");
+      expect(loaded.promptDeliveryState).toEqual({
+        userMemorySha256: initialHashA,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-1",
+      });
+
+      listener.mockClear();
+      store.observeLastClaimedRunId(roomRef, "run-2");
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.lastClaimedRunId).toBe("run-2");
+      expect((await store.list())[0]?.lastClaimedRunId).toBe("run-2");
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-2",
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-2",
+      });
+      expect((await store.list())[0]?.promptDeliveryState).toEqual({
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-2",
+      });
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemoryResendRequired: true,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-2",
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemoryResendRequired: true,
+        contextResourcesSha256: initialHashB,
+        confirmedRunId: "run-2",
+      });
+
+      // False-only resend flags normalize to undefined (unless confirmedRunId is set),
+      // and resendRequired clears any conflicting hash.
+      store.observePromptDeliveryState(roomRef, {
+        userMemorySha256: nextHashA,
+        userMemoryResendRequired: true,
+        contextResourcesResendRequired: false,
+      });
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemoryResendRequired: true,
+      });
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemoryResendRequired: false,
+        contextResourcesResendRequired: false,
+        confirmedRunId: "run-3",
+      });
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        confirmedRunId: "run-3",
+      });
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemoryResendRequired: false,
+        contextResourcesResendRequired: false,
+      });
+      expect(store.cached(roomRef)?.promptDeliveryState).toBeUndefined();
+      expect(
+        toWirePromptDeliveryState({
+          userMemoryResendRequired: true,
+          contextResourcesSha256: initialHashB,
+          contextResourcesResendRequired: false,
+          confirmedRunId: "run-2",
+        }),
+      ).toEqual({
+        user_memory_resend_required: true,
+        context_resources_sha256: initialHashB,
+        confirmed_run_id: "run-2",
+      });
+      expect(
+        toWirePromptDeliveryState({
+          confirmedRunId: "run-3",
+        }),
+      ).toEqual({
+        confirmed_run_id: "run-3",
+      });
+      expect(
+        toWirePromptDeliveryState({
+          userMemoryResendRequired: false,
+          contextResourcesResendRequired: false,
+        }),
+      ).toBeUndefined();
+
+      store.observePromptDeliveryState(roomRef, undefined);
+      store.observeLastClaimedRunId(roomRef, undefined);
+      expect(listener).not.toHaveBeenCalled();
+      expect((await store.list())[0]?.promptDeliveryState).toBeUndefined();
+      expect((await store.list())[0]?.lastClaimedRunId).toBeUndefined();
+      unsubscribe();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("preserves newer promptDeliveryState across stale in-flight get, ensure, and list reads", async () => {
+    let releaseGet!: (value: RuntimeContext) => void;
+    let releaseEnsure!: (value: {
+      created: boolean;
+      context: RuntimeContext;
+    }) => void;
+    let releaseList!: (value: RuntimeContext[]) => void;
+
+    const initialContext: RuntimeContext = {
+      ...runtimeContext("active"),
+      last_claimed_run_id: "run-1",
+      prompt_delivery_state: {
+        user_memory_sha256: "1".repeat(64),
+        confirmed_run_id: "run-1",
+      },
+    };
+    const newerState = {
+      userMemorySha256: "2".repeat(64),
+      contextResourcesSha256: "3".repeat(64),
+      confirmedRunId: "run-2",
+    };
+
+    const store = await startedStore({
+      ensureContext: () =>
+        new Promise((resolve) => {
+          releaseEnsure = resolve;
+        }),
+      getContext: () =>
+        new Promise((resolve) => {
+          releaseGet = resolve;
+        }),
+      listContexts: () =>
+        new Promise((resolve) => {
+          releaseList = resolve;
+        }),
+    });
+
+    try {
+      const pendingEnsure = store.ensure(roomRef, "active");
+      const pendingGet = store.get(roomRef);
+      const pendingList = store.listByAgent("agent-reviewer");
+
+      store.observeLastClaimedRunId(roomRef, "run-2");
+      store.observePromptDeliveryState(roomRef, newerState);
+
+      releaseEnsure({
+        created: false,
+        context: structuredClone(initialContext),
+      });
+      releaseGet(structuredClone(initialContext));
+      releaseList([structuredClone(initialContext)]);
+
+      expect((await pendingEnsure).record.promptDeliveryState).toEqual(
+        newerState,
+      );
+      expect((await pendingEnsure).record.lastClaimedRunId).toBe("run-2");
+      expect((await pendingGet)?.promptDeliveryState).toEqual(newerState);
+      expect((await pendingGet)?.lastClaimedRunId).toBe("run-2");
+      expect((await pendingList)[0]?.promptDeliveryState).toEqual(newerState);
+      expect((await pendingList)[0]?.lastClaimedRunId).toBe("run-2");
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual(newerState);
+      expect(store.cached(roomRef)?.lastClaimedRunId).toBe("run-2");
+    } finally {
+      await store.close();
+      expect(() =>
+        store.observePromptDeliveryState(roomRef, undefined),
+      ).not.toThrow();
+      expect(() =>
+        store.observeLastClaimedRunId(roomRef, undefined),
+      ).not.toThrow();
+    }
+  });
+
+  it("merges simultaneous in-flight overlays across observed fields independently and prunes them once observations end", async () => {
+    const getResolvers: Array<(value: RuntimeContext) => void> = [];
+    const store = await startedStore({
+      getContext: () =>
+        new Promise((resolve) => {
+          getResolvers.push(resolve);
+        }),
+    });
+
+    const staleCompaction = {
+      succeeded_runs: 1,
+      period_started_at_ms: 1000,
+      last_run_at_ms: 1000,
+      notice_pending: false,
+    };
+    const observedCompaction = {
+      succeededRuns: 2,
+      periodStartedAtMs: 1000,
+      lastRunAtMs: 2000,
+      noticePending: true,
+      noticeMessageId: "msg-2",
+    };
+    const fresherServerCompaction = {
+      succeeded_runs: 3,
+      period_started_at_ms: 1000,
+      last_run_at_ms: 3000,
+      notice_pending: false,
+    };
+    const staleDelivery = {
+      user_memory_sha256: "1".repeat(64),
+      confirmed_run_id: "run-1",
+    };
+    const observedDelivery = {
+      userMemorySha256: "2".repeat(64),
+      confirmedRunId: "run-2",
+    };
+    const fresherServerDelivery = {
+      user_memory_sha256: "3".repeat(64),
+      confirmed_run_id: "run-3",
+    };
+
+    try {
+      // Observation 1 starts before any local field observations.
+      const pendingGet1 = store.get(roomRef);
+      store.observeCompactionState(roomRef, observedCompaction);
+
+      // Observation 2 starts after compaction_state, but before prompt_delivery_state and last_claimed_run_id.
+      const pendingGet2 = store.get(roomRef);
+      store.observePromptDeliveryState(roomRef, observedDelivery);
+      store.observeLastClaimedRunId(roomRef, "run-2");
+
+      // Observation 1 finishes with stale server values: all three observed fields overlay it,
+      // and compaction_state is pruned for Observation 2 while the two newer fields remain.
+      getResolvers[0]!({
+        ...runtimeContext("active"),
+        compaction_state: staleCompaction,
+        prompt_delivery_state: staleDelivery,
+        last_claimed_run_id: "run-1",
+      });
+      const record1 = await pendingGet1;
+      expect(record1?.compactionState).toEqual(observedCompaction);
+      expect(record1?.promptDeliveryState).toEqual(observedDelivery);
+      expect(record1?.lastClaimedRunId).toBe("run-2");
+
+      // Observation 2 finishes with fresher server compaction_state and stale delivery/run fields:
+      // compaction_state stays at the server's newer value while delivery and run_id still overlay.
+      getResolvers[1]!({
+        ...runtimeContext("active"),
+        compaction_state: fresherServerCompaction,
+        prompt_delivery_state: staleDelivery,
+        last_claimed_run_id: "run-1",
+      });
+      const record2 = await pendingGet2;
+      expect(record2?.compactionState).toEqual({
+        succeededRuns: 3,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 3000,
+        noticePending: false,
+      });
+      expect(record2?.promptDeliveryState).toEqual(observedDelivery);
+      expect(record2?.lastClaimedRunId).toBe("run-2");
+
+      // All observations ended so overlays are pruned; a subsequent read applies server state directly.
+      const pendingGet3 = store.get(roomRef);
+      getResolvers[2]!({
+        ...runtimeContext("active"),
+        compaction_state: staleCompaction,
+        prompt_delivery_state: fresherServerDelivery,
+        last_claimed_run_id: "run-3",
+      });
+      const record3 = await pendingGet3;
+      expect(record3?.compactionState).toEqual({
+        succeededRuns: 1,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 1000,
+        noticePending: false,
+      });
+      expect(record3?.promptDeliveryState).toEqual({
+        userMemorySha256: "3".repeat(64),
+        confirmedRunId: "run-3",
+      });
+      expect(record3?.lastClaimedRunId).toBe("run-3");
+    } finally {
+      await store.close();
     }
   });
 

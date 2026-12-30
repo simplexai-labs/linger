@@ -159,6 +159,8 @@ paths:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/setContextResidency
   /v0/agent-runtime/contexts/compaction:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/setContextCompactionState
+  /v0/agent-runtime/contexts/prompt-delivery:
+    $ref: ../paths/teamhub-agent-runtime-state.yaml#/setContextPromptDeliveryState
   /v0/agent-runtime/contexts/delete:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/deleteContext
   /v0/agent-runtime/epochs:

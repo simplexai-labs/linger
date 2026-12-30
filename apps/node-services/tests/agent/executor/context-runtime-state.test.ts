@@ -2248,4 +2248,57 @@ describe("earliestInputReceivedAtMs", () => {
     expect(onSessionCleared).toHaveBeenCalledOnce();
     await state.close();
   });
+
+  it("notifies onRunClaimed only when claimLocalRun claims a Run", async () => {
+    const onRunClaimed = vi.fn();
+    let shouldClaim = false;
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: shouldClaim,
+        has_queued_runs: shouldClaim,
+      }),
+      getSession: async () => ({ available: false }),
+      claimRun: async () =>
+        shouldClaim
+          ? {
+              claimed: true,
+              run: {
+                run_id: "run-claimed-42",
+                attempt_count: 1,
+                inputs: [
+                  {
+                    input_id: "in-1",
+                    sequence: "1",
+                    source_kind: "trusted_turn" as const,
+                    status: "handled" as const,
+                    payload: message("hi") as unknown as Record<
+                      string,
+                      unknown
+                    >,
+                  },
+                ],
+                continues_context: false,
+              },
+            }
+          : { claimed: false },
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "2",
+      providerKind: "codex",
+      onRunClaimed,
+    });
+
+    await expect(state.claimLocalRun()).resolves.toBeNull();
+    expect(onRunClaimed).not.toHaveBeenCalled();
+
+    shouldClaim = true;
+    const claimed = await state.claimLocalRun();
+    expect(claimed?.runId).toBe("run-claimed-42");
+    expect(onRunClaimed).toHaveBeenCalledTimes(1);
+    expect(onRunClaimed).toHaveBeenCalledWith("run-claimed-42");
+    await state.close();
+  });
 });

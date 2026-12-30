@@ -575,7 +575,7 @@ UPDATE agent_execution_contexts
 SET session=NULL,session_provider_kind=NULL,session_schema_version=NULL,
     session_thread_id=NULL,session_configuration_revision=NULL,
     session_profile_revision=NULL,session_revision=0,session_updated_at=NULL,
-    compaction_state=NULL,
+    compaction_state=NULL,prompt_delivery_state=NULL,last_claimed_run_id=NULL,
     updated_at=clock_timestamp()
 WHERE context_key=$1::text
   AND session IS NOT NULL
@@ -684,7 +684,8 @@ const getAgentExecutionContext = `-- name: GetAgentExecutionContext :one
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state,
+    prompt_delivery_state, last_claimed_run_id
 FROM agent_execution_contexts
 WHERE context_key=$1::text
 `
@@ -707,6 +708,8 @@ type GetAgentExecutionContextRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	PromptDeliveryState  []byte             `json:"prompt_delivery_state"`
+	LastClaimedRunID     pgtype.Text        `json:"last_claimed_run_id"`
 }
 
 func (q *Queries) GetAgentExecutionContext(ctx context.Context, contextKey string) (GetAgentExecutionContextRow, error) {
@@ -730,6 +733,8 @@ func (q *Queries) GetAgentExecutionContext(ctx context.Context, contextKey strin
 		&i.RoomKind,
 		&i.TaskArchiveSuspended,
 		&i.CompactionState,
+		&i.PromptDeliveryState,
+		&i.LastClaimedRunID,
 	)
 	return i, err
 }
@@ -2274,7 +2279,8 @@ const listAgentExecutionContextsByManagementID = `-- name: ListAgentExecutionCon
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state,
+    prompt_delivery_state, last_claimed_run_id
 FROM agent_execution_contexts
 WHERE agent_management_id=$1::text
 ORDER BY context_key
@@ -2298,6 +2304,8 @@ type ListAgentExecutionContextsByManagementIDRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	PromptDeliveryState  []byte             `json:"prompt_delivery_state"`
+	LastClaimedRunID     pgtype.Text        `json:"last_claimed_run_id"`
 }
 
 func (q *Queries) ListAgentExecutionContextsByManagementID(ctx context.Context, agentManagementID string) ([]ListAgentExecutionContextsByManagementIDRow, error) {
@@ -2327,6 +2335,8 @@ func (q *Queries) ListAgentExecutionContextsByManagementID(ctx context.Context, 
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.PromptDeliveryState,
+			&i.LastClaimedRunID,
 		); err != nil {
 			return nil, err
 		}
@@ -3252,7 +3262,8 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.prompt_delivery_state,
+    context.last_claimed_run_id
 FROM agent_execution_contexts context
 WHERE NOT EXISTS (
     SELECT 1
@@ -3282,6 +3293,8 @@ type ListRuntimeAgentExecutionContextsRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	PromptDeliveryState  []byte             `json:"prompt_delivery_state"`
+	LastClaimedRunID     pgtype.Text        `json:"last_claimed_run_id"`
 }
 
 func (q *Queries) ListRuntimeAgentExecutionContexts(ctx context.Context) ([]ListRuntimeAgentExecutionContextsRow, error) {
@@ -3311,6 +3324,8 @@ func (q *Queries) ListRuntimeAgentExecutionContexts(ctx context.Context) ([]List
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.PromptDeliveryState,
+			&i.LastClaimedRunID,
 		); err != nil {
 			return nil, err
 		}
@@ -3329,7 +3344,8 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.prompt_delivery_state,
+    context.last_claimed_run_id
 FROM agent_execution_contexts context
 WHERE context.agent_management_id=$1::text
 ORDER BY context.context_key
@@ -3353,6 +3369,8 @@ type ListRuntimeAgentExecutionContextsByManagementIDRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	PromptDeliveryState  []byte             `json:"prompt_delivery_state"`
+	LastClaimedRunID     pgtype.Text        `json:"last_claimed_run_id"`
 }
 
 // A revoked Agent's Contexts stay listed: Agent Service enumerates them to
@@ -3384,6 +3402,8 @@ func (q *Queries) ListRuntimeAgentExecutionContextsByManagementID(ctx context.Co
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.PromptDeliveryState,
+			&i.LastClaimedRunID,
 		); err != nil {
 			return nil, err
 		}
@@ -3751,7 +3771,8 @@ const lockAgentExecutionContext = `-- name: LockAgentExecutionContext :one
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state,
+    prompt_delivery_state, last_claimed_run_id
 FROM agent_execution_contexts
 WHERE context_key=$1::text
 FOR NO KEY UPDATE
@@ -3775,6 +3796,8 @@ type LockAgentExecutionContextRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	PromptDeliveryState  []byte             `json:"prompt_delivery_state"`
+	LastClaimedRunID     pgtype.Text        `json:"last_claimed_run_id"`
 }
 
 // Context identity never changes. NO KEY UPDATE serializes state commands
@@ -3800,6 +3823,8 @@ func (q *Queries) LockAgentExecutionContext(ctx context.Context, contextKey stri
 		&i.RoomKind,
 		&i.TaskArchiveSuspended,
 		&i.CompactionState,
+		&i.PromptDeliveryState,
+		&i.LastClaimedRunID,
 	)
 	return i, err
 }
@@ -4324,6 +4349,7 @@ SET next_input_sequence=greatest(next_input_sequence,coalesce((
         SELECT max(input.input_sequence) FROM agent_local_run_inputs relation
         JOIN agent_runtime_inputs input ON input.context_key=relation.context_key AND input.input_id=relation.input_id
         WHERE relation.run_id=$1::text),0)),
+    last_claimed_run_id=$1::text,
     state_revision=state_revision+1,updated_at=clock_timestamp()
 WHERE context_key=$2::text
 `
@@ -4333,8 +4359,8 @@ type RecordAgentExecutionContextClaimedRunParams struct {
 	ContextKey string `json:"context_key"`
 }
 
-// A claim advances the Context revision and records the latest input the
-// Context has taken up.
+// A claim advances the Context revision and records the latest input and Run
+// the Context has taken up.
 func (q *Queries) RecordAgentExecutionContextClaimedRun(ctx context.Context, arg RecordAgentExecutionContextClaimedRunParams) error {
 	_, err := q.db.Exec(ctx, recordAgentExecutionContextClaimedRun, arg.RunID, arg.ContextKey)
 	return err
@@ -4643,6 +4669,32 @@ type SetAgentExecutionContextCompactionStateParams struct {
 
 func (q *Queries) SetAgentExecutionContextCompactionState(ctx context.Context, arg SetAgentExecutionContextCompactionStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setAgentExecutionContextCompactionState, arg.CompactionState, arg.ContextKey, arg.ExpectedSessionRevision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAgentExecutionContextPromptDeliveryState = `-- name: SetAgentExecutionContextPromptDeliveryState :execrows
+UPDATE agent_execution_contexts
+SET prompt_delivery_state=$1::jsonb,
+    updated_at=clock_timestamp()
+WHERE context_key=$2::text
+  AND terminal_reason IS NULL
+  AND (
+      $3::bigint IS NULL
+      OR session_revision=$3::bigint
+  )
+`
+
+type SetAgentExecutionContextPromptDeliveryStateParams struct {
+	PromptDeliveryState     []byte      `json:"prompt_delivery_state"`
+	ContextKey              string      `json:"context_key"`
+	ExpectedSessionRevision pgtype.Int8 `json:"expected_session_revision"`
+}
+
+func (q *Queries) SetAgentExecutionContextPromptDeliveryState(ctx context.Context, arg SetAgentExecutionContextPromptDeliveryStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAgentExecutionContextPromptDeliveryState, arg.PromptDeliveryState, arg.ContextKey, arg.ExpectedSessionRevision)
 	if err != nil {
 		return 0, err
 	}

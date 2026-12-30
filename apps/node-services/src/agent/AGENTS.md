@@ -634,8 +634,75 @@ request. The Live route must not retry it again, with or without tools.
   rechecks ownership and pending activations after `flush()`), shutdown close
   (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears
   (`onBeforeClear` / `onBeforeSessionClear`, only when clearing), fences compaction
-  writes with `epoch` and Meta `expected_session_revision`, and resets atomically
+  writes with `epoch` and `expected_session_revision`, and resets atomically
   when the native Runtime Session is cleared.
+- Append-only prompt delivery watermarks: `<user-memory>` / `<user-memory-update>`
+  and `<context-resources>` / `<context-resources-update>` (per-user connected
+  apps, connectable apps, `<connected-app-sources>`, and saved web search
+  backends) stay out of `developerInstructions` (`messages[0]`) and are
+  delivered through `prepareInput` so `messages[0]` remains byte-identical
+  across sleep/reactivation and live resource changes do not recycle the active
+  Runtime. `parseAgentEffectiveResources` prefers `runtime_effective_sha256`
+  (covering only Skills and deployment-level `connected_apps`) when present and
+  falls back to legacy `effective_sha256` against older TeamHub builds; TeamHub
+  keeps legacy `effective_sha256` folding per-user app keys and web search
+  backends for rolling-deploy and rollback compatibility with older Agent
+  Services. Ordinary Meta Contexts check `effectiveSha256` and refresh
+  `ContextResourcesTracker` on both activation and `prepareNextRun`;
+  `alter_ego` Task Contexts refresh `ContextResourcesTracker` on activation and
+  each `prepareNextRun` without Skill-digest Runtime replacement (frozen Task
+  Skills stay fixed for the activation); `document` Contexts skip
+  `<context-resources>` and add no `prepareNextRun` resource read.
+  `PromptDeliveryCoordinator` (`agent-features/prompt-delivery.ts`, composing
+  `prompt-delivery-ledger.ts` and `prompt-delivery-store.ts` over the shared
+  CAS queue in `context-state-store.ts` also used by `context-restart`) shares
+  one per-Context 3-state (`absent` / `confirmed(sha)` / `resend_required`)
+  watermark slot across `user-memory-update` and `context-instructions`,
+  hydrating synchronously from `agent_execution_contexts.prompt_delivery_state`
+  and `last_claimed_run_id` (zero added round trips on
+  `user message -> provider_ready`), hydrating cleanly as `absent` when
+  `session_revision === "0"` (proving PostgreSQL has `session IS NULL` so a
+  fresh native session starts without spurious `-update` blocks even if a
+  pre-session Run was claimed), trusting persisted SHA-256 digests on
+  resume only when `prompt_delivery_state.confirmed_run_id` matches
+  `last_claimed_run_id` (otherwise conservatively forcing `resend_required` on
+  supported channels across both same-process rebinds and cold restarts after
+  transient TeamHub outages or crashes, without any process-global invalidation
+  registry), coalescing terminal promotions, `confirmed_run_id` advancement
+  (only once all channels for a claimed Run settle, with `readLastClaimedRunId`
+  fencing unclaimed queued-Run cancellations and ensuring unclosed compaction
+  escalation on offer-less failed claimed Runs, while `onInvalidated` omits
+  `confirmed_run_id` so only `onPersisted` after a committed write proves
+  durable coverage),
+  and ambiguous-failure / uncertain-steer resend markers into one async
+  `POST /v0/agent-runtime/contexts/prompt-delivery` write fenced by `epoch` and
+  `expected_session_revision` (drained on `flush()`, retrying
+  `409 AGENT_RUNTIME_CONFLICT` immediately via microtask when `session_revision`
+  has already advanced and on `flush()`, abandoning non-retryable 4xx and
+  `409 CONTEXT_TERMINAL` responses immediately, and degrading gracefully to
+  in-memory tracking on HTTP `404`/`405`/`501` against older TeamHub builds),
+  confirming durable `*_resend_required: true` markers before idle maintenance
+  compaction inside `RunLoop.compactSession`'s `#maintenance` lock via
+  `prepareMaintenance` (aborting compaction if TeamHub returns a transient
+  failure and turning arriving user input cleanly into `input_arrived`),
+  retaining durable `*_resend_required: true` across both completed idle
+  maintenance compaction (`onMaintenance(completed)`) and successful in-run /
+  pre-start compaction (because Pi retains recent turns across compaction, so
+  clearing to `absent`/`NULL` would suppress subsequent empty-memory or full
+  revocation updates; only `onSessionCleared` resets unconditionally to
+  `absent`/`NULL`), marking active Run offers `compacted` on `succeeded`
+  in-run compaction (so succeeded Runs do not promote pre-compaction offers
+  while post-compaction steers still promote cleanly and failed/canceled Runs
+  keep `resend_required`), and marking active Run offers `uncertain` alongside
+  held-channel `resend_required` escalation on `canceled` or unclosed
+  compactions—which `RunLoop.#consumeRuntimeStatusEvents` closes as
+  `outcome: "canceled"` on stream exit and `finishChannelRun` guards for direct
+  callers—so succeeded Runs cannot overwrite `resend_required` (pre-start
+  `compacting_context` only confirms on `status: "working"`, escalating
+  `retrying_model` and non-`working` pre-start transitions as uncertain, while
+  handoffs reaching `run.started` without native compaction events only confirm
+  on post-start progress events or clean stream end of a succeeded Run and
+  otherwise escalate as uncertain).
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent

@@ -164,8 +164,3 @@ Follow this Agent's configured professional role and capability boundaries.
 - The current Task is task-1. Its requirement arrives in your input; later instructions from the Meta and approval results arrive in your private Inbox meta:<your-actor-id>:task-1.
 - Write your outputs under ./playground/task-1/.
 </task-context>
-
-<connected-app-sources>
-- calendar (teamhub gcal list / free / read): scheduled meetings and events, attendees, free time.
-- mail (teamhub gmail list / read): the latest exchanges with people, including meeting invites, reschedules, confirmations, replies and attachments. Knowledge holds mail only up to its last import; newer mail is only here.
-</connected-app-sources>

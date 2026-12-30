@@ -4,6 +4,7 @@ import type { ExecutionContextRef } from "./context-ref.js";
 import {
   encodeExecutionContextRef,
   type ContextCompactionState,
+  type ContextPromptDeliveryState,
   type ContextTargetResidency,
   type EnsureExecutionContextResult,
   type ExecutionContextRecord,
@@ -76,13 +77,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   #observationSequence = 0;
   readonly #observations = new Set<number>();
   readonly #invalidations = new Map<string, number>();
-  readonly #compactionMutations = new Map<
-    string,
-    {
-      readonly sequence: number;
-      readonly state: ContextCompactionState | undefined;
-    }
-  >();
+  readonly #fieldMutations = new Map<string, ObservedFieldOverlay>();
   #started = false;
   #starting: Promise<TeamHubContextStoreStartup> | null = null;
   #refreshing: Promise<void> | null = null;
@@ -393,26 +388,61 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     ref: ExecutionContextRef,
     compactionState: ContextCompactionState | undefined,
   ): void {
+    this.#observeWireField(ref, {
+      field: "compaction_state",
+      value: toWireCompactionState(
+        compactionState ? freezeCompactionState(compactionState) : undefined,
+      ),
+    });
+  }
+
+  /**
+   * Keeps the cached prompt delivery watermarks aligned with direct TeamHub
+   * writes without triggering a residency or revision wake.
+   */
+  observePromptDeliveryState(
+    ref: ExecutionContextRef,
+    promptDeliveryState: ContextPromptDeliveryState | undefined,
+  ): void {
+    this.#observeWireField(ref, {
+      field: "prompt_delivery_state",
+      value: toWirePromptDeliveryState(
+        freezePromptDeliveryState(promptDeliveryState),
+      ),
+    });
+  }
+
+  /**
+   * Keeps the cached latest claimed Local Run ID aligned with `ClaimLocalRun`
+   * and `ClearRuntimeSession` without triggering a residency or revision wake.
+   */
+  observeLastClaimedRunId(
+    ref: ExecutionContextRef,
+    runId: string | undefined,
+  ): void {
+    this.#observeWireField(ref, {
+      field: "last_claimed_run_id",
+      value: runId !== undefined && runId.length > 0 ? runId : undefined,
+    });
+  }
+
+  #observeWireField(
+    ref: ExecutionContextRef,
+    update: ObservedFieldUpdate,
+  ): void {
     if (this.#closed) return;
     const key = encodeExecutionContextRef(ref);
-    const frozenState = compactionState
-      ? freezeCompactionState(compactionState)
-      : undefined;
     if (this.#observations.size > 0) {
-      this.#compactionMutations.set(key, {
-        sequence: ++this.#observationSequence,
-        state: frozenState,
-      });
+      let overlay = this.#fieldMutations.get(key);
+      if (!overlay) {
+        overlay = {};
+        this.#fieldMutations.set(key, overlay);
+      }
+      setOverlayField(overlay, update, ++this.#observationSequence);
     }
     const remembered = this.#contexts.get(key);
     if (!remembered) return;
-    const wireState = toWireCompactionState(frozenState);
-    const nextContext = { ...remembered };
-    if (wireState) {
-      nextContext.compaction_state = wireState;
-    } else {
-      delete nextContext.compaction_state;
-    }
+    const nextContext = applyWireField(remembered, update);
     this.#contexts.set(key, nextContext);
     this.#records.set(key, contextRecord(nextContext));
   }
@@ -489,7 +519,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     try {
       const contexts = await this.#client.listContexts(agentId);
       return contexts.map((context) =>
-        contextRecord(this.#mergeObservedCompactionState(context, observation)),
+        contextRecord(this.#mergeObservedFields(context, observation)),
       );
     } finally {
       this.#endObservation(observation);
@@ -631,7 +661,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#held.clear();
     this.#records.clear();
     this.#contexts.clear();
-    this.#compactionMutations.clear();
+    this.#fieldMutations.clear();
     this.#listeners.clear();
     this.#unbindListeners.clear();
   }
@@ -698,10 +728,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       }
       return record;
     }
-    const mergedContext = this.#mergeObservedCompactionState(
-      context,
-      observation,
-    );
+    const mergedContext = this.#mergeObservedFields(context, observation);
     const record = contextRecord(mergedContext);
     const previous = this.#records.get(key);
     const wasHeld = this.#held.has(key);
@@ -741,21 +768,14 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     return record;
   }
 
-  #mergeObservedCompactionState(
+  #mergeObservedFields(
     context: RuntimeContext,
     observation?: number,
   ): RuntimeContext {
     if (observation === undefined) return context;
-    const mutation = this.#compactionMutations.get(context.context_key);
-    if (!mutation || mutation.sequence <= observation) return context;
-    const wireState = toWireCompactionState(mutation.state);
-    const merged = { ...context };
-    if (wireState) {
-      merged.compaction_state = wireState;
-    } else {
-      delete merged.compaction_state;
-    }
-    return merged;
+    const overlay = this.#fieldMutations.get(context.context_key);
+    if (!overlay) return context;
+    return mergeObservedOverlay(context, overlay, observation);
   }
 
   #unbind(key: string, ref: Readonly<ExecutionContextRef>): void {
@@ -768,7 +788,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   #forget(key: string): void {
     this.#held.delete(key);
     this.#invalidate(key);
-    this.#compactionMutations.delete(key);
+    this.#fieldMutations.delete(key);
     this.#records.delete(key);
     this.#contexts.delete(key);
   }
@@ -800,14 +820,146 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       : Infinity;
     for (const [key, sequence] of this.#invalidations)
       if (sequence <= oldest) this.#invalidations.delete(key);
-    for (const [key, mutation] of this.#compactionMutations)
-      if (mutation.sequence <= oldest) this.#compactionMutations.delete(key);
+    for (const [key, overlay] of this.#fieldMutations) {
+      let hasRemaining = false;
+      for (const field of OBSERVED_CONTEXT_WIRE_FIELDS) {
+        const mutation = overlay[field];
+        if (!mutation) continue;
+        if (mutation.sequence <= oldest) {
+          delete overlay[field];
+        } else {
+          hasRemaining = true;
+        }
+      }
+      if (!hasRemaining) this.#fieldMutations.delete(key);
+    }
   }
 
   #assertOpen(): void {
     if (this.#closed)
       throw new Error("TeamHub Execution Context store is closed");
   }
+}
+
+type ObservedContextWireField =
+  | "compaction_state"
+  | "prompt_delivery_state"
+  | "last_claimed_run_id";
+
+interface ObservedFieldEntry<K extends ObservedContextWireField> {
+  readonly sequence: number;
+  readonly value: RuntimeContext[K] | undefined;
+}
+
+interface ObservedFieldOverlay {
+  compaction_state?: ObservedFieldEntry<"compaction_state">;
+  prompt_delivery_state?: ObservedFieldEntry<"prompt_delivery_state">;
+  last_claimed_run_id?: ObservedFieldEntry<"last_claimed_run_id">;
+}
+
+type ObservedFieldUpdate =
+  | {
+      readonly field: "compaction_state";
+      readonly value: RuntimeContext["compaction_state"] | undefined;
+    }
+  | {
+      readonly field: "prompt_delivery_state";
+      readonly value: RuntimeContext["prompt_delivery_state"] | undefined;
+    }
+  | {
+      readonly field: "last_claimed_run_id";
+      readonly value: RuntimeContext["last_claimed_run_id"] | undefined;
+    };
+
+const OBSERVED_CONTEXT_WIRE_FIELDS: readonly ObservedContextWireField[] = [
+  "compaction_state",
+  "prompt_delivery_state",
+  "last_claimed_run_id",
+];
+
+function applyWireField(
+  context: RuntimeContext,
+  update: ObservedFieldUpdate,
+): RuntimeContext {
+  const next: RuntimeContext = { ...context };
+  switch (update.field) {
+    case "compaction_state":
+      if (update.value !== undefined) next.compaction_state = update.value;
+      else delete next.compaction_state;
+      return next;
+    case "prompt_delivery_state":
+      if (update.value !== undefined) next.prompt_delivery_state = update.value;
+      else delete next.prompt_delivery_state;
+      return next;
+    case "last_claimed_run_id":
+      if (update.value !== undefined) next.last_claimed_run_id = update.value;
+      else delete next.last_claimed_run_id;
+      return next;
+  }
+}
+
+function setOverlayField(
+  overlay: ObservedFieldOverlay,
+  update: ObservedFieldUpdate,
+  sequence: number,
+): void {
+  switch (update.field) {
+    case "compaction_state":
+      overlay.compaction_state = { sequence, value: update.value };
+      return;
+    case "prompt_delivery_state":
+      overlay.prompt_delivery_state = { sequence, value: update.value };
+      return;
+    case "last_claimed_run_id":
+      overlay.last_claimed_run_id = { sequence, value: update.value };
+      return;
+  }
+}
+
+function mergeObservedOverlay(
+  context: RuntimeContext,
+  overlay: ObservedFieldOverlay,
+  observation: number,
+): RuntimeContext {
+  let merged = context;
+  for (const field of OBSERVED_CONTEXT_WIRE_FIELDS) {
+    switch (field) {
+      case "compaction_state":
+        if (
+          overlay.compaction_state &&
+          overlay.compaction_state.sequence > observation
+        ) {
+          merged = applyWireField(merged, {
+            field,
+            value: overlay.compaction_state.value,
+          });
+        }
+        break;
+      case "prompt_delivery_state":
+        if (
+          overlay.prompt_delivery_state &&
+          overlay.prompt_delivery_state.sequence > observation
+        ) {
+          merged = applyWireField(merged, {
+            field,
+            value: overlay.prompt_delivery_state.value,
+          });
+        }
+        break;
+      case "last_claimed_run_id":
+        if (
+          overlay.last_claimed_run_id &&
+          overlay.last_claimed_run_id.sequence > observation
+        ) {
+          merged = applyWireField(merged, {
+            field,
+            value: overlay.last_claimed_run_id.value,
+          });
+        }
+        break;
+    }
+  }
+  return merged;
 }
 
 function isUnusedRoomContext(context: RuntimeContext): boolean {
@@ -843,6 +995,9 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
     );
   const sharedTaskScope = contextSharedTaskScope(ref, context);
   const compactionState = contextCompactionState(context.compaction_state);
+  const promptDeliveryState = contextPromptDeliveryState(
+    context.prompt_delivery_state,
+  );
   return Object.freeze({
     ref: Object.freeze({ ...ref }),
     ...(roomKind === undefined ? {} : { roomKind }),
@@ -861,7 +1016,96 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
       ? { terminalReason: context.terminal_reason }
       : {}),
     ...(compactionState ? { compactionState } : {}),
+    ...(promptDeliveryState ? { promptDeliveryState } : {}),
+    ...(context.last_claimed_run_id !== undefined &&
+    context.last_claimed_run_id.length > 0
+      ? { lastClaimedRunId: context.last_claimed_run_id }
+      : {}),
   });
+}
+
+function freezePromptDeliveryState(
+  state: ContextPromptDeliveryState | undefined,
+): ContextPromptDeliveryState | undefined {
+  const userMemoryResendRequired = state?.userMemoryResendRequired === true;
+  const contextResourcesResendRequired =
+    state?.contextResourcesResendRequired === true;
+  const userMemorySha256 = userMemoryResendRequired
+    ? undefined
+    : state?.userMemorySha256;
+  const contextResourcesSha256 = contextResourcesResendRequired
+    ? undefined
+    : state?.contextResourcesSha256;
+  const confirmedRunId =
+    state?.confirmedRunId !== undefined && state.confirmedRunId.length > 0
+      ? state.confirmedRunId
+      : undefined;
+  if (
+    userMemorySha256 === undefined &&
+    contextResourcesSha256 === undefined &&
+    !userMemoryResendRequired &&
+    !contextResourcesResendRequired &&
+    confirmedRunId === undefined
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    ...(userMemorySha256 !== undefined ? { userMemorySha256 } : {}),
+    ...(contextResourcesSha256 !== undefined ? { contextResourcesSha256 } : {}),
+    ...(userMemoryResendRequired ? { userMemoryResendRequired: true } : {}),
+    ...(contextResourcesResendRequired
+      ? { contextResourcesResendRequired: true }
+      : {}),
+    ...(confirmedRunId !== undefined ? { confirmedRunId } : {}),
+  });
+}
+
+function contextPromptDeliveryState(
+  state: RuntimeContext["prompt_delivery_state"],
+): ContextPromptDeliveryState | undefined {
+  if (!state) return undefined;
+  return freezePromptDeliveryState({
+    ...(state.user_memory_sha256 !== undefined
+      ? { userMemorySha256: state.user_memory_sha256 }
+      : {}),
+    ...(state.context_resources_sha256 !== undefined
+      ? { contextResourcesSha256: state.context_resources_sha256 }
+      : {}),
+    ...(state.user_memory_resend_required === true
+      ? { userMemoryResendRequired: true }
+      : {}),
+    ...(state.context_resources_resend_required === true
+      ? { contextResourcesResendRequired: true }
+      : {}),
+    ...(state.confirmed_run_id !== undefined
+      ? { confirmedRunId: state.confirmed_run_id }
+      : {}),
+  });
+}
+
+/** The TeamHub wire shape of a Context prompt delivery watermark snapshot. */
+export function toWirePromptDeliveryState(
+  state: ContextPromptDeliveryState | undefined,
+): RuntimeContext["prompt_delivery_state"] | undefined {
+  const normalized = freezePromptDeliveryState(state);
+  if (!normalized) return undefined;
+  return {
+    ...(normalized.userMemorySha256 !== undefined
+      ? { user_memory_sha256: normalized.userMemorySha256 }
+      : {}),
+    ...(normalized.contextResourcesSha256 !== undefined
+      ? { context_resources_sha256: normalized.contextResourcesSha256 }
+      : {}),
+    ...(normalized.userMemoryResendRequired === true
+      ? { user_memory_resend_required: true }
+      : {}),
+    ...(normalized.contextResourcesResendRequired === true
+      ? { context_resources_resend_required: true }
+      : {}),
+    ...(normalized.confirmedRunId !== undefined
+      ? { confirmed_run_id: normalized.confirmedRunId }
+      : {}),
+  };
 }
 
 function freezeCompactionState(

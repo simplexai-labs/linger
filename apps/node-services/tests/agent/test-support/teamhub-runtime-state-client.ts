@@ -1,8 +1,9 @@
-import type {
-  RuntimeConfigSnapshot,
-  RuntimeContext,
-  RuntimeSession,
-  TeamHubRuntimeStateClient,
+import {
+  TeamHubRuntimeStateError,
+  type RuntimeConfigSnapshot,
+  type RuntimeContext,
+  type RuntimeSession,
+  type TeamHubRuntimeStateClient,
 } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 
 export const createTeamHubRuntimeStateClientFake = (
@@ -40,6 +41,7 @@ export interface InMemoryTeamHubRuntimeState {
     ref: RuntimeContext["ref"],
     state: Awaited<ReturnType<TeamHubRuntimeStateClient["getWorkState"]>>,
   ): void;
+  recordClaimedRun(ref: RuntimeContext["ref"], runId: string | undefined): void;
 }
 
 export const createInMemoryTeamHubRuntimeState = (
@@ -149,6 +151,59 @@ export const createInMemoryTeamHubRuntimeState = (
       contexts.set(body.context_key, updated);
       return { success: true };
     },
+    async setContextPromptDeliveryState(body) {
+      const current = requireContext(contexts, body.context_key);
+      if (current.terminal_reason !== undefined) {
+        throw new TeamHubRuntimeStateError(
+          409,
+          "Agent Execution Context is terminal",
+          "CONTEXT_TERMINAL",
+          false,
+        );
+      }
+      if (body.expected_session_revision !== undefined) {
+        const sessionRevision = sessions.get(body.context_key)?.revision ?? "0";
+        if (sessionRevision !== body.expected_session_revision) {
+          throw conflict("Runtime session revision conflict");
+        }
+      }
+      const updated: RuntimeContext = { ...current };
+      if (
+        body.prompt_delivery_state &&
+        (body.prompt_delivery_state.user_memory_sha256 !== undefined ||
+          body.prompt_delivery_state.context_resources_sha256 !== undefined ||
+          body.prompt_delivery_state.user_memory_resend_required === true ||
+          body.prompt_delivery_state.context_resources_resend_required ===
+            true ||
+          body.prompt_delivery_state.confirmed_run_id !== undefined)
+      ) {
+        const stored: NonNullable<RuntimeContext["prompt_delivery_state"]> = {};
+        if (body.prompt_delivery_state.user_memory_sha256 !== undefined) {
+          stored.user_memory_sha256 =
+            body.prompt_delivery_state.user_memory_sha256;
+        }
+        if (body.prompt_delivery_state.context_resources_sha256 !== undefined) {
+          stored.context_resources_sha256 =
+            body.prompt_delivery_state.context_resources_sha256;
+        }
+        if (body.prompt_delivery_state.user_memory_resend_required === true) {
+          stored.user_memory_resend_required = true;
+        }
+        if (
+          body.prompt_delivery_state.context_resources_resend_required === true
+        ) {
+          stored.context_resources_resend_required = true;
+        }
+        if (body.prompt_delivery_state.confirmed_run_id !== undefined) {
+          stored.confirmed_run_id = body.prompt_delivery_state.confirmed_run_id;
+        }
+        updated.prompt_delivery_state = stored;
+      } else {
+        delete updated.prompt_delivery_state;
+      }
+      contexts.set(body.context_key, updated);
+      return { success: true };
+    },
     async deleteContext(body) {
       const current = requireContext(contexts, body.context_key);
       requireRevision(current, body.expected_revision);
@@ -177,6 +232,16 @@ export const createInMemoryTeamHubRuntimeState = (
       sessions.set(body.context_key, stored);
       return structuredClone(stored);
     },
+    async clearSession(body) {
+      const current = requireContext(contexts, body.context_key);
+      const cleared = sessions.delete(body.context_key);
+      const updated: RuntimeContext = { ...current };
+      delete updated.compaction_state;
+      delete updated.prompt_delivery_state;
+      delete updated.last_claimed_run_id;
+      contexts.set(body.context_key, updated);
+      return { cleared };
+    },
     async getWorkState(contextKey) {
       requireContext(contexts, contextKey);
       return structuredClone(
@@ -193,6 +258,17 @@ export const createInMemoryTeamHubRuntimeState = (
     putConfig,
     putWorkState: (ref, state) => {
       workStates.set(encodeWireContextRef(ref), structuredClone(state));
+    },
+    recordClaimedRun: (ref, runId) => {
+      const contextKey = encodeWireContextRef(ref);
+      const current = requireContext(contexts, contextKey);
+      const updated: RuntimeContext = { ...current };
+      if (runId !== undefined && runId.length > 0) {
+        updated.last_claimed_run_id = runId;
+      } else {
+        delete updated.last_claimed_run_id;
+      }
+      contexts.set(contextKey, updated);
     },
   };
 };

@@ -285,6 +285,35 @@ setContextCompactionState:
       "500":
         $ref: "../components/common.yaml#/components/responses/InternalError"
 
+setContextPromptDeliveryState:
+  post:
+    tags: [Agent Runtime State]
+    operationId: setAgentExecutionContextPromptDeliveryState
+    summary: Persist append-only prompt delivery SHA-256 watermarks for an Execution Context.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/agent-runtime-state.yaml#/components/schemas/SetAgentExecutionContextPromptDeliveryStateRequest"
+    responses:
+      "200":
+        description: Prompt delivery state persisted.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-runtime-state.yaml#/components/schemas/AgentRuntimeSuccessResult"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"
+      "409":
+        $ref: "../components/common.yaml#/components/responses/Conflict"
+      "500":
+        $ref: "../components/common.yaml#/components/responses/InternalError"
+
 deleteContext:
   post:
     tags: [Agent Runtime State]

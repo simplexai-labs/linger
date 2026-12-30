@@ -70,6 +70,9 @@ export const parseAgentEffectiveResources = (
 ): AgentEffectiveResources => {
   if (
     !isRecord(value) ||
+    typeof value.effective_sha256 !== "string" ||
+    (value.runtime_effective_sha256 !== undefined &&
+      typeof value.runtime_effective_sha256 !== "string") ||
     !Array.isArray(value.skills) ||
     typeof value.connected_apps !== "boolean" ||
     !Array.isArray(value.connected_app_keys) ||
@@ -82,7 +85,10 @@ export const parseAgentEffectiveResources = (
     throw new TypeError("Invalid Agent effective resources");
   const resources = parseExecutionResources({
     version: 1,
-    effectiveSha256: value.effective_sha256,
+    effectiveSha256:
+      value.runtime_effective_sha256 !== undefined
+        ? value.runtime_effective_sha256
+        : value.effective_sha256,
     skills: value.skills.map((skill: unknown) => {
       if (!isRecord(skill))
         throw new TypeError("Invalid Agent Skill configuration");

@@ -78,6 +78,7 @@ export async function createStandaloneExecutor<TRuntimeSettings>(input: {
     notificationContext: (notification) =>
       options.features.notificationContext(notification),
     prepareInput: (message) => options.features.prepareInput(message),
+    onRunInputDiscarded: () => undefined,
     bindSources: async () => undefined,
     afterInboxInputAccepted: (fact) =>
       options.features.afterInboxInputAccepted(fact),
@@ -85,6 +86,7 @@ export async function createStandaloneExecutor<TRuntimeSettings>(input: {
     onRunEvent: (event) => options.features.onRunEvent(event),
     evaluateRunBeforeStop: async () => ({ decision: { action: "allow" } }),
     decideMaintenance: () => null,
+    prepareMaintenance: async () => undefined,
     onMaintenance: () => undefined,
     onSessionCleared: () => undefined,
     onTimer: () => undefined,
