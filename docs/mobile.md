@@ -362,13 +362,17 @@ configured also exposes read-only live computer supervision over the same
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
   (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
-  never modifies viewport metrics or interrupts Playwright). Supports
-  `If-None-Match` and optional `sinceVersion` returning `304 Not Modified` when
-  the frame content is unchanged, or `200 image/jpeg` with `ETag`,
-  `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Version`, and
-  `Cache-Control: no-store`. Ended sessions return `410` and temporarily
-  unobservable, mid-navigation, or takeover-active states return `409` (never
-  `404`, so clients do not cache a capability downgrade).
+  never modifies viewport metrics or interrupts Playwright) or from a connected
+  everyday Chrome session (`user_chrome`, via the internal read-only in-memory
+  `browser_observe_screenshot` Playwright tool strictly scoped to the Agent's
+  owned extension tab, serialized under `holdBrowserCalls -> browserLane ->
+holdBrowserFocus -> viewportCaptureSlot` with a 10 s page-generation-keyed
+  cache fallback while the browser lane is busy). Supports `If-None-Match` and
+  optional `sinceVersion` returning `304 Not Modified` when the frame content is
+  unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
+  `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
+  and temporarily unobservable, mid-navigation, or takeover-active states return
+  `409` (never `404`, so clients do not cache a capability downgrade).
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
   `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
   Operation's `pauseGate` and returns

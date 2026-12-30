@@ -26,6 +26,8 @@ const (
 	liveViewportMaxQuality      = 90
 	liveViewportMaxFrameBytes   = 2 << 20
 	liveViewportCaptureTimeout  = 4 * time.Second
+	userChromeFrameBusyWait     = 1200 * time.Millisecond
+	userChromeFrameCacheTTL     = 10 * time.Second
 )
 
 type liveViewportCaptureSpec struct {
@@ -38,17 +40,20 @@ type liveViewportCaptureSpec struct {
 }
 
 type operationViewportSnapshot struct {
-	sessionID     string
-	closing       bool
-	source        string
-	appName       string
-	bundleID      string
-	windowID      uint32
-	pid           int
-	summary       string
-	updatedAt     time.Time
-	nativeBrowser *nativeBrowser
-	nativeProxy   *nativeCDPProxy
+	sessionID         string
+	closing           bool
+	browserUnknown    bool
+	source            string
+	appName           string
+	bundleID          string
+	windowID          uint32
+	pid               int
+	summary           string
+	updatedAt         time.Time
+	nativeBrowser     *nativeBrowser
+	nativeProxy       *nativeCDPProxy
+	userChromeClient  *mcpClient
+	userChromeSession *userChromeSession
 }
 
 func (op *operation) acquireViewportCaptureSlot(ctx context.Context) (func(), error) {
@@ -137,6 +142,8 @@ func (op *operation) recordViewportAgentBrowser(nb *nativeBrowser, proxy *native
 	op.viewportPID = 0
 	op.viewportNativeBrowser = nb
 	op.viewportNativeProxy = proxy
+	op.viewportUserChromeClient = nil
+	op.viewportUserChromeSession = nil
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if sourceChanged {
@@ -145,6 +152,10 @@ func (op *operation) recordViewportAgentBrowser(nb *nativeBrowser, proxy *native
 }
 
 func (op *operation) recordViewportUserChrome(chrome *browserConnection) {
+	op.recordViewportUserChromeSession(chrome, nil)
+}
+
+func (op *operation) recordViewportUserChromeSession(chrome *browserConnection, session *userChromeSession) {
 	if op == nil {
 		return
 	}
@@ -153,16 +164,25 @@ func (op *operation) recordViewportUserChrome(chrome *browserConnection) {
 		exe = chrome.BrowserExecutable
 	}
 	appName, bundleID := browserIdentityForExecutable(exe)
+	var client *mcpClient
+	if session != nil {
+		client = session.client
+	}
 	op.mu.Lock()
 	if op.viewportSessionID == "" {
 		op.viewportSessionID = "vp_" + rand.Text()
 	}
-	changed := op.viewportSource != liveViewportSourceUserChrome
+	changed := op.viewportSource != liveViewportSourceUserChrome ||
+		(session != nil && (op.viewportUserChromeSession != session || op.viewportUserChromeClient != client))
 	op.viewportSource = liveViewportSourceUserChrome
 	op.viewportAppName = appName
 	op.viewportBundleID = bundleID
 	op.viewportWindowID = 0
 	op.viewportPID = 0
+	if session != nil {
+		op.viewportUserChromeSession = session
+		op.viewportUserChromeClient = client
+	}
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if changed {
@@ -180,6 +200,8 @@ func (op *operation) clearViewportUserChrome() {
 		op.viewportAppName = ""
 		op.viewportBundleID = ""
 	}
+	op.viewportUserChromeClient = nil
+	op.viewportUserChromeSession = nil
 	op.mu.Unlock()
 	op.bumpViewportPageGen()
 }
@@ -209,6 +231,8 @@ func (op *operation) recordViewportDesktopWindow(pid int, bundleID, appName stri
 	op.viewportBundleID = bundleID
 	op.viewportWindowID = windowID
 	op.viewportPID = pid
+	op.viewportUserChromeClient = nil
+	op.viewportUserChromeSession = nil
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if sourceChanged {
@@ -275,6 +299,60 @@ func (op *operation) bumpViewportPageGen() {
 		return
 	}
 	op.viewportPageGen.Add(1)
+	op.clearCachedViewportFrame()
+}
+
+func (op *operation) clearCachedViewportFrame() {
+	if op == nil {
+		return
+	}
+	op.viewportFrameMu.Lock()
+	op.viewportLastJPEG = nil
+	op.viewportLastWidth = 0
+	op.viewportLastHeight = 0
+	op.viewportLastMaxWidth = 0
+	op.viewportLastAt = time.Time{}
+	op.viewportLastSource = ""
+	op.viewportLastClient = nil
+	op.viewportLastPageGen = 0
+	op.viewportFrameMu.Unlock()
+}
+
+type cachedViewportFrame struct {
+	jpeg    []byte
+	width   int
+	height  int
+	version uint64
+	etag    string
+	pageGen uint64
+}
+
+func (op *operation) freshCachedViewportFrame(source string, client *mcpClient, maxWidth int, expectedPageGen uint64, now time.Time) (cachedViewportFrame, bool) {
+	if op == nil || source == "" {
+		return cachedViewportFrame{}, false
+	}
+	if op.viewportPageGen.Load() != expectedPageGen {
+		return cachedViewportFrame{}, false
+	}
+	op.viewportFrameMu.Lock()
+	defer op.viewportFrameMu.Unlock()
+	if len(op.viewportLastJPEG) == 0 || op.viewportLastWidth < 1 || op.viewportLastHeight < 1 {
+		return cachedViewportFrame{}, false
+	}
+	if op.viewportLastSource != source || op.viewportLastClient != client || op.viewportLastMaxWidth != maxWidth || op.viewportLastPageGen != expectedPageGen {
+		return cachedViewportFrame{}, false
+	}
+	if op.viewportLastAt.IsZero() || now.Sub(op.viewportLastAt) > userChromeFrameCacheTTL {
+		return cachedViewportFrame{}, false
+	}
+	return cachedViewportFrame{
+		jpeg:    op.viewportLastJPEG,
+		width:   op.viewportLastWidth,
+		height:  op.viewportLastHeight,
+		version: op.viewportFrameVer,
+		etag:    op.viewportFrameETag,
+		pageGen: op.viewportLastPageGen,
+	}, true
 }
 
 func (op *operation) viewportSnapshot() operationViewportSnapshot {
@@ -284,18 +362,34 @@ func (op *operation) viewportSnapshot() operationViewportSnapshot {
 		op.viewportSessionID = "vp_" + rand.Text()
 	}
 	return operationViewportSnapshot{
-		sessionID:     op.viewportSessionID,
-		closing:       op.closing,
-		source:        op.viewportSource,
-		appName:       op.viewportAppName,
-		bundleID:      op.viewportBundleID,
-		windowID:      op.viewportWindowID,
-		pid:           op.viewportPID,
-		summary:       op.viewportSummary,
-		updatedAt:     op.viewportUpdatedAt,
-		nativeBrowser: op.viewportNativeBrowser,
-		nativeProxy:   op.viewportNativeProxy,
+		sessionID:         op.viewportSessionID,
+		closing:           op.closing,
+		browserUnknown:    op.browserUnknown != nil,
+		source:            op.viewportSource,
+		appName:           op.viewportAppName,
+		bundleID:          op.viewportBundleID,
+		windowID:          op.viewportWindowID,
+		pid:               op.viewportPID,
+		summary:           op.viewportSummary,
+		updatedAt:         op.viewportUpdatedAt,
+		nativeBrowser:     op.viewportNativeBrowser,
+		nativeProxy:       op.viewportNativeProxy,
+		userChromeClient:  op.viewportUserChromeClient,
+		userChromeSession: op.viewportUserChromeSession,
 	}
+}
+
+func userChromeObservable(snap operationViewportSnapshot) bool {
+	if snap.closing || snap.browserUnknown || snap.userChromeClient == nil {
+		return false
+	}
+	if snap.userChromeClient.closed() || snap.userChromeClient.isRelayClosed() {
+		return false
+	}
+	if snap.userChromeSession != nil && snap.userChromeSession.disconnectedByOwner.Load() {
+		return false
+	}
+	return true
 }
 
 func nativeBrowserAlive(nb *nativeBrowser) bool {
