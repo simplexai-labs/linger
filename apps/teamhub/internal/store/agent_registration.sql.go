@@ -984,7 +984,8 @@ SELECT EXISTS(
   SELECT 1 FROM rooms
   WHERE id=$1::text
     AND tenant_id=$2::text
-    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL)
+    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL
+      OR EXISTS (SELECT 1 FROM agent_chats WHERE room_id=rooms.id))
 )::boolean
 `
 

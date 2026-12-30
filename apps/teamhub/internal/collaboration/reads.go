@@ -146,6 +146,16 @@ func (s *Service) GetRoom(ctx context.Context, accountID, roomID string) (httpap
 		participation = "left"
 	}
 	model.Participation = &participation
+	if model.Kind == httpapi.RoomKindRoom {
+		if chat, err := s.queries.GetAgentChat(ctx, roomID); err == nil {
+			model.DirectPeerActive = &chat.DirectPeerActive
+			if err := applyAgentChat(&model, chat.AgentChat); err != nil {
+				return httpapi.Room{}, err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return httpapi.Room{}, err
+		}
+	}
 	model.SnapshotRoomSeq = &room.NextRoomSeq
 	return model, nil
 }
@@ -297,6 +307,12 @@ func (s *Service) GetMessage(ctx context.Context, accountID, roomID, messageID s
 	}
 	if err != nil {
 		return httpapi.Message{}, internal("decode message content", err)
+	}
+	if message.AuthorKind == "human" {
+		model.Delivery, err = messageDelivery(ctx, s.queries, message.ID)
+		if err != nil {
+			return httpapi.Message{}, internal("read message delivery", err)
+		}
 	}
 	if message.AuthorKind == "agent" {
 		routineNames, err := s.hydrateRoutineMessageNames(ctx, message.RoomID, []string{message.ID})

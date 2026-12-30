@@ -1219,6 +1219,23 @@ describe("Room navigation pins", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps pin and chat deletion but hides rename for a private Agent session", async () => {
+    renderPinnedNavigation([
+      { ...room("Side chat", 0, 0), session_kind: "side" },
+    ]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Side chat" }),
+    );
+    const menu = await screen.findByRole("menu", {
+      name: "More actions for Side chat",
+    });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Pin", "Delete Room"]);
+  });
+
   it("unifies Room and Agent rows behind a single More menu with Pin, Rename, and Delete", async () => {
     const agent = { ...deletedDirectRoom(), direct_peer_active: true };
     const updateRoomPin = renderPinnedNavigation([

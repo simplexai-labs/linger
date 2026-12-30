@@ -111,6 +111,19 @@ type AgentAccessCredential struct {
 	AssignmentRevision pgtype.Int8        `json:"assignment_revision"`
 }
 
+type AgentChat struct {
+	RoomID          string      `json:"room_id"`
+	TenantID        string      `json:"tenant_id"`
+	HumanActorID    string      `json:"human_actor_id"`
+	AgentActorID    string      `json:"agent_actor_id"`
+	SessionKind     string      `json:"session_kind"`
+	Title           string      `json:"title"`
+	OriginRoomID    pgtype.Text `json:"origin_room_id"`
+	OriginMessageID pgtype.Text `json:"origin_message_id"`
+	SnapshotID      pgtype.Text `json:"snapshot_id"`
+	VisiblePrefix   []byte      `json:"visible_prefix"`
+}
+
 type AgentContextInboxCursor struct {
 	ContextKey          string             `json:"context_key"`
 	InboxID             string             `json:"inbox_id"`
@@ -210,6 +223,13 @@ type AgentMemory struct {
 	AgentID  string `json:"agent_id"`
 	Revision int64  `json:"revision"`
 	Document []byte `json:"document"`
+}
+
+type AgentMessageDelivery struct {
+	MessageID   string      `json:"message_id"`
+	Mode        string      `json:"mode"`
+	TargetRunID pgtype.Text `json:"target_run_id"`
+	Reason      pgtype.Text `json:"reason"`
 }
 
 type AgentPresentationSequence struct {

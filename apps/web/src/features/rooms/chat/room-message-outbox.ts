@@ -1,4 +1,7 @@
-import type { TeamHubVoiceLiveTurnMarker } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubDeliveryChoice,
+  TeamHubVoiceLiveTurnMarker,
+} from "@/features/teamhub/teamhub-types";
 import type { TeamHubCompositionAttachmentInput } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubMessageDocumentReference,
@@ -22,6 +25,7 @@ export interface RoomMessageOutboxScope {
 }
 
 export type PersistedRoomMessageIntent = PendingRoomMessage & {
+  delivery?: TeamHubDeliveryChoice;
   voiceLiveTurn?: TeamHubVoiceLiveTurnMarker;
   attachmentInputs: TeamHubCompositionAttachmentInput[];
   contextDocumentVersionIds: string[];

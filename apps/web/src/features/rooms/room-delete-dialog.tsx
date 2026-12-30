@@ -42,10 +42,11 @@ export function RoomDeleteDialog({
   /** False when deleting an inactive Room from the sidebar so the open chat stays put. */
   navigateOnDelete?: boolean;
   onClose: () => void;
-  room: Pick<TeamHubRoom, "id" | "kind" | "name">;
+  room: Pick<TeamHubRoom, "id" | "kind" | "name" | "session_kind">;
   tenantId: string;
 }) {
-  const { client } = useTeamHubRuntime();
+  const { client, events } = useTeamHubRuntime();
+  const resumeHints = useRef<(() => void) | undefined>(undefined);
   const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
@@ -73,6 +74,7 @@ export function RoomDeleteDialog({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      resumeHints.current?.();
       if (deletionConfirmedRef.current && !cacheClearedRef.current) {
         cacheClearedRef.current = true;
         queryClient.removeQueries({
@@ -95,6 +97,10 @@ export function RoomDeleteDialog({
     finishAfterRouteExit();
   }, [awaitingRouteExit, closeAfterNavigation, onDeletedRoomRoute]);
   const deleteRoom = useMutation({
+    onMutate: () => {
+      resumeHints.current = events.beginRoomDeletion?.(room.id);
+    },
+    onError: () => resumeHints.current?.(),
     mutationFn: () =>
       teamHubDone(
         client.api.DELETE("/v0/rooms/{roomId}", {
@@ -148,8 +154,9 @@ export function RoomDeleteDialog({
       ? deleteRoom.error.message
       : t(m.deleteUnconfirmed)
     : undefined;
-  const descriptionMessage =
-    room.kind === "direct"
+  const descriptionMessage = room.session_kind
+    ? m.deleteChatDescription
+    : room.kind === "direct"
       ? m.deleteDirectRoomDescription
       : m.deleteRoomDescription;
 

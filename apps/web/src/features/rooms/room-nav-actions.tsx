@@ -291,12 +291,16 @@ export function RoomRowMenu({
           onSelect: onTogglePin,
         },
         ...layoutItems,
-        {
-          disabled: !isOwner,
-          icon: <Icon icon={PencilEdit02Icon} size={14} />,
-          label: t(roomListMessages.rename),
-          onSelect: onStartRename,
-        },
+        ...(room.session_kind
+          ? []
+          : [
+              {
+                disabled: !isOwner,
+                icon: <Icon icon={PencilEdit02Icon} size={14} />,
+                label: t(roomListMessages.rename),
+                onSelect: onStartRename,
+              },
+            ]),
         {
           danger: true,
           disabled: !isOwner,

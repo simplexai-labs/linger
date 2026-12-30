@@ -31,7 +31,12 @@ WITH event AS (
     RETURNING room_seq
 ), published AS (
     UPDATE messages
-    SET room_seq=sqlc.arg(room_seq)::bigint, mentioned_actor_ids=sqlc.arg(mentioned_actor_ids)::text[]
+    SET room_seq=sqlc.arg(room_seq)::bigint, mentioned_actor_ids=CASE
+      WHEN message_kind='conversation' AND card_context_message_id IS NULL THEN
+        coalesce((SELECT ARRAY[chat.agent_actor_id] FROM agent_chats chat
+          WHERE chat.room_id=collaboration_membership_room_id(messages.room_id)
+            AND chat.human_actor_id=messages.author_actor_id),sqlc.arg(mentioned_actor_ids)::text[])
+      ELSE sqlc.arg(mentioned_actor_ids)::text[] END
     WHERE id=sqlc.arg(message_id)::text AND tenant_id=sqlc.arg(tenant_id)::text
       AND room_id=sqlc.arg(room_id)::text AND room_seq IS NULL
     RETURNING id

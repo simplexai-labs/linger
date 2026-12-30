@@ -20,6 +20,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 ## Structure
 
+- `internal/collaboration` creates Side and Fork chats as private, fixed-member
+  Rooms in `agent_chats`. Only the primary Room owns the Direct pair. A Fork
+  stores up to 100 quotes and 32 KiB of JSON through an authorized anchor,
+  including inherited history. An oversized anchor keeps a 4,096-character
+  excerpt. Jumps recheck source access. Deletion affects only the sub-session.
+  A receipt requires an actual inbox input and follows its latest redelivery.
+  Message placement honors explicit Queue and Run-bound Steer in the same
+  transaction. Confirmed rejection queues the same input. An assigned Steer
+  with a lost acknowledgement stays uncertain across recovery.
+
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
   `POST /v0/tenants/:tenantId/local-computers/:computerId/local-plugins/:pluginId`

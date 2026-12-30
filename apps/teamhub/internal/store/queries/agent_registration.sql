@@ -388,7 +388,8 @@ SELECT EXISTS(
   SELECT 1 FROM rooms
   WHERE id=sqlc.arg(room_id)::text
     AND tenant_id=sqlc.arg(tenant_id)::text
-    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL)
+    AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL
+      OR EXISTS (SELECT 1 FROM agent_chats WHERE room_id=rooms.id))
 )::boolean;
 
 -- name: GetAgentLocalComputerPlacement :one

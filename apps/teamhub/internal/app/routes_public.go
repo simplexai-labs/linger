@@ -188,6 +188,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPatch, "/v0/tenants/:tenantId/background-models/:taskKind", nil, session, a.updateBackgroundModel),
 		route(http.MethodGet, "/v0/tenants/:tenantId/usage", httpapi.GetTokenUsageParams{}, session, a.getTokenUsage),
 		route(http.MethodPost, "/v0/tenants/:tenantId/another-me/channels/:channel", nil, session, a.openAnotherMeChannel),
+		route(http.MethodPost, "/v0/tenants/:tenantId/agent-chats", httpapi.CreateAgentChatParams{}, session, a.createAgentChat),
 		route(http.MethodPost, "/v0/tenants/:tenantId/direct-rooms", nil, session, a.openDirectRoom),
 		route(http.MethodPost, "/v0/tenants/:tenantId/documents", nil, session, a.createDocument),
 		route(http.MethodPost, "/v0/tenants/:tenantId/documents/uploads", httpapi.UploadTenantDocumentParams{}, session, idempotencyKeyRequired, a.uploadDocument),

@@ -90,6 +90,7 @@ var mobileRoutes = []struct {
 	{"PATCH", "/v0/tenants/:/agents/:"},
 	{"DELETE", "/v0/tenants/:/agents/:"},
 	{"PUT", "/v0/tenants/:/agents/:/avatar"},
+	{"POST", "/v0/tenants/:/agent-chats"},
 	{"POST", "/v0/tenants/:/direct-rooms"},
 	{"PATCH", "/v0/routines/:"},
 	// Decision cards answered on the phone: a connection_auth or AnotherMe

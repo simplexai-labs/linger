@@ -580,7 +580,7 @@ func (s *Service) UpdateRoom(ctx context.Context, accountID, roomID string, requ
 }
 
 func rejectImmutableRoomSubtype(ctx context.Context, queries *store.Queries, roomID string) error {
-	if direct, err := queries.IsDirectRoom(ctx, roomID); err != nil {
+	if direct, err := queries.IsPrivateAgentRoom(ctx, roomID); err != nil {
 		return err
 	} else if direct {
 		return ErrDirectRoomImmutable
