@@ -128,7 +128,7 @@ func TestSetupPrepareSIGTERMExitsAndReleasesLifecycleLock(t *testing.T) {
 	script := `#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "status" ]; then
-    printf '%s\n' '{"schema":"localmodels.library-status/v1","models":[{"id":"qwen3-8b:Q4_K_M","state":"absent"}]}'
+    printf '%s\n' '{"schema":"localmodels.library-status/v1","models":[{"id":"qwen3-8b:Q4_K_M","state":"absent","fit":"system","availability":{"downloadable":true}}]}'
     exit 0
   fi
   if [ "$arg" = "download" ]; then

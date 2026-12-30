@@ -3125,3 +3125,106 @@ it("keeps subscription discovery independent of a broken local model installatio
   expect(result.localModels.eligible).toBe(false);
   expect(result.recommendation).toBe("codex");
 });
+
+it("does not let a ready stack plan override missing library download permission", async () => {
+  const report = upstream();
+  const planned = {
+    id: "large:Q6",
+    state: "absent",
+    fit: "gpu",
+    fits_now: true,
+    download_bytes: 11,
+  };
+  const small = {
+    ...planned,
+    id: "small:Q4",
+    availability: { downloadable: true },
+  };
+  const inspect = (models: object[]) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          report: {
+            ...report,
+            stack: {
+              ...report.stack,
+              plan: {
+                ...report.stack.plan,
+                llm: {
+                  model: { id: "large", quant: "Q6" },
+                  placement: { gpus: [{ index: 4 }] },
+                },
+              },
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: { ram_available_bytes: 6e9 },
+            models,
+          },
+        }),
+      })),
+    });
+  expect((await inspect([planned, small])).localModels).toMatchObject({
+    eligible: true,
+    libraryModel: small.id,
+  });
+  const rejected = (await inspect([planned])).localModels;
+  expect.soft(rejected).toMatchObject({
+    state: "unavailable",
+    eligible: false,
+    selectedGpuIndex: null,
+    estimate: {
+      model: "",
+      downloadBytes: null,
+      diskBytes: null,
+      memoryBytes: null,
+    },
+    reasons: [{ code: "plan-unavailable" }],
+  });
+  expect.soft(rejected.libraryModel).toBeUndefined();
+  const stopped = {
+    ...planned,
+    state: "failed",
+    error: { code: "DOWNLOAD_FAILED" },
+    availability: { downloadable: false },
+  };
+  expect.soft((await inspect([stopped])).localModels.eligible).toBe(false);
+  const legacy = {
+    ...small,
+    fit: "unified",
+    fits_now: undefined,
+    download_bytes: 3e9,
+  };
+  expect.soft((await inspect([planned, legacy])).localModels).toMatchObject({
+    eligible: true,
+    state: "ready",
+    libraryModel: small.id,
+    selectedGpuIndex: null,
+    estimate: { downloadBytes: 3e9, model: small.id },
+  });
+  for (const unavailable of [
+    { ...legacy, availability: { downloadable: false } },
+    { ...legacy, fit: "none" },
+    { ...legacy, fits_now: "unknown" },
+  ]) {
+    expect((await inspect([planned, unavailable])).localModels.state).toBe(
+      "unavailable",
+    );
+  }
+  const blocked = { ...legacy, fits_now: false, minimum_unlock_bytes: 8e9 };
+  expect.soft((await inspect([planned, blocked])).localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: small.id,
+    selectedGpuIndex: null,
+    estimate: { downloadBytes: 3e9, model: small.id, memoryBytes: 8e9 },
+    memory: { ramRequiredBytes: 8e9, ramAvailableBytes: 6e9 },
+    reasons: [{ code: "free-memory-required", requiredBytes: 8e9 }],
+  });
+});

@@ -447,6 +447,52 @@ func TestDownloadRefusalCarriesWhatTheDiskHas(t *testing.T) {
 	}
 }
 
+func TestDownloadRetryRechecksDiskSpace(t *testing.T) {
+	partial := func(downloadable bool, reason any) map[string]any {
+		row := model(testModel, "failed")
+		row["error"] = map[string]any{"code": "DISK_INSUFFICIENT"}
+		row["availability"] = map[string]any{"downloadable": downloadable, "reason": reason}
+		return status(row)
+	}
+	disk := func(free int) any {
+		return map[string]any{"code": "DISK_INSUFFICIENT", "need_bytes": 10, "have_bytes": free}
+	}
+	for _, tc := range []struct {
+		name string
+		live map[string]any
+		want string
+	}{
+		{"freed", partial(true, nil), ""},
+		{"still full", partial(false, disk(4)), "DISK_INSUFFICIENT"},
+		{"revoked", partial(false, nil), "INVALID_STATE"},
+		{"removed", status(), "MODEL_UNKNOWN"},
+		{"unreadable", map[string]any{}, CodeToolFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			fake.write("status.json", partial(false, disk(1)))
+			lib := newLibrary(t, fake, &recorder{}, time.Second)
+			lib.Refresh(t.Context())
+			fake.write("status.json", tc.live)
+			fake.script("download", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}})
+			refusal, ok := lib.Act(t.Context(), Action{Name: ActionDownload, Model: testModel}, soon())
+			downloads := len(callsWithPrefix(fake, "download "))
+			if tc.want == "" {
+				if !ok || refusal != nil || downloads != 1 {
+					t.Fatalf("expected one transfer, got %+v, calls=%v", refusal, fake.calls())
+				}
+				return
+			}
+			if !ok || refusal == nil || refusal.Code != tc.want || downloads != 0 {
+				t.Fatalf("expected %s without a transfer, got %+v, calls=%v", tc.want, refusal, fake.calls())
+			}
+			if tc.want == "DISK_INSUFFICIENT" && (refusal.NeedBytes == nil || *refusal.NeedBytes != 10 || refusal.FreeBytes == nil || *refusal.FreeBytes != 4) {
+				t.Fatalf("stale disk refusal: %+v", refusal)
+			}
+		})
+	}
+}
+
 func TestUnloadAndRemoveAnswerWhenTheToolFinishes(t *testing.T) {
 	t.Parallel()
 	fake := newFakeTool(t)
@@ -1598,5 +1644,116 @@ func TestUnknownCatalogReasonsDoNotReachGateway(t *testing.T) {
 	got := rawReasons([]byte("[\"future_reason\",\"fits_low_vram\",\"fits_low_vram\"]"))
 	if len(got) != 1 || got[0] != "fits_low_vram" {
 		t.Fatalf("unsafe recommendation reasons: %v", got)
+	}
+}
+
+func TestCatalogRetirementKeepsRunningModelUntilStopped(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	live := model(testModel, "loaded")
+	live["catalog_status"] = "retired"
+	fake.write("status.json", status(live))
+	stopped := model(testModel, "idle")
+	stopped["catalog_status"] = "retired"
+	stopped["fit"] = "none"
+	idle, _ := json.Marshal(status(stopped))
+	fake.script("unload", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: idle})
+	empty, _ := json.Marshal(status())
+	fake.script("remove", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: empty})
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := modelState(lib.Refresh(t.Context()), testModel)
+	if row == nil || row.State != "loaded" || !InPiCatalog(*row) {
+		t.Fatalf("running binding lost: %+v", row)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionUnload, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("cannot stop retired model: %+v", refusal)
+	}
+	row = modelState(*lib.Snapshot(), testModel)
+	if row == nil || row.DownloadBytes == 0 || InPiCatalog(*row) || loadState(*row) != stateInvalidState || lib.IsStandbyModel(testPiModel) {
+		t.Fatalf("expected manageable but unselectable model: %+v", row)
+	}
+	writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+		makeDiskModelRecord(testModel, "idle", NormalizeLocalPiModel(testPiModel), "", "Qwen3-4B-Q4_K_M", ""))
+	for _, err := range []error{lib.EnsureLoaded(t.Context(), testPiModel), lib.EnsureLoadedByID(t.Context(), testModel)} {
+		var loadErr *LocalModelLoadError
+		if !errors.As(err, &loadErr) || loadErr.Code != "INVALID_STATE" {
+			t.Fatalf("stale disk record bypassed retirement: %v", err)
+		}
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionLoad, Model: testModel}, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Fatalf("expected stale load to be refused: %+v", refusal)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionRemove, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("cannot remove retired model: %+v", refusal)
+	}
+	if len(lib.Snapshot().Models) != 0 || slices.ContainsFunc(fake.calls(), func(call string) bool { return strings.HasPrefix(call, "load ") }) {
+		t.Fatal("retired model reloaded or not removed")
+	}
+}
+
+func TestRetiredDownloadCanOnlyBeDiscarded(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	partial := model(testModel, "failed")
+	partial["catalog_status"] = "retired"
+	partial["error"] = map[string]any{"code": "DOWNLOAD_FAILED"}
+	fake.write("status.json", status(partial))
+	empty, _ := json.Marshal(status())
+	fake.script("cancel", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: empty})
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := modelState(lib.Refresh(t.Context()), testModel)
+	if row == nil || loadState(*row) != stateDownloadStopped || row.Availability.Downloadable || InPiCatalog(*row) {
+		t.Errorf("partial lost its discard state: %+v", row)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionDownload, Model: testModel}, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Errorf("unexpected download: %+v", refusal)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionCancel, Model: testModel}, soon()); !ok || refusal != nil || len(lib.Snapshot().Models) != 0 {
+		t.Errorf("discard failed: %+v", refusal)
+	}
+	if slices.ContainsFunc(fake.calls(), func(call string) bool { return strings.HasPrefix(call, "download ") }) {
+		t.Fatal("started a new download")
+	}
+
+	// A retired partial download with a prior DISK_INSUFFICIENT reason must
+	// clear that reason so download returns INVALID_STATE instead of diskRetry.
+	fakeDisk := newFakeTool(t)
+	diskPartial := model(testModel, "failed")
+	diskPartial["catalog_status"] = "retired"
+	diskPartial["error"] = map[string]any{"code": "DISK_INSUFFICIENT"}
+	diskPartial["availability"] = map[string]any{
+		"downloadable": false,
+		"reason":       map[string]any{"code": "DISK_INSUFFICIENT", "need_bytes": 4 << 30, "have_bytes": 1 << 30},
+	}
+	fakeDisk.write("status.json", status(diskPartial))
+	libDisk := newLibrary(t, fakeDisk, &recorder{}, time.Second)
+	row = modelState(libDisk.Refresh(t.Context()), testModel)
+	if row == nil || loadState(*row) != stateDownloadStopped || row.Availability.Downloadable || row.Availability.Reason != nil {
+		t.Fatalf("retired disk-stopped partial kept disk reason: %+v", row)
+	}
+	callsBefore := len(fakeDisk.calls())
+	if refusal, ok := libDisk.Act(t.Context(), Action{Name: ActionDownload, Model: testModel}, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Fatalf("retired disk-stopped partial download refusal = %+v (ok=%v), want INVALID_STATE", refusal, ok)
+	}
+	if len(fakeDisk.calls()) != callsBefore {
+		t.Fatalf("retired disk-stopped partial triggered extra kit calls: %v", fakeDisk.calls()[callsBefore:])
+	}
+}
+
+func TestRetirementPreservesKitReason(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	row := model(testModel, "failed")
+	row["catalog_status"] = "retired"
+	const detail = "The installed build is unsupported."
+	row["error"] = map[string]any{"code": "INVALID_STATE", "detail": detail}
+	fake.write("status.json", status(row))
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.Error == nil || got.Error.Detail != detail || InPiCatalog(*got) {
+		t.Errorf("lost Kit reason: %+v", got)
+	}
+	var out strings.Builder
+	if err := Prepare(t.Context(), fake.tool, setupEnv(), testModel, PrepareOptions{}, &out); err == nil || !strings.Contains(out.String(), detail) {
+		t.Errorf("unexpected setup reason: %s", out.String())
 	}
 }

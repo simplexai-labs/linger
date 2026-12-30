@@ -234,32 +234,88 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 	return r
 }
 
+// A Kit may change the market freely. Installed selectors must still name
+// the same build, and live providers must survive the Pi profile rewrite.
+func verifyKitBindings(previous []wire.LocalModel, previousRetired map[string]struct{}, next wire.LocalModelsSnapshot, parsed []DirectPiModelSpec, retired map[string]struct{}) error {
+	if len(previous) > 0 && len(next.Models) == 0 {
+		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", len(previous))
+	}
+	// Preserve the endpoint-only fallback used by older Kits. No API key
+	// lookup is needed to check whether the provider can be installed.
+	specs := specsFromSnapshot("", next, parsed)
+	for _, old := range previous {
+		if !InPiCatalog(old) {
+			continue
+		}
+		i := slices.IndexFunc(next.Models, func(row wire.LocalModel) bool {
+			return row.ID == old.ID && row.Quant == old.Quant && sameLocalPiModel(row.PiModel, old.PiModel)
+		})
+		if i < 0 {
+			return fmt.Errorf("candidate Kit lost the binding for %s", old.ID)
+		}
+		row := next.Models[i]
+		_, alreadyRetired := previousRetired[old.ID]
+		if _, isRetired := retired[row.ID]; (isRetired && !alreadyRetired) || !InPiCatalog(row) {
+			return fmt.Errorf("candidate Kit retired the binding for %s", old.ID)
+		}
+		switch old.State {
+		case "idle":
+			if row.State == "idle" || row.State == "loading" {
+				continue
+			}
+		case "loading":
+			if row.State == "loading" || row.State == "idle" {
+				continue
+			}
+		case "failed":
+			if row.State == "failed" || row.State == "idle" || row.State == "loading" {
+				continue
+			}
+		}
+		// Migration skips running deployments. The Kit control process can
+		// move, but its status must still point at the original live engine.
+		if row.State != "loaded" || row.Endpoint == nil ||
+			(old.Endpoint != nil && !sameEndpointRoot(old.Endpoint.BaseURL, row.Endpoint.BaseURL)) {
+			return fmt.Errorf("candidate Kit changed the live binding for %s", old.ID)
+		}
+		if !slices.ContainsFunc(specs, func(spec DirectPiModelSpec) bool {
+			_, valid := parseLoopbackHTTPURL(spec.BaseURL, true)
+			return valid && sameEndpointRoot(row.Endpoint.BaseURL, spec.BaseURL) &&
+				sameLocalPiModel(row.PiModel, spec.Provider+"/"+spec.Model) &&
+				(spec.PiModel == "" || sameLocalPiModel(row.PiModel, spec.PiModel))
+		}) {
+			return fmt.Errorf("candidate Kit cannot serve the binding for %s", old.ID)
+		}
+	}
+	return nil
+}
+
 // verifyKitCandidate runs the installed transport in isolation. It cannot
 // retire the working child or publish transient credentials into Pi.
-func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, map[string]struct{}, error) {
 	candidate := New(Options{Tool: tool, Environment: env, IdleUnloadTTL: -1})
 	defer candidate.Close()
 	raw, code, err := candidate.libraryStatus(ctx, tool, candidate.toolHandle.Generation())
 	if err != nil {
-		return wire.LocalModelsSnapshot{}, nil, err
+		return wire.LocalModelsSnapshot{}, nil, nil, err
 	}
 	if code != 0 {
-		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("post-swap live status exited %d", code)
+		return wire.LocalModelsSnapshot{}, nil, nil, fmt.Errorf("post-swap live status exited %d", code)
 	}
-	snapshot, parsed, err := mapStatusWithPolicy(raw, now, policy)
+	snapshot, parsed, retired, err := mapStatusWithPolicy(raw, now, policy)
 	if err != nil {
-		return snapshot, nil, err
+		return snapshot, nil, nil, err
 	}
 	// Only this goroutine uses the private candidate, with no idle sweeper.
 	if child := candidate.kitProcess; child != nil && child.client != nil && child.client.chat {
 		specs := specsFromSnapshot(tool.StateDirectory, snapshot, parsed)
-		bound, err := child.client.bindChat(slices.Clone(specs), nil)
+		bound, err := child.client.bindChat(slices.Clone(specs), snapshot.Models)
 		if err != nil {
-			return snapshot, nil, err
+			return snapshot, nil, nil, err
 		}
 		if !child.client.offersChat(ctx, bound...) {
-			return snapshot, nil, errors.New("candidate Kit does not serve a loaded model")
+			return snapshot, nil, nil, errors.New("candidate Kit does not serve a loaded model")
 		}
 	}
-	return snapshot, parsed, nil
+	return snapshot, parsed, retired, nil
 }

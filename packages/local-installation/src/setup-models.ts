@@ -10,6 +10,7 @@ import {
   SETUP_CHECK_SCHEMA,
   type DaemonSetupRun,
 } from "./daemon-setup.js";
+import { isNonRecoverableFailedErrorCode } from "./localmodels-tool.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 
 /** The id `localmodels` uses for a model (aligned with Go `ValidModelID`). */
@@ -265,6 +266,57 @@ export function parseSetupModelEnum<T extends string>(
   return str && allowed.has(str as T) ? (str as T) : undefined;
 }
 
+// A stopped download needs a new grant. A failed load can retry offline.
+function installedSetupModel(row: Record<string, unknown>): boolean {
+  return (
+    row.state === "idle" ||
+    row.state === "loading" ||
+    row.state === "loaded" ||
+    (row.state === "failed" &&
+      !isNonRecoverableFailedErrorCode(record(row.error)?.code))
+  );
+}
+
+function hasSetupAdmission(row: Record<string, unknown>): boolean {
+  if (row.state === "loaded" || row.state === "loading") return true;
+  if (
+    row.catalog_status === "retired" ||
+    (row.state === "failed" && record(row.error)?.code === "INVALID_STATE")
+  )
+    return false;
+  return (
+    installedSetupModel(row) ||
+    (SETUP_FITS.has(row.fit as SetupModelFit) &&
+      typeof record(row.availability)?.downloadable === "boolean")
+  );
+}
+
+export function canPrepareSetupModel(row: Record<string, unknown>): boolean {
+  return (
+    hasSetupAdmission(row) &&
+    (installedSetupModel(row) ||
+      record(row.availability)?.downloadable === true)
+  );
+}
+
+// Only an explicit row can invalidate a saved choice. Older inspections
+// can omit the entire library document.
+export function rejectsSetupModel(
+  library: Record<string, unknown> | undefined,
+  id: string | undefined,
+): boolean {
+  if (
+    !id ||
+    library?.schema !== "localmodels.library-status/v1" ||
+    !Array.isArray(library.models)
+  )
+    return false;
+  return library.models.some((raw: unknown) => {
+    const row = record(raw);
+    return row?.id === id && !canPrepareSetupModel(row);
+  });
+}
+
 function validateBaselineComparison(
   referenceQuant: unknown,
   downloadSavedBytes: unknown,
@@ -449,7 +501,8 @@ export function setupModelsFromDocuments(
   const models: SetupModelOption[] = [];
   for (const raw of Array.isArray(library.models) ? library.models : []) {
     const model = record(raw);
-    if (!model || !isLibraryModel(model.id)) continue;
+    if (!model || !isLibraryModel(model.id) || !hasSetupAdmission(model))
+      continue;
     const library = model.id;
     const quant = text(model.quant, 60) ?? splitLibraryModel(library).quant;
     if (!byteCount(model.download_bytes)) continue;
@@ -458,7 +511,9 @@ export function setupModelsFromDocuments(
     const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
     const loaded = model.state === "loaded";
     const tooLarge =
-      !loaded && (fit === "none" || availability?.downloadable === false);
+      !loaded &&
+      (fit === "none" ||
+        (!installedSetupModel(model) && availability?.downloadable === false));
     const fits = loaded || (!tooLarge && model.fits_now !== false);
     const unavailableCode = !fits
       ? parseSetupModelEnum(reason?.code, SETUP_UNAVAILABLE_CODES)

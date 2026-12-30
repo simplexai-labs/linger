@@ -419,7 +419,10 @@ export function ModelRow({
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
   const action =
-    showsSwitchButton && useReplacesStart && status === "idle"
+    (showsSwitchButton && useReplacesStart && status === "idle") ||
+    (stopped &&
+      !model.availability.downloadable &&
+      model.availability.reason?.code !== "DISK_INSUFFICIENT")
       ? null
       : statusAction;
   // A stopped download has no record to remove; discarding it deletes the

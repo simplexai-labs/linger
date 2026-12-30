@@ -5,6 +5,7 @@ import {
   isLibraryModel,
   listSetupModels,
   pickBestFittingSetupModel,
+  setupModelsFromDocuments,
   splitLibraryModel,
 } from "./setup-models.js";
 
@@ -1123,4 +1124,51 @@ it("handles DISK_INSUFFICIENT with and without reason.need_bytes without mixing 
     memoryBytes: 12 * GIB,
   });
   expect(listing.models[2]?.needsMemoryBytes).toBeUndefined();
+});
+
+it("keeps compatible installed and legacy models when new downloads lack admission", () => {
+  const row = library.models[0]!;
+  const rows = [
+    { ...row, id: "unknown:Q6", availability: undefined },
+    { ...row, id: "invalid:Q6", availability: { downloadable: "true" } },
+    { ...row, id: "unknown-fit:Q6", fit: undefined },
+    { ...row, id: "invalid-fit:Q6", fit: "unknown" },
+    { ...row, id: "retired:Q6", state: "idle", catalog_status: "retired" },
+    { ...row, id: "legacy:Q4", fits_now: undefined },
+    {
+      ...row,
+      id: "installed:Q6",
+      state: "idle",
+      catalog_status: "deprecated",
+      availability: { downloadable: false },
+    },
+    {
+      ...row,
+      id: "retry:Q6",
+      state: "failed",
+      error: { code: "LOAD_NO_ROOM" },
+      availability: { downloadable: false },
+    },
+    {
+      ...row,
+      id: "offline:Q6",
+      state: "failed",
+      error: { code: "LOAD_NO_ROOM" },
+      availability: undefined,
+    },
+    { ...row, id: "running:Q6", state: "loaded", catalog_status: "retired" },
+  ];
+  const { models } = setupModelsFromDocuments(
+    { ...library, models: rows },
+    undefined,
+  );
+  expect(
+    models.filter((model) => model.fits).map((model) => model.library),
+  ).toEqual([
+    "legacy:Q4",
+    "installed:Q6",
+    "retry:Q6",
+    "offline:Q6",
+    "running:Q6",
+  ]);
 });

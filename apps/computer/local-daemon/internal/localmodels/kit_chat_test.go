@@ -340,7 +340,7 @@ func TestKitSwapRejectsBrokenServerBeforeActivation(t *testing.T) {
 	}
 	_, gen := lib.stopState()
 	activated := false
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), lib.cachedSwapBaseline(), gen, func() { activated = true })
 	if err == nil || activated || !lib.Snapshot().Available || lib.LoadedPiModel(testPiModel) != first {
 		t.Fatalf("broken Kit displaced live load, activated=%v err=%v", activated, err)
 	}
@@ -377,7 +377,7 @@ httpd.serve_forever()`
 	if err := os.MkdirAll(filepath.Join(ManagedPiDir(fake.state), "models.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), lib.cachedSwapBaseline(), gen, func() { activated = true })
 	if !activated || err == nil || lib.Snapshot().Available {
 		t.Fatalf("failed Pi install must trigger rollback, activated=%v err=%v", activated, err)
 	}
@@ -446,5 +446,191 @@ func TestRemoteKitAdmissionIsolation(t *testing.T) {
 	}
 	if lib.LoadedPiModel(fast) == nil || lib.LoadedPiModel(slow) == nil {
 		t.Fatal("cross-origin binding lost")
+	}
+}
+
+func TestKitSwapPreservesInstalledQuantization(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	const id = "sample:Q6_K"
+	const selector = "localmodels-lib-sample-q6/sample-Q6_K"
+	installed := model(id, "idle")
+	installed["quant"] = "Q6_K"
+	installed["pi_model"] = legacyLocalPiPrefix + selector
+	fake.write("status.json", status(installed, model("previous:Q4", "absent")))
+	before := lib.Refresh(t.Context())
+	installed["pi_model"] = selector
+	installed["availability"] = map[string]any{"downloadable": false}
+	installed["catalog_status"] = "deprecated"
+	change := func() error {
+		fake.write("status.json", status(installed, model("sample:Q4_K_M", "absent")))
+		_, gen := lib.stopState()
+		return lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), &kitSwapBaseline{snapshot: before}, gen, nil)
+	}
+	if err := change(); err != nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("hidden Q6 was not retained: %v", err)
+	}
+	installed["catalog_status"] = "retired"
+	if err := change(); err == nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("retired binding displaced the standby model: %v", err)
+	}
+	installed["catalog_status"] = "active"
+	installed["state"] = "failed"
+	installed["error"] = map[string]any{"code": "MODEL_FILES_MISSING"}
+	if err := change(); err == nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("broken binding displaced the standby model: %v", err)
+	}
+}
+
+func TestKitSwapRejectsRetiringLoadedModel(t *testing.T) {
+	fake, candidate := newFakeTool(t), newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	live := model(testModel, "loaded")
+	servingFixture(live)
+	fake.write("status.json", status(live))
+	before := lib.Refresh(t.Context())
+	first := lib.LoadedPiModel(testPiModel)
+	if !before.Available || first == nil {
+		t.Fatal("expected a loaded baseline model")
+	}
+
+	retired := model(testModel, "loaded")
+	servingFixture(retired)
+	retired["availability"] = map[string]any{"downloadable": false}
+	retired["catalog_status"] = "retired"
+	candidate.write("status.json", status(retired))
+	_, gen := lib.stopState()
+	activated := false
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), &kitSwapBaseline{snapshot: before}, gen, func() { activated = true })
+	if err == nil || activated || !lib.Snapshot().Available || lib.LoadedPiModel(testPiModel) != first {
+		t.Fatalf("retired loaded model was not rejected: activated=%v err=%v", activated, err)
+	}
+
+	// Concurrent stop on the active Kit turns the model idle, which still cannot be retired.
+	fake.write("status.json", status(model(testModel, "idle")))
+	retiredIdle := model(testModel, "idle")
+	retiredIdle["availability"] = map[string]any{"downloadable": false}
+	retiredIdle["catalog_status"] = "retired"
+	candidate.write("status.json", status(retiredIdle))
+	activated = false
+	if err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), &kitSwapBaseline{snapshot: before}, gen, func() { activated = true }); err == nil || activated {
+		t.Fatalf("retired stopped model was not rejected after concurrent stop: activated=%v err=%v", activated, err)
+	}
+
+	// Soft deprecation of a running model still activates cleanly.
+	fake.write("status.json", status(live))
+	deprecated := model(testModel, "loaded")
+	servingFixture(deprecated)
+	deprecated["availability"] = map[string]any{"downloadable": false}
+	deprecated["catalog_status"] = "deprecated"
+	candidate.write("status.json", status(deprecated))
+	activated = false
+	err = lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), &kitSwapBaseline{snapshot: before}, gen, func() {
+		activated = true
+		lib.toolHandle.Swap(&candidate.tool)
+	})
+	if err != nil || !activated || lib.LoadedPiModel(testPiModel) == nil {
+		t.Fatalf("deprecated loaded model should pass swap: activated=%v err=%v", activated, err)
+	}
+}
+
+func TestKitSwapPreservesLoadingAndRecoverableFailedModels(t *testing.T) {
+	fake, candidate := newFakeTool(t), newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	check := func(t *testing.T, name string, base, activeLive, cand map[string]any, wantErr bool) {
+		t.Helper()
+		lib.toolHandle.Swap(&fake.tool)
+		fake.write("status.json", status(base))
+		before := lib.Refresh(t.Context())
+		if !before.Available {
+			t.Fatalf("%s: expected available baseline snapshot", name)
+		}
+		if activeLive != nil {
+			fake.write("status.json", status(activeLive))
+		}
+		candidate.write("status.json", status(cand))
+		_, gen := lib.stopState()
+		activated := false
+		err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), lib.cachedSwapBaseline(), gen, func() {
+			activated = true
+			lib.toolHandle.Swap(&candidate.tool)
+		})
+		if (err != nil) != wantErr || activated == wantErr {
+			t.Fatalf("%s: wantErr=%v activated=%v err=%v", name, wantErr, activated, err)
+		}
+	}
+	with := func(state, catalogStatus, errCode string) map[string]any {
+		row := model(testModel, state)
+		if catalogStatus != "" {
+			row["catalog_status"] = catalogStatus
+			row["availability"] = map[string]any{"downloadable": false}
+		}
+		if errCode != "" {
+			row["error"] = map[string]any{"code": errCode}
+		}
+		return row
+	}
+	dropped := model("replacement:Q4", "absent")
+	loading := with("loading", "", "")
+	oom := with("failed", "", "OUT_OF_MEMORY")
+	alreadyRetired := with("failed", "retired", "INVALID_STATE")
+
+	check(t, "loading retired", loading, nil, with("loading", "retired", ""), true)
+	check(t, "loading dropped", loading, nil, dropped, true)
+	check(t, "loading broken", loading, nil, with("failed", "", "MODEL_FILES_MISSING"), true)
+	check(t, "loading deprecated", loading, nil, with("loading", "deprecated", ""), false)
+	check(t, "recoverable failed retired", oom, nil, with("failed", "retired", "OUT_OF_MEMORY"), true)
+	check(t, "recoverable failed invalidated", oom, nil, with("failed", "", "INVALID_STATE"), true)
+	check(t, "recoverable failed dropped", oom, nil, dropped, true)
+	check(t, "recoverable failed deprecated", oom, nil, with("failed", "deprecated", "OUT_OF_MEMORY"), false)
+	check(t, "recoverable failed recovered", oom, nil, with("idle", "deprecated", ""), false)
+	check(t, "recoverable failed concurrently removed", oom, model(testModel, "absent"), dropped, false)
+	check(t, "already retired does not block", alreadyRetired, nil, dropped, false)
+	check(t, "idle starting load during migration", with("idle", "", ""), nil, loading, false)
+}
+
+func TestKitSwapAllowsAlreadyRetiredLoadedModelAndConcurrentStop(t *testing.T) {
+	fake, candidate := newFakeTool(t), newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	retiredLoaded := model(testModel, "loaded")
+	servingFixture(retiredLoaded)
+	retiredLoaded["availability"] = map[string]any{"downloadable": false}
+	retiredLoaded["catalog_status"] = "retired"
+
+	fake.write("status.json", status(retiredLoaded))
+	before := lib.Refresh(t.Context())
+	if !before.Available || lib.LoadedPiModel(testPiModel) == nil {
+		t.Fatal("expected already-retired loaded baseline")
+	}
+
+	// Healthy bugfix OTA reporting the same already-retired loaded model must succeed.
+	candidate.write("status.json", status(retiredLoaded))
+	_, gen := lib.stopState()
+	activated := false
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), lib.cachedSwapBaseline(), gen, func() {
+		activated = true
+		lib.toolHandle.Swap(&candidate.tool)
+	})
+	if err != nil || !activated || lib.LoadedPiModel(testPiModel) == nil {
+		t.Fatalf("already-retired loaded model blocked healthy OTA: activated=%v err=%v", activated, err)
+	}
+
+	// Concurrent stop of an already-retired loaded model during migration reconciles cleanly.
+	lib.toolHandle.Swap(&fake.tool)
+	fake.write("status.json", status(retiredLoaded))
+	before = lib.Refresh(t.Context())
+	stoppedRetired := model(testModel, "idle")
+	stoppedRetired["availability"] = map[string]any{"downloadable": false}
+	stoppedRetired["catalog_status"] = "retired"
+	fake.write("status.json", status(stoppedRetired))
+	candidate.write("status.json", status(stoppedRetired))
+	_, gen = lib.stopState()
+	activated = false
+	err = lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), lib.cachedSwapBaseline(), gen, func() {
+		activated = true
+		lib.toolHandle.Swap(&candidate.tool)
+	})
+	if err != nil || !activated {
+		t.Fatalf("concurrent stop of already-retired loaded model blocked OTA: activated=%v err=%v", activated, err)
 	}
 }

@@ -1705,6 +1705,9 @@ describe("3+1 unified localmodels runtime hot-swap", () => {
             error: "daemon restarted mid-swap",
           };
         }
+        if (attempt === 2) {
+          return { ok: false, errorCode: "active_read_failed" };
+        }
         return { ok: true, version: "0.2.1", previousVersion: "0.2.0" };
       },
     );
@@ -1768,14 +1771,29 @@ describe("3+1 unified localmodels runtime hot-swap", () => {
     await vi.waitFor(() => expect(updater.state()).toEqual({ kind: "idle" }));
     expect((await store.readCurrent())?.appVersion).toBe("0.2.6");
 
-    // Attempt 2 re-stages from cache (0 extra downloads) and commits 0.2.7.
+    // A failed active Kit read defers this build without rejecting it.
     await updater.check();
     await vi.waitFor(() => expect(applyLocalmodels).toHaveBeenCalledTimes(2));
-    await vi.waitFor(async () =>
-      expect((await store.readCurrent())?.appVersion).toBe("0.2.7"),
-    );
-    expect(lmDownloadCount).toBe(1);
+    await vi.waitFor(() => expect(updater.state()).toEqual({ kind: "idle" }));
+    const [failure] = (await store.readLocalmodelsDenylist()).entries;
+    expect(failure).toMatchObject({ permanent: false, attempts: 1 });
+    await updater.check();
+    expect(applyLocalmodels).toHaveBeenCalledTimes(2);
 
-    await host.stop("quit");
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse(failure!.retryAfter!) + 1);
+    try {
+      await updater.check();
+      await vi.waitFor(async () =>
+        expect((await store.readCurrent())?.appVersion).toBe("0.2.7"),
+      );
+      expect(applyLocalmodels).toHaveBeenCalledTimes(3);
+      expect((await store.readLocalmodelsDenylist()).entries).toEqual([]);
+      expect(lmDownloadCount).toBe(1);
+    } finally {
+      clock.mockRestore();
+      await host.stop("quit");
+    }
   });
 });

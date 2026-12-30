@@ -44,6 +44,7 @@ interface FakeModelRow {
   state: string;
   pool?: string;
   fit?: string;
+  catalog_status?: string;
   context_tokens?: number;
   download_bytes?: number;
   memory_bytes?: number;
@@ -81,7 +82,8 @@ function libraryStatusOutput(
       pi_model: m.pi_model ?? PI_MODEL,
       state: m.state,
       pool: m.pool ?? "gpu:0",
-      ...(m.fit !== undefined ? { fit: m.fit } : {}),
+      fit: m.fit ?? "gpu",
+      catalog_status: m.catalog_status,
       context_tokens: m.context_tokens ?? 131072,
       download_bytes: m.download_bytes ?? 14_000_000_000,
       memory_bytes: m.memory_bytes ?? 18_000_000_000,
@@ -1121,6 +1123,8 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
         id: "qwen3-4b:Q4_K_M",
         name: "Qwen3 4B",
         state: "absent",
+        fit: "gpu",
+        availability: { downloadable: true },
         pi_model: "localmodels-lib-qwen3-4b/Qwen3-4B",
         context_tokens: 32768,
         download_bytes: 1000,
@@ -1347,3 +1351,77 @@ test("prepareLocalModels emits a runtime stage running event before invoking loc
   expect(outcome).toBeUndefined();
   expect(sawRunningBeforePrepare).toBe(true);
 });
+
+test("a malformed recommendation cannot be approved implicitly or by id", async () => {
+  const f = await fixture([
+    { id: MODEL_ID, state: "absent", fit: "unknown", recommended: true },
+    { id: "small:Q4", state: "absent" },
+  ]);
+  const run = (localModel?: string) =>
+    prepareLocalModels(
+      f.instance,
+      { ...f.options, localModel },
+      { runLocalModelsDaemon: f.call },
+    );
+  expect(await run(MODEL_ID)).toMatchObject({
+    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+  expect(await run()).toMatchObject({
+    details: { localModelsPlan: { llm: "small:Q4" } },
+  });
+});
+
+test.each(["DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"])(
+  "refuses a denied download retry after %s",
+  async (code) => {
+    const f = await fixture([
+      {
+        id: MODEL_ID,
+        state: "failed",
+        error: { code },
+        fits_now: true,
+        availability: { downloadable: false },
+      },
+    ]);
+    expect(
+      await prepareLocalModels(
+        f.instance,
+        { ...f.options, localModel: MODEL_ID },
+        { runLocalModelsDaemon: f.call },
+      ),
+    ).toMatchObject({ details: { code: "LOCAL_MODELS_UNAVAILABLE" } });
+    expect(f.call).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([
+  { state: "idle", catalog_status: "retired" },
+  {
+    state: "failed",
+    error: { code: "DOWNLOAD_FAILED" },
+    availability: { downloadable: false },
+  },
+])(
+  "a rejected legacy plan ($state) cannot silently adopt a different installed quantization",
+  async (row) => {
+    const f = await fixture([
+      { id: "example:Q6_K", ...row },
+      { id: "example:Q4_K_M", state: "idle" },
+    ]);
+    const root = path.join(f.home, "runtime", "localmodels");
+    await privateDirectory(root);
+    const plan = JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "c".repeat(64),
+      llm: { model: { id: "example", quant: "Q6_K" } },
+    });
+    await atomicPrivate(path.join(root, "plan.json"), plan);
+    expect(
+      await prepareLocalModels(f.instance, f.options, {
+        runLocalModelsDaemon: f.call,
+      }),
+    ).toMatchObject({ details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" } });
+    expect(f.call).toHaveBeenCalledTimes(1);
+    expect(await readFile(path.join(root, "plan.json"), "utf8")).toBe(plan);
+  },
+);

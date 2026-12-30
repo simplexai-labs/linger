@@ -951,15 +951,19 @@ describe("LocalModelsPage", () => {
     await waitFor(() => expect(statuses()).toContain("GPT-OSS 20B"));
   });
 
-  it("discards a stopped download instead of removing it", async () => {
+  it("still discards a stopped download after permission to resume is revoked", async () => {
     const fixture = setup([
       withModel(macView(), "llama3.3-70b:Q4_K_M", {
         error: { code: "DOWNLOAD_FAILED" },
+        availability: { downloadable: false },
       }),
     ]);
     await renderPage(fixture);
     await findModels();
 
+    expect(
+      screen.queryByRole("button", { name: "Resume download Llama 3.3 70B" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Llama 3.3 70B" }));
     const details = screen.getByRole("region", {
       name: "Llama 3.3 70B details",
@@ -982,6 +986,37 @@ describe("LocalModelsPage", () => {
       ]),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps retry available on a stopped download blocked only by disk space", async () => {
+    const fixture = setup([
+      withModel(macView(), "llama3.3-70b:Q4_K_M", {
+        error: { code: "DISK_INSUFFICIENT" },
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "DISK_INSUFFICIENT",
+            have_bytes: gb(20),
+            need_bytes: gb(48),
+          },
+        },
+      }),
+    ]);
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Llama 3.3 70B" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: { action: "download" },
+          computerId: "computer-mac",
+          modelId: "llama3.3-70b:Q4_K_M",
+        },
+      ]),
+    );
   });
 
   it.each([
