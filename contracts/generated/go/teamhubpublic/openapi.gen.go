@@ -7147,19 +7147,19 @@ func (e UnifiedDocumentStatus) Valid() bool {
 
 // Defines values for UrlPreviewFramingFraming.
 const (
-	Allowed UrlPreviewFramingFraming = "allowed"
-	Refused UrlPreviewFramingFraming = "refused"
-	Unknown UrlPreviewFramingFraming = "unknown"
+	UrlPreviewFramingFramingAllowed UrlPreviewFramingFraming = "allowed"
+	UrlPreviewFramingFramingRefused UrlPreviewFramingFraming = "refused"
+	UrlPreviewFramingFramingUnknown UrlPreviewFramingFraming = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the UrlPreviewFramingFraming enum.
 func (e UrlPreviewFramingFraming) Valid() bool {
 	switch e {
-	case Allowed:
+	case UrlPreviewFramingFramingAllowed:
 		return true
-	case Refused:
+	case UrlPreviewFramingFramingRefused:
 		return true
-	case Unknown:
+	case UrlPreviewFramingFramingUnknown:
 		return true
 	default:
 		return false
@@ -8116,25 +8116,25 @@ func (e WorkItemTaskExecutionSummaryDesiredControl) Valid() bool {
 
 // Defines values for ListLibraryDocumentsParamsView.
 const (
-	ListLibraryDocumentsParamsViewOwned     ListLibraryDocumentsParamsView = "owned"
-	ListLibraryDocumentsParamsViewRecent    ListLibraryDocumentsParamsView = "recent"
-	ListLibraryDocumentsParamsViewShareable ListLibraryDocumentsParamsView = "shareable"
-	ListLibraryDocumentsParamsViewShared    ListLibraryDocumentsParamsView = "shared"
-	ListLibraryDocumentsParamsViewUnfiled   ListLibraryDocumentsParamsView = "unfiled"
+	Owned     ListLibraryDocumentsParamsView = "owned"
+	Recent    ListLibraryDocumentsParamsView = "recent"
+	Shareable ListLibraryDocumentsParamsView = "shareable"
+	Shared    ListLibraryDocumentsParamsView = "shared"
+	Unfiled   ListLibraryDocumentsParamsView = "unfiled"
 )
 
 // Valid indicates whether the value is a known member of the ListLibraryDocumentsParamsView enum.
 func (e ListLibraryDocumentsParamsView) Valid() bool {
 	switch e {
-	case ListLibraryDocumentsParamsViewOwned:
+	case Owned:
 		return true
-	case ListLibraryDocumentsParamsViewRecent:
+	case Recent:
 		return true
-	case ListLibraryDocumentsParamsViewShareable:
+	case Shareable:
 		return true
-	case ListLibraryDocumentsParamsViewShared:
+	case Shared:
 		return true
-	case ListLibraryDocumentsParamsViewUnfiled:
+	case Unfiled:
 		return true
 	default:
 		return false
@@ -9067,6 +9067,25 @@ type CardChangedPayload struct {
 	Version   int64 `json:"version"`
 }
 
+// ChatGroup defines model for ChatGroup.
+type ChatGroup struct {
+	GroupId string `json:"group_id"`
+	Name    string `json:"name"`
+}
+
+// ChatLayout defines model for ChatLayout.
+type ChatLayout struct {
+	Groups     []ChatGroup     `json:"groups"`
+	Placements []ChatPlacement `json:"placements"`
+	Revision   int64           `json:"revision"`
+}
+
+// ChatPlacement defines model for ChatPlacement.
+type ChatPlacement struct {
+	GroupId *string `json:"group_id,omitempty"`
+	RoomId  string  `json:"room_id"`
+}
+
 // CodexRecovery defines model for CodexRecovery.
 type CodexRecovery struct {
 	AccountSwitch     CodexRecoveryAccountSwitch    `json:"account_switch"`
@@ -9198,6 +9217,72 @@ type ComputerProcessView struct {
 	Processes   []ComputerProcess `json:"processes"`
 	SampledAt   time.Time         `json:"sampled_at"`
 	Stale       bool              `json:"stale"`
+}
+
+// ConfigurationApplyRequest defines model for ConfigurationApplyRequest.
+type ConfigurationApplyRequest struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle        string `json:"bundle"`
+	PreviewDigest string `json:"preview_digest"`
+}
+
+// ConfigurationDismissRequest defines model for ConfigurationDismissRequest.
+type ConfigurationDismissRequest struct {
+	PortableId string `json:"portable_id"`
+}
+
+// ConfigurationDraft defines model for ConfigurationDraft.
+type ConfigurationDraft struct {
+	AgentTarget      string `json:"agent_target"`
+	Instruction      string `json:"instruction"`
+	ListenerProvider string `json:"listener_provider"`
+	Name             string `json:"name"`
+	PortableId       string `json:"portable_id"`
+	Schedule         string `json:"schedule"`
+}
+
+// ConfigurationEnableRequest defines model for ConfigurationEnableRequest.
+type ConfigurationEnableRequest struct {
+	ConfirmEnable bool    `json:"confirm_enable"`
+	ConnectionId  *string `json:"connection_id,omitempty"`
+	PortableId    string  `json:"portable_id"`
+	RoomId        string  `json:"room_id"`
+}
+
+// ConfigurationExport defines model for ConfigurationExport.
+type ConfigurationExport struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle string              `json:"bundle"`
+	Mirror ConfigurationMirror `json:"mirror"`
+}
+
+// ConfigurationMirror defines model for ConfigurationMirror.
+type ConfigurationMirror struct {
+	AgentCount      int                  `json:"agent_count"`
+	AutomationCount int                  `json:"automation_count"`
+	Folder          *string              `json:"folder,omitempty"`
+	FormatVersion   int                  `json:"format_version"`
+	LastSyncAt      *time.Time           `json:"last_sync_at,omitempty"`
+	LockedRules     []ConfigurationDraft `json:"locked_rules"`
+}
+
+// ConfigurationPlan defines model for ConfigurationPlan.
+type ConfigurationPlan struct {
+	Conflicts           []string `json:"conflicts"`
+	LockedAutomations   int      `json:"locked_automations"`
+	NewAgents           int      `json:"new_agents"`
+	OverwriteSettings   []string `json:"overwrite_settings"`
+	PendingAgents       int      `json:"pending_agents"`
+	PreviewDigest       string   `json:"preview_digest"`
+	ReauthorizeRequired []string `json:"reauthorize_required"`
+	RedownloadRequired  []string `json:"redownload_required"`
+	Unchanged           int      `json:"unchanged"`
+}
+
+// ConfigurationPreviewRequest defines model for ConfigurationPreviewRequest.
+type ConfigurationPreviewRequest struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle string `json:"bundle"`
 }
 
 // ConnectionAuthDecisionView The view of a connection_auth decision: the Connected App the Agent needs. account is the identity the Agent asked for, when it named one. connection_id is the Connection the Human chose, once they approved.
@@ -15633,6 +15718,13 @@ type UnifiedDocumentVersionRef struct {
 	VersionNumber int    `json:"version_number"`
 }
 
+// UpdateChatLayoutRequest defines model for UpdateChatLayoutRequest.
+type UpdateChatLayoutRequest struct {
+	ExpectedRevision int64           `json:"expected_revision"`
+	Groups           []ChatGroup     `json:"groups"`
+	Placements       []ChatPlacement `json:"placements"`
+}
+
 // UpdateMobileRelayNodeRequest defines model for UpdateMobileRelayNodeRequest.
 type UpdateMobileRelayNodeRequest struct {
 	Enabled bool `json:"enabled"`
@@ -17013,6 +17105,12 @@ type UploadAgentSkillPackageParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ApplyConfigurationImportParams defines parameters for ApplyConfigurationImport.
+type ApplyConfigurationImportParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // UploadTenantDocumentParams defines parameters for UploadTenantDocument.
 type UploadTenantDocumentParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
@@ -17449,6 +17547,18 @@ type PutAgentSkillBindingJSONRequestBody = AgentSkillBindingPutRequest
 // UploadAgentSkillPackageMultipartRequestBody defines body for UploadAgentSkillPackage for multipart/form-data ContentType.
 type UploadAgentSkillPackageMultipartRequestBody = AgentSkillPackageUploadRequest
 
+// DismissConfigurationAutomationJSONRequestBody defines body for DismissConfigurationAutomation for application/json ContentType.
+type DismissConfigurationAutomationJSONRequestBody = ConfigurationDismissRequest
+
+// EnableConfigurationAutomationJSONRequestBody defines body for EnableConfigurationAutomation for application/json ContentType.
+type EnableConfigurationAutomationJSONRequestBody = ConfigurationEnableRequest
+
+// ApplyConfigurationImportJSONRequestBody defines body for ApplyConfigurationImport for application/json ContentType.
+type ApplyConfigurationImportJSONRequestBody = ConfigurationApplyRequest
+
+// PreviewConfigurationImportJSONRequestBody defines body for PreviewConfigurationImport for application/json ContentType.
+type PreviewConfigurationImportJSONRequestBody = ConfigurationPreviewRequest
+
 // OpenDirectRoomJSONRequestBody defines body for OpenDirectRoom for application/json ContentType.
 type OpenDirectRoomJSONRequestBody = DirectRoomOpenRequest
 
@@ -17526,6 +17636,9 @@ type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalSkillsJSONRequestBody defines body for ScanLocalSkills for application/json ContentType.
 type ScanLocalSkillsJSONRequestBody = LocalSkillScanRequest
+
+// UpdateChatLayoutJSONRequestBody defines body for UpdateChatLayout for application/json ContentType.
+type UpdateChatLayoutJSONRequestBody = UpdateChatLayoutRequest
 
 // CreateTenantMyDocumentFolderJSONRequestBody defines body for CreateTenantMyDocumentFolder for application/json ContentType.
 type CreateTenantMyDocumentFolderJSONRequestBody = DocumentFolderCreateRequest
