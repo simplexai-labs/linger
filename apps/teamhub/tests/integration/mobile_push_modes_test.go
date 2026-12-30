@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,8 +16,11 @@ import (
 	"time"
 
 	"github.com/flynn/noise"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilepush"
@@ -540,5 +544,595 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	}
 	if len(targets) != 0 {
 		t.Fatalf("left member still returned in ListPushTargetsForRoom: %d", len(targets))
+	}
+}
+
+func TestMobilePushTakeoverDedupeNonBlockingFilterAndMilestones(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	type pushCall struct {
+		Grant      string            `json:"grant"`
+		Kind       string            `json:"kind"`
+		Handle     mobilepush.Handle `json:"handle"`
+		Ciphertext string            `json:"ciphertext"`
+	}
+	var calls []pushCall
+	drainCalls := func() []pushCall {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]pushCall(nil), calls...)
+		calls = nil
+		return out
+	}
+	pushServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pushCall
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode push send: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, req)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer pushServer.Close()
+
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	staticKey, err := mobilegateway.NewStaticKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := config.ForTest()
+	settings.Mobile = config.MobileConfig{
+		StaticKeySecret: secret,
+		LANAddress:      "127.0.0.1:0",
+		PushServiceURL:  pushServer.URL,
+	}
+	env := newPersistentSessionEnvWithConfig(t, settings)
+	alice := env.login("alice", alicePassword)
+
+	code := waitForPairingCode(t, env, alice)
+	hostKey, err := base64.RawURLEncoding.DecodeString(code.HostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phoneStatic, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := dialMobilePhone(t, code.LAN[0], hostKey, phoneStatic, map[string]any{
+		"type": "pair", "invite": code.Invite, "name": "Milestone iPhone", "platform": "ios",
+	})
+	phoneID, _ := phone.hello["phone_id"].(string)
+	if status, _, body := env.request(alice, http.MethodPost, "/v0/me/phones/"+phoneID+"/approve", nil, ""); status != http.StatusNoContent {
+		t.Fatalf("approve = %d %s", status, body)
+	}
+	phone.awaitControl("approved")
+
+	pushPriv := make([]byte, 32)
+	_, _ = rand.Read(pushPriv)
+	pushPub, err := curve25519.X25519(pushPriv, curve25519.Basepoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body, _ := phone.do(http.MethodPut, "/v0/me/phone/push-grant", map[string]any{
+		"grant":           "grant-milestone",
+		"service_url":     pushServer.URL,
+		"push_public_key": base64.RawURLEncoding.EncodeToString(pushPub),
+		"language":        "zh-CN",
+	}); status != http.StatusNoContent {
+		t.Fatalf("PUT push-grant = %d %s", status, body)
+	}
+
+	var aliceActorID string
+	if err := env.pool.QueryRow(ctx, `SELECT id FROM actors WHERE tenant_id=$1 AND kind='human' LIMIT 1`, acmeTenant).Scan(&aliceActorID); err != nil {
+		t.Fatal(err)
+	}
+	const agentActorID = "actor_acme_official"
+	var agentName string
+	if err := env.pool.QueryRow(ctx, `SELECT display_name FROM actors WHERE id=$1`, agentActorID).Scan(&agentName); err != nil {
+		t.Fatal(err)
+	}
+
+	direct := requestDirectRoom(alice, env.server.URL, agentActorID)
+	if direct.err != nil || direct.roomID == "" {
+		t.Fatalf("direct room = %+v", direct)
+	}
+	groupRoomID := env.createRoom(alice, acmeTenant, "\u725b\u9a6c\u5de5\u5382", "milestone-group-room")
+	if status, body := putRoomMember(t, env, alice, groupRoomID, agentActorID, "member"); status != http.StatusOK {
+		t.Fatalf("add official agent = %d %s", status, body)
+	}
+
+	seedDecisionMsg := func(roomID, decisionID, kind, viewJSON string) string {
+		t.Helper()
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		q := store.New(tx)
+		author, err := q.GetActor(ctx, store.GetActorParams{ID: agentActorID, TenantID: acmeTenant})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := messagecreation.Normalize([]messagecreation.Segment{{Type: "text", Content: "Action needed"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := messagecreation.Create(ctx, q, messagecreation.Draft{
+			TenantID: acmeTenant,
+			RoomID:   roomID,
+			Author:   author,
+			Content:  content,
+			Card: &messagecreation.Card{
+				DecisionOwnerActorID: aliceActorID,
+				CardType:             "personal_notice",
+				Intent:               "decision_requested",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO decisions(id,tenant_id,room_id,message_id,kind,requested_by_actor_id,decider_actor_id,status,request,view)
+			VALUES($1,$2,$3,$4,$5,$6,$7,'pending','{}'::jsonb,$8::jsonb)`,
+			decisionID, acmeTenant, roomID, created.Message.ID, kind, agentActorID, aliceActorID, viewJSON); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var evID string
+		if err := env.pool.QueryRow(ctx, `SELECT event_id FROM room_events WHERE room_id=$1 AND resource_id=$2 AND event_type='message.created'`,
+			roomID, created.Message.ID).Scan(&evID); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-mobilepush.ReplyDelay - time.Second)
+		if _, err := env.pool.Exec(ctx, `UPDATE room_events SET occurred_at=$1 WHERE event_id=$2`, past, evID); err != nil {
+			t.Fatal(err)
+		}
+		return evID
+	}
+
+	worker := mobilepush.NewWorker(env.pool, staticKey.HostID(), pushServer.Client(), slog.Default(), nil)
+	worker.SetStaticDH(staticKey.DH)
+	milestoneWorker := worker.MilestoneWorker()
+
+	// 1. Already-settled and expired decision cards never fall through to
+	//    KindMessage even after ReplyDelay has elapsed.
+	settledEventID := seedDecisionMsg(direct.roomID, "dec_settled_1", "question", `{"title":"Pick a lunch spot","questions":[{"question":"Where?","options":["A","B"]}]}`)
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE decisions
+		SET status='approved', decided_at=clock_timestamp(), decided_by_actor_id=$1, answer='{"decision":"approve"}'::jsonb
+		WHERE id='dec_settled_1'`, aliceActorID); err != nil {
+		t.Fatal(err)
+	}
+	settledFacts, err := store.New(env.pool).GetMobilePushMessage(ctx, settledEventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settledFacts.HasDecision || len(settledFacts.DeciderActorIds) != 0 {
+		t.Fatalf("settled decision facts: has_decision=%t deciders=%v, want true/empty", settledFacts.HasDecision, settledFacts.DeciderActorIds)
+	}
+	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: settledEventID, TenantID: acmeTenant}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainCalls(); len(got) != 0 {
+		t.Fatalf("settled decision triggered %d mobile.push calls, want 0", len(got))
+	}
+	expiredEventID := seedDecisionMsg(direct.roomID, "dec_expired_1", "question", `{"title":"Expired check","questions":[{"question":"Proceed?","options":["Yes","No"]}]}`)
+	if _, err := env.pool.Exec(ctx, `UPDATE decisions SET expires_at=now() - interval '1 minute' WHERE id='dec_expired_1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: expiredEventID, TenantID: acmeTenant}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainCalls(); len(got) != 0 {
+		t.Fatalf("expired decision triggered %d mobile.push calls, want 0", len(got))
+	}
+
+	// 2. Non-blocking search_key tips (setup_tip / quota_tip) never push,
+	//    while blocking search_key cards (missing) still push KindDecision.
+	for _, reason := range []string{"setup_tip", "quota_tip"} {
+		evID := seedDecisionMsg(direct.roomID, "dec_search_"+reason, "search_key", `{"prompt":"Add key","backend":"exa","origin":"suggested","reason":"`+reason+`"}`)
+		facts, err := store.New(env.pool).GetMobilePushMessage(ctx, evID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !facts.HasDecision || len(facts.DeciderActorIds) != 0 {
+			t.Fatalf("search_key %s facts: has_decision=%t deciders=%v, want true/empty", reason, facts.HasDecision, facts.DeciderActorIds)
+		}
+		if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: evID, TenantID: acmeTenant}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := drainCalls(); len(got) != 0 {
+			t.Fatalf("non-blocking search_key %s triggered %d calls, want 0", reason, len(got))
+		}
+	}
+	blockingSearchEvID := seedDecisionMsg(direct.roomID, "dec_search_missing", "search_key", `{"prompt":"Add Exa API key","backend":"exa","origin":"requested","reason":"missing"}`)
+	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: blockingSearchEvID, TenantID: acmeTenant}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainCalls(); len(got) != 1 || got[0].Kind != mobilepush.KindDecision {
+		t.Fatalf("blocking search_key calls = %+v, want 1 decision push", got)
+	}
+
+	// 3. Run failure immediate push (run_failed_*) for direct and group meta Runs,
+	//    plus exclusions for canceled, cancellation_requested, replied, and background Runs.
+	ensureMetaContext := func(roomID, roomKind string) string {
+		t.Helper()
+		var ctxKey string
+		if err := env.pool.QueryRow(ctx, `
+			SELECT context_key FROM agent_execution_contexts
+			WHERE agent_actor_id=$1 AND room_id=$2 AND context_kind='meta'`, agentActorID, roomID).Scan(&ctxKey); err == nil {
+			return ctxKey
+		}
+		var mgmtID string
+		if err := env.pool.QueryRow(ctx, `SELECT agent_management_id FROM agent_registrations WHERE actor_id=$1`, agentActorID).Scan(&mgmtID); err != nil {
+			t.Fatal(err)
+		}
+		ctxKey = "ctx_fail_push_" + roomID
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO agent_execution_contexts (
+				context_key, tenant_id, context_kind, room_id, room_kind,
+				agent_management_id, agent_actor_id, membership_epoch_id, target_residency
+			)
+			SELECT $1, membership.tenant_id, 'meta', membership.room_id, $2,
+			       $3, membership.actor_id, membership.membership_epoch_id, 'active'
+			FROM active_room_members membership
+			WHERE membership.room_id=$4 AND membership.actor_id=$5`,
+			ctxKey, roomKind, mgmtID, roomID, agentActorID); err != nil {
+			t.Fatal(err)
+		}
+		return ctxKey
+	}
+	directCtxKey := ensureMetaContext(direct.roomID, "direct")
+	groupCtxKey := ensureMetaContext(groupRoomID, "collaboration")
+
+	seedRunningRun := func(runID, ctxKey, roomID string, cancelRequested bool, sourceMsgID, payloadJSON string) {
+		t.Helper()
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO agent_local_runs (run_id, context_key, status, started_at, status_room_id, cancellation_requested)
+			VALUES ($1, $2, 'running', now(), $3, $4)`, runID, ctxKey, roomID, cancelRequested); err != nil {
+			t.Fatal(err)
+		}
+		if payloadJSON != "" {
+			hash := sha256.Sum256([]byte(runID + payloadJSON))
+			var msgArg any
+			if sourceMsgID != "" {
+				msgArg = sourceMsgID
+			}
+			if _, err := env.pool.Exec(ctx, `
+				INSERT INTO agent_runtime_inputs (
+					context_key, input_id, input_sequence, payload, payload_hash,
+					source_kind, source_message_id, source_inbox_id, status, local_run_id
+				)
+				VALUES ($1, $2, nextval('agent_runtime_input_sequence'), $3::jsonb, $4, 'inbox', $5, $6, 'handled', $7)`,
+				ctxKey, "inp_"+runID, payloadJSON, hash[:], msgArg, "room:"+roomID, runID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.pool.Exec(ctx, `
+				INSERT INTO agent_local_run_inputs (run_id, context_key, input_id, relation, ordinal)
+				VALUES ($1, $2, $3, 'initial', 0)`, runID, ctxKey, "inp_"+runID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	terminateRun := func(runID string, terminalJSON string) {
+		t.Helper()
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := agentruntimestate.TerminateLocalRuns(ctx, store.New(tx), []string{runID}, json.RawMessage(terminalJSON)); err != nil {
+			t.Fatalf("TerminateLocalRuns(%s): %v", runID, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loadMilestoneArgs := func(runID string) (jobs.MobileMilestonePushArgs, bool) {
+		t.Helper()
+		var raw []byte
+		err := env.pool.QueryRow(ctx, `
+			SELECT args FROM river_job
+			WHERE kind=$1 AND args->>'run_id'=$2
+			ORDER BY id DESC LIMIT 1`, jobs.MobileMilestonePushArgs{}.Kind(), runID).Scan(&raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return jobs.MobileMilestonePushArgs{}, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var args jobs.MobileMilestonePushArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			t.Fatal(err)
+		}
+		return args, true
+	}
+
+	// 3a. Direct abnormal failure -> enqueued & delivered immediately.
+	seedRunningRun("run_fail_direct", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	terminateRun("run_fail_direct", `{"type":"failed","error":"model_unavailable"}`)
+	directArgs, ok := loadMilestoneArgs("run_fail_direct")
+	if !ok || directArgs.Milestone != jobs.MobileMilestoneRunFailed || !strings.HasPrefix(directArgs.EventID, "run_failed_") {
+		t.Fatalf("direct failed milestone args = %+v, ok=%t", directArgs, ok)
+	}
+	if err := milestoneWorker.Work(ctx, &river.Job[jobs.MobileMilestonePushArgs]{Args: directArgs}); err != nil {
+		t.Fatal(err)
+	}
+	directCalls := drainCalls()
+	if len(directCalls) != 1 || directCalls[0].Kind != mobilepush.KindMessage || directCalls[0].Handle.EventID != directArgs.EventID || directCalls[0].Handle.RoomID != direct.roomID {
+		t.Fatalf("direct failed push calls = %+v", directCalls)
+	}
+	directPreview := openSealedPushPreview(t, directCalls[0].Ciphertext, pushPriv, hostKey,
+		staticKey.HostID(), direct.roomID, directArgs.EventID, mobilepush.KindMessage)
+	if directPreview.Title != agentName || directPreview.Subtitle != "" || directPreview.Body != "\u4efb\u52a1\u672a\u80fd\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b\u8be6\u60c5" {
+		t.Fatalf("direct failed preview = %+v", directPreview)
+	}
+
+	// 3b. Group abnormal failure triggered by Alice -> delivered under default mentions mode.
+	env.createMessage(alice, groupRoomID, "Please check this", "milestone-group-trigger")
+	var triggerMsgID string
+	if err := env.pool.QueryRow(ctx, `SELECT id FROM messages WHERE room_id=$1 AND author_actor_id=$2 ORDER BY created_at DESC LIMIT 1`, groupRoomID, aliceActorID).Scan(&triggerMsgID); err != nil {
+		t.Fatal(err)
+	}
+	seedRunningRun("run_fail_group", groupCtxKey, groupRoomID, false, triggerMsgID, `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	terminateRun("run_fail_group", `{"type":"failed","error":"process_interrupted"}`)
+	groupArgs, ok := loadMilestoneArgs("run_fail_group")
+	if !ok || !strings.HasPrefix(groupArgs.EventID, "run_failed_") {
+		t.Fatalf("group failed milestone args = %+v, ok=%t", groupArgs, ok)
+	}
+	if err := milestoneWorker.Work(ctx, &river.Job[jobs.MobileMilestonePushArgs]{Args: groupArgs}); err != nil {
+		t.Fatal(err)
+	}
+	groupCalls := drainCalls()
+	if len(groupCalls) != 1 || groupCalls[0].Kind != mobilepush.KindMessage {
+		t.Fatalf("group failed push calls = %+v", groupCalls)
+	}
+	groupPreview := openSealedPushPreview(t, groupCalls[0].Ciphertext, pushPriv, hostKey,
+		staticKey.HostID(), groupRoomID, groupArgs.EventID, mobilepush.KindMessage)
+	if groupPreview.Title != "\u725b\u9a6c\u5de5\u5382" || groupPreview.Body != agentName+"\uff1a\u4efb\u52a1\u672a\u80fd\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b\u8be6\u60c5" {
+		t.Fatalf("group failed preview = %+v", groupPreview)
+	}
+
+	// 3c. User-stopped canceled Run -> never enqueues or pushes.
+	seedRunningRun("run_canceled_user", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	terminateRun("run_canceled_user", `{"type":"canceled","reason":"user_requested"}`)
+	if _, found := loadMilestoneArgs("run_canceled_user"); found {
+		t.Fatal("user-canceled Run unexpectedly enqueued milestone push")
+	}
+
+	// 3d. Failed Run with cancellation_requested=true -> neither enqueues nor passes GetMobilePushFailedRun.
+	seedRunningRun("run_fail_cancel_race", directCtxKey, direct.roomID, true, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	terminateRun("run_fail_cancel_race", `{"type":"failed","error":"aborted"}`)
+	if _, found := loadMilestoneArgs("run_fail_cancel_race"); found {
+		t.Fatal("cancellation_requested failed Run unexpectedly enqueued milestone push")
+	}
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_cancel_race"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("cancellation_requested failed Run err = %v, want ErrNoRows", err)
+	}
+
+	// 3e. Failed Run that already delivered a visible reply -> never enqueues or pushes.
+	seedRunningRun("run_fail_replied", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,local_run_id)
+		VALUES('msg_replied_before_fail',$1,$2,$3,'Already answered','[{"type":"text","content":"Already answered"}]'::jsonb,'conversation','run_fail_replied')`,
+		acmeTenant, direct.roomID, agentActorID); err != nil {
+		t.Fatal(err)
+	}
+	terminateRun("run_fail_replied", `{"type":"failed","error":"post_reply_crash"}`)
+	if _, found := loadMilestoneArgs("run_fail_replied"); found {
+		t.Fatal("already-replied failed Run unexpectedly enqueued milestone push")
+	}
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_replied"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("already-replied failed Run GetMobilePushFailedRun err = %v, want ErrNoRows", err)
+	}
+
+	// 3f. Failed Run that only posted a blocking decision card -> NOT treated
+	//     as a final reply; still enqueues & returns a row from GetMobilePushFailedRun.
+	seedRunningRun("run_fail_decision_only", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	decisionRunEvID := seedDecisionMsg(direct.roomID, "dec_run_fail_only", "question", `{"title":"Approve action","questions":[{"question":"Go?","options":["Yes","No"]}]}`)
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE messages m SET local_run_id='run_fail_decision_only'
+		FROM room_events e
+		WHERE e.event_id=$1 AND m.id=e.resource_id`, decisionRunEvID); err != nil {
+		t.Fatal(err)
+	}
+	terminateRun("run_fail_decision_only", `{"type":"failed","error":"model_unavailable"}`)
+	if args, ok := loadMilestoneArgs("run_fail_decision_only"); !ok || args.Milestone != jobs.MobileMilestoneRunFailed {
+		t.Fatalf("decision-only failed Run milestone args = %+v, ok=%t, want enqueued run_failed", args, ok)
+	}
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_decision_only"); err != nil {
+		t.Fatalf("decision-only failed Run GetMobilePushFailedRun err = %v, want row", err)
+	}
+
+	// 3g. All four background-only visibility kinds (routine, proactive, callback, check)
+	//     are suppressed at both enqueue and worker time.
+	seedBackgroundRun := func(runID, sourceKind, sourceInboxID, payloadJSON string) {
+		t.Helper()
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO agent_local_runs (run_id, context_key, status, started_at, status_room_id, cancellation_requested)
+			VALUES ($1, $2, 'running', now(), $3, false)`, runID, directCtxKey, direct.roomID); err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256([]byte(runID + payloadJSON))
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO agent_runtime_inputs (
+				context_key, input_id, input_sequence, payload, payload_hash,
+				source_kind, source_inbox_id, status, local_run_id
+			)
+			VALUES ($1, $2, nextval('agent_runtime_input_sequence'), $3::jsonb, $4, $5, $6, 'handled', $7)`,
+			directCtxKey, "inp_"+runID, payloadJSON, hash[:], sourceKind, sourceInboxID, runID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO agent_local_run_inputs (run_id, context_key, input_id, relation, ordinal)
+			VALUES ($1, $2, $3, 'initial', 0)`, runID, directCtxKey, "inp_"+runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bgCases := []struct {
+		runID, sourceKind, sourceInboxID, payload string
+	}{
+		{"run_fail_bg_routine", "inbox", "room:" + direct.roomID, `{"visibilityKind":"background_routine","acceptedNotification":{"messages":[{"messageKind":"agent_runtime","firedRoutine":"true"}]}}`},
+		{"run_fail_bg_proactive", "inbox", "room:" + direct.roomID, `{"visibilityKind":"background_proactive","acceptedNotification":{"messages":[{"messageKind":"agent_runtime","firedRoutine":"false"}]}}`},
+		{"run_fail_bg_callback", "inbox", "taskmeta:task_bg_1", `{"acceptedNotification":{"messages":[{"messageKind":"task_terminal_notice"}]}}`},
+		{"run_fail_bg_check", "trusted_turn", "", `{}`},
+	}
+	for _, tc := range bgCases {
+		seedBackgroundRun(tc.runID, tc.sourceKind, tc.sourceInboxID, tc.payload)
+		terminateRun(tc.runID, `{"type":"failed","error":"background_failed"}`)
+		if _, found := loadMilestoneArgs(tc.runID); found {
+			t.Fatalf("%s unexpectedly enqueued milestone push", tc.runID)
+		}
+		if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, tc.runID); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("%s GetMobilePushFailedRun err = %v, want ErrNoRows", tc.runID, err)
+		}
+	}
+
+	// 3h. Failed Run that replied earlier, then received a newer steered follow-up
+	//     (or emitted a newer continues=true message) -> NOT suppressed.
+	seedRunningRun("run_fail_after_steer", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,local_run_id,created_at)
+		VALUES('msg_replied_before_steer',$1,$2,$3,'First answer','[{"type":"text","content":"First answer"}]'::jsonb,'conversation','run_fail_after_steer',clock_timestamp() - interval '5 seconds')`,
+		acmeTenant, direct.roomID, agentActorID); err != nil {
+		t.Fatal(err)
+	}
+	steerPayload := `{"acceptedNotification":{"messages":[{"messageKind":"conversation","authorType":"user","mentioned":"true"}]}}`
+	steerHash := sha256.Sum256([]byte("run_fail_after_steer" + steerPayload))
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO agent_runtime_inputs (
+			context_key, input_id, input_sequence, payload, payload_hash,
+			source_kind, source_inbox_id, status, local_run_id, created_at
+		)
+		VALUES ($1, 'inp_steer_after_reply', nextval('agent_runtime_input_sequence'), $2::jsonb, $3, 'inbox', $4, 'handled', 'run_fail_after_steer', clock_timestamp())`,
+		directCtxKey, steerPayload, steerHash[:], "room:"+direct.roomID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO agent_local_run_inputs (run_id, context_key, input_id, relation, ordinal)
+		VALUES ('run_fail_after_steer', $1, 'inp_steer_after_reply', 'steer', 1)`, directCtxKey); err != nil {
+		t.Fatal(err)
+	}
+	terminateRun("run_fail_after_steer", `{"type":"failed","error":"steer_failed"}`)
+	if args, ok := loadMilestoneArgs("run_fail_after_steer"); !ok || args.Milestone != jobs.MobileMilestoneRunFailed {
+		t.Fatalf("steered failed Run milestone args = %+v, ok=%t, want enqueued run_failed", args, ok)
+	}
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_after_steer"); err != nil {
+		t.Fatalf("steered failed Run GetMobilePushFailedRun err = %v, want row", err)
+	}
+
+	seedRunningRun("run_fail_after_continues", directCtxKey, direct.roomID, false, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,continues,local_run_id,created_at)
+		VALUES
+		  ('msg_replied_before_cont',$1,$2,$3,'Initial reply','[{"type":"text","content":"Initial reply"}]'::jsonb,'conversation',false,'run_fail_after_continues',clock_timestamp() - interval '5 seconds'),
+		  ('msg_cont_after_reply',$1,$2,$3,'Working on next step','[{"type":"text","content":"Working on next step"}]'::jsonb,'conversation',true,'run_fail_after_continues',clock_timestamp())`,
+		acmeTenant, direct.roomID, agentActorID); err != nil {
+		t.Fatal(err)
+	}
+	terminateRun("run_fail_after_continues", `{"type":"failed","error":"continued_work_failed"}`)
+	if args, ok := loadMilestoneArgs("run_fail_after_continues"); !ok || args.Milestone != jobs.MobileMilestoneRunFailed {
+		t.Fatalf("continued-after-reply failed Run milestone args = %+v, ok=%t, want enqueued run_failed", args, ok)
+	}
+
+	// 4. Meeting summary completion milestone push (titled & untitled) +
+	//    suppression of delayed mobile.push when quick notes already settled ready.
+	meetingArgs := jobs.MobileMilestonePushArgs{
+		Milestone:    jobs.MobileMilestoneMeetingSummary,
+		EventID:      "meeting_summary_test123",
+		TenantID:     acmeTenant,
+		RoomID:       direct.roomID,
+		CaptureID:    "capture_test_1",
+		OwnerActorID: aliceActorID,
+		Title:        "Q3 \u4ea7\u54c1\u5468\u4f1a",
+	}
+	if err := milestoneWorker.Work(ctx, &river.Job[jobs.MobileMilestonePushArgs]{Args: meetingArgs}); err != nil {
+		t.Fatal(err)
+	}
+	meetingCalls := drainCalls()
+	if len(meetingCalls) != 1 || meetingCalls[0].Kind != mobilepush.KindMessage || meetingCalls[0].Handle.EventID != "meeting_summary_test123" || meetingCalls[0].Handle.RoomID != direct.roomID {
+		t.Fatalf("meeting summary push calls = %+v", meetingCalls)
+	}
+	meetingPreview := openSealedPushPreview(t, meetingCalls[0].Ciphertext, pushPriv, hostKey,
+		staticKey.HostID(), direct.roomID, "meeting_summary_test123", mobilepush.KindMessage)
+	if meetingPreview.Title != "Linger" || meetingPreview.Subtitle != "\u4f1a\u8bae\u7eaa\u8981\u5df2\u751f\u6210" || meetingPreview.Body != "Q3 \u4ea7\u54c1\u5468\u4f1a \u00b7 \u70b9\u51fb\u67e5\u770b\u8981\u70b9\u4e0e\u5f85\u529e" {
+		t.Fatalf("meeting summary preview = %+v", meetingPreview)
+	}
+
+	// 4b. When a completion/recovery message's meeting_notes capture has already
+	//     settled ready before ReplyDelay elapses, mobile.push suppresses the
+	//     duplicate message alert.
+	q := store.New(env.pool)
+	vs, err := q.CreateVoiceSession(ctx, store.CreateVoiceSessionParams{
+		Client: "web", ID: "voice_fast_notes_dedup", AccountID: "account_alice",
+		RoomID: direct.roomID, ProviderRoomName: "fast-notes-dedup",
+		ParticipantIdentity: "fast-notes", Purpose: "hardware_control",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capSess, err := q.CreateLiveKitCaptureSession(ctx, store.CreateLiveKitCaptureSessionParams{
+		ID: "capture_fast_notes_dedup", AccountID: "account_alice",
+		RoomID: direct.roomID, VoiceSessionID: vs.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE capture_sessions SET quick_notes_state='ready', quick_notes='{"title":"Fast sync","sections":[]}'::jsonb WHERE id=$1`, capSess.ID); err != nil {
+		t.Fatal(err)
+	}
+	txNotes, err := env.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer txNotes.Rollback(ctx)
+	qNotes := store.New(txNotes)
+	agentActor, err := qNotes.GetActor(ctx, store.GetActorParams{ID: agentActorID, TenantID: acmeTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesContent, err := messagecreation.Normalize([]messagecreation.Segment{{Type: "meeting_notes", Content: "Meeting summary", CaptureID: capSess.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesCreated, err := messagecreation.Create(ctx, qNotes, messagecreation.Draft{
+		TenantID: acmeTenant, RoomID: direct.roomID, Author: agentActor, Content: notesContent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txNotes.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var notesEvID string
+	if err := env.pool.QueryRow(ctx, `SELECT event_id FROM room_events WHERE room_id=$1 AND resource_id=$2 AND event_type='message.created'`,
+		direct.roomID, notesCreated.Message.ID).Scan(&notesEvID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE room_events SET occurred_at=$1 WHERE event_id=$2`, time.Now().Add(-mobilepush.ReplyDelay-time.Second), notesEvID); err != nil {
+		t.Fatal(err)
+	}
+	notesFacts, err := store.New(env.pool).GetMobilePushMessage(ctx, notesEvID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !notesFacts.MeetingSummaryReady {
+		t.Fatal("expected MeetingSummaryReady=true for settled meeting_notes message")
+	}
+	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: notesEvID, TenantID: acmeTenant}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainCalls(); len(got) != 0 {
+		t.Fatalf("ready meeting_notes message triggered %d duplicate mobile.push calls, want 0", len(got))
 	}
 }

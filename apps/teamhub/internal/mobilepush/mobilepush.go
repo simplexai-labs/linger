@@ -106,10 +106,11 @@ func (w *Worker) SetStaticDH(dh StaticDH) {
 	w.staticDH = dh
 }
 
-// AddWorker registers the push job and its queue.
+// AddWorker registers the message and milestone push jobs and their queue.
 func AddWorker(workers *river.Workers, queues map[string]river.QueueConfig, worker *Worker) {
 	queues[Queue] = river.QueueConfig{MaxWorkers: 2}
 	river.AddWorker(workers, worker)
+	river.AddWorker(workers, worker.MilestoneWorker())
 }
 
 // Timeout bounds one delivery round to every phone.
@@ -128,19 +129,23 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 	if err != nil {
 		return fmt.Errorf("read pushed message: %w", err)
 	}
-	if len(facts.DeciderActorIds) == 0 {
-		if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.Superseded {
-			return nil
-		}
-		age := w.now().Sub(facts.OccurredAt.Time)
-		if age < ReplyDelay {
-			return river.JobSnooze(ReplyDelay - age)
-		}
-		// The turn is not over while its Agent still works, unless it has
-		// worked for so long that the Human should hear about this reply.
-		if facts.RunActive && age < RunGrace {
-			return river.JobSnooze(runRecheck)
-		}
+	if facts.HasDecision && len(facts.DeciderActorIds) == 0 {
+		return nil
+	}
+	if len(facts.DeciderActorIds) > 0 {
+		return w.deliver(ctx, facts)
+	}
+	if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.Superseded || facts.MeetingSummaryReady {
+		return nil
+	}
+	age := w.now().Sub(facts.OccurredAt.Time)
+	if age < ReplyDelay {
+		return river.JobSnooze(ReplyDelay - age)
+	}
+	// The turn is not over while its Agent still works, unless it has
+	// worked for so long that the Human should hear about this reply.
+	if facts.RunActive && age < RunGrace {
+		return river.JobSnooze(runRecheck)
 	}
 	return w.deliver(ctx, facts)
 }
@@ -157,34 +162,39 @@ func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRo
 			continue
 		}
 		handle := Handle{HostID: w.hostID, RoomID: facts.RoomID, EventID: facts.EventID}
-		request := sendRequest{Grant: target.PushGrant, Kind: kind, Handle: handle}
-		if len(target.PushPublicKey) > 0 && w.staticDH != nil {
-			preview := BuildMessagePreview(facts, target, kind)
-			ct, sealErr := SealPreview(w.staticDH, target.PushPublicKey, handle, kind, preview)
-			if sealErr != nil {
-				if w.logger != nil {
-					w.logger.Warn("mobile.push_preview_seal_failed", "phone_id", target.ID, "error", sealErr)
-				}
-			} else {
-				request.Ciphertext = ct
-			}
-		}
-		status, err := w.send(ctx, target.PushServiceUrl, request)
-		switch {
-		case err != nil:
-			failed = errors.Join(failed, err)
-		case status == http.StatusGone || status == http.StatusUnauthorized:
-			if err := w.dropGrant(ctx, target, status); err != nil {
-				failed = errors.Join(failed, err)
-			}
-		case status == http.StatusTooManyRequests:
-			// The phone's quota is spent; the alert is dropped, not retried.
-			w.logger.Info("mobile.push_rate_limited", "phone_id", target.ID)
-		case status >= 300:
-			failed = errors.Join(failed, fmt.Errorf("push service answered %d", status))
-		}
+		preview := BuildMessagePreview(facts, target, kind)
+		failed = errors.Join(failed, w.deliverToTarget(ctx, target, handle, kind, preview))
 	}
 	return failed
+}
+
+func (w *Worker) deliverToTarget(ctx context.Context, target store.ListPushTargetsForRoomRow, handle Handle, kind string, preview PreviewPayload) error {
+	request := sendRequest{Grant: target.PushGrant, Kind: kind, Handle: handle}
+	if len(target.PushPublicKey) > 0 && w.staticDH != nil {
+		ct, sealErr := SealPreview(w.staticDH, target.PushPublicKey, handle, kind, preview)
+		if sealErr != nil {
+			if w.logger != nil {
+				w.logger.Warn("mobile.push_preview_seal_failed", "phone_id", target.ID, "error", sealErr)
+			}
+		} else {
+			request.Ciphertext = ct
+		}
+	}
+	status, err := w.send(ctx, target.PushServiceUrl, request)
+	switch {
+	case err != nil:
+		return err
+	case status == http.StatusGone || status == http.StatusUnauthorized:
+		return w.dropGrant(ctx, target, status)
+	case status == http.StatusTooManyRequests:
+		// The phone's quota is spent; the alert is dropped, not retried.
+		w.logger.Info("mobile.push_rate_limited", "phone_id", target.ID)
+		return nil
+	case status >= 300:
+		return fmt.Errorf("push service answered %d", status)
+	default:
+		return nil
+	}
 }
 
 func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForRoomRow, status int) error {
@@ -194,10 +204,12 @@ func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForR
 }
 
 // Classify decides which alert, if any, one phone gets for a Message: a
-// pending decision outranks a reply and bypasses per-Room mute. A finished
-// reply alerts in the Human's direct chat with an Agent, or in a collaboration
-// Room/Thread according to the effective group mode (per-Room override falling
-// back to the phone's global push_group_mode), and only while unread.
+// pending blocking decision outranks a reply and bypasses per-Room mute, and
+// non-blocking or already-settled decision cards never fall through to reply
+// alerts. A finished reply alerts in the Human's direct chat with an Agent, or
+// in a collaboration Room/Thread according to the effective group mode
+// (per-Room override falling back to the phone's global push_group_mode), and
+// only while unread.
 func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsForRoomRow) string {
 	switch {
 	case len(facts.DeciderActorIds) > 0:
@@ -207,7 +219,9 @@ func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsF
 			return KindDecision
 		}
 		return ""
-	case !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues:
+	case facts.HasDecision:
+		return ""
+	case !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.MeetingSummaryReady:
 		return ""
 	case !target.PushReplies || target.ReadThroughRoomSeq >= facts.RoomSeq:
 		return ""

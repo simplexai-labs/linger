@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -95,7 +97,10 @@ func TerminateLocalRuns(ctx context.Context, queries *store.Queries, runIDs []st
 // stopRunStatuses ends the event log of each terminated Run that shows a
 // status with its stopped event and announces the stop.
 func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.TerminateAgentLocalRunsRow, stop runStop) error {
-	type shown struct{ runID, roomID string }
+	type shown struct {
+		runID, roomID, tenantID string
+		isTask                  bool
+	}
 	statuses := make([]shown, 0, len(runs))
 	for _, run := range runs {
 		status, err := queries.GetAgentRunStatus(ctx, run.RunID)
@@ -105,7 +110,12 @@ func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.T
 		if err != nil {
 			return err
 		}
-		statuses = append(statuses, shown{runID: run.RunID, roomID: status.StatusRoomID})
+		statuses = append(statuses, shown{
+			runID:    run.RunID,
+			roomID:   status.StatusRoomID,
+			tenantID: status.TenantID,
+			isTask:   status.TaskID.Valid && status.TaskID.String != "",
+		})
 	}
 	slices.SortFunc(statuses, func(left, right shown) int {
 		if order := strings.Compare(left.roomID, right.roomID); order != 0 {
@@ -126,6 +136,28 @@ func stopRunStatuses(ctx context.Context, queries *store.Queries, runs []store.T
 		}
 		if err := log.publish(ctx, queries); err != nil {
 			return err
+		}
+		if stop.status == "failed" && !status.isTask && log.publishable {
+			if _, err := queries.GetMobilePushFailedRun(ctx, status.runID); err == nil {
+				args, err := json.Marshal(jobs.MobileMilestonePushArgs{
+					Milestone: jobs.MobileMilestoneRunFailed,
+					EventID:   idgen.New("run_failed"),
+					TenantID:  status.tenantID,
+					RoomID:    status.roomID,
+					RunID:     status.runID,
+				})
+				if err != nil {
+					return err
+				}
+				if err := queries.EnqueueMobileMilestonePush(ctx, store.EnqueueMobileMilestonePushParams{
+					TenantID: status.tenantID,
+					Args:     args,
+				}); err != nil {
+					return err
+				}
+			} else if !isNoRows(err) {
+				return err
+			}
 		}
 	}
 	return nil

@@ -81,7 +81,16 @@ func TestClassify(t *testing.T) {
 		}), ""},
 		{"the Human's own message", with(func(f *store.GetMobilePushMessageRow) { f.FromAgent = false }), phone, ""},
 		{"a runtime message", with(func(f *store.GetMobilePushMessageRow) { f.MessageKind = "agent_runtime" }), phone, ""},
-		{"a decision", with(func(f *store.GetMobilePushMessageRow) { f.DeciderActorIds = []string{human} }), phone, KindDecision},
+		{"a decision", with(func(f *store.GetMobilePushMessageRow) { f.HasDecision, f.DeciderActorIds = true, []string{human} }), phone, KindDecision},
+		{"a filtered or settled decision card never falls through to reply push", with(func(f *store.GetMobilePushMessageRow) {
+			f.HasDecision, f.DeciderActorIds = true, nil
+		}), phone, ""},
+		{"a blocking search_key decision alerts", with(func(f *store.GetMobilePushMessageRow) {
+			f.HasDecision, f.DeciderActorIds = true, []string{human}
+		}), phone, KindDecision},
+		{"a meeting notes message whose summary already settled ready is suppressed", with(func(f *store.GetMobilePushMessageRow) {
+			f.MeetingSummaryReady = true
+		}), phone, ""},
 		{"a decision bypasses per-room mute and global none", with(func(f *store.GetMobilePushMessageRow) {
 			f.FromDirectAgent, f.DirectHumanActorID, f.DeciderActorIds = false, "", []string{human}
 		}), withPhone(func(p *store.ListPushTargetsForRoomRow) {
@@ -96,5 +105,72 @@ func TestClassify(t *testing.T) {
 		if got := Classify(c.facts, c.target); got != c.want {
 			t.Errorf("%s: Classify = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestClassifyFailedRun(t *testing.T) {
+	const human = "actor_human"
+	direct := store.GetMobilePushFailedRunRow{
+		DirectHumanActorID: human,
+		FromDirectAgent:    true,
+	}
+	group := store.GetMobilePushFailedRunRow{
+		TriggeredHumanActorIds: []string{human},
+	}
+	phone := store.ListPushTargetsForRoomRow{
+		HumanActorID:  human,
+		PushReplies:   true,
+		PushDecisions: true,
+		PushGroupMode: "mentions",
+	}
+	withPhone := func(change func(*store.ListPushTargetsForRoomRow)) store.ListPushTargetsForRoomRow {
+		p := phone
+		change(&p)
+		return p
+	}
+	cases := []struct {
+		name   string
+		facts  store.GetMobilePushFailedRunRow
+		target store.ListPushTargetsForRoomRow
+		want   string
+	}{
+		{"direct failed run alerts direct human", direct, phone, KindMessage},
+		{"direct failed run ignores group none and room mute", direct, withPhone(func(p *store.ListPushTargetsForRoomRow) {
+			p.PushGroupMode = "none"
+			p.RoomPushMode = "mute"
+		}), KindMessage},
+		{"direct failed run respects replies off", direct, withPhone(func(p *store.ListPushTargetsForRoomRow) { p.PushReplies = false }), ""},
+		{"direct failed run skips another human", direct, withPhone(func(p *store.ListPushTargetsForRoomRow) { p.HumanActorID = "actor_other" }), ""},
+		{"group failed run alerts triggering human under mentions", group, phone, KindMessage},
+		{"group failed run skips non-triggering human under mentions", store.GetMobilePushFailedRunRow{TriggeredHumanActorIds: []string{"actor_other"}}, phone, ""},
+		{"group failed run alerts non-triggering human under all", store.GetMobilePushFailedRunRow{}, withPhone(func(p *store.ListPushTargetsForRoomRow) { p.PushGroupMode = "all" }), KindMessage},
+		{"group failed run skipped under global none", group, withPhone(func(p *store.ListPushTargetsForRoomRow) { p.PushGroupMode = "none" }), ""},
+		{"group failed run skipped under per-room mute even when triggered", group, withPhone(func(p *store.ListPushTargetsForRoomRow) {
+			p.PushGroupMode = "all"
+			p.RoomPushMode = "mute"
+		}), ""},
+		{"group failed run alerts under per-room all overriding global none", store.GetMobilePushFailedRunRow{}, withPhone(func(p *store.ListPushTargetsForRoomRow) {
+			p.PushGroupMode = "none"
+			p.RoomPushMode = "all"
+		}), KindMessage},
+	}
+	for _, c := range cases {
+		if got := ClassifyFailedRun(c.facts, c.target); got != c.want {
+			t.Errorf("%s: ClassifyFailedRun = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestClassifyMeetingSummary(t *testing.T) {
+	const owner = "actor_human"
+	phone := store.ListPushTargetsForRoomRow{HumanActorID: owner, PushReplies: true}
+	if got := ClassifyMeetingSummary(owner, phone); got != KindMessage {
+		t.Fatalf("owner with replies on = %q, want %q", got, KindMessage)
+	}
+	if got := ClassifyMeetingSummary(owner, store.ListPushTargetsForRoomRow{HumanActorID: owner, PushReplies: false}); got != "" {
+		t.Fatalf("replies off = %q, want empty", got)
+	}
+	if got := ClassifyMeetingSummary("actor_other", phone); got != "" {
+		t.Fatalf("non-owner = %q, want empty", got)
 	}
 }

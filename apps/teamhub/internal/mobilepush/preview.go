@@ -329,6 +329,59 @@ func BuildVerificationPreview(roomName, agentName string, isDirect bool, origin,
 	return PreviewPayload{Title: title, Subtitle: subtitle, Body: body}
 }
 
+// BuildRunFailedPreview builds the localized lock-screen preview for a chat
+// Run that terminated abnormally as failed without delivering a reply.
+func BuildRunFailedPreview(roomName, agentName string, isDirect bool, language string) PreviewPayload {
+	zh := isChineseLanguage(language)
+	author := collapseWhitespace(agentName)
+	if author == "" {
+		author = "Linger"
+	}
+	room := collapseWhitespace(roomName)
+	if room == "" {
+		room = "Linger"
+	}
+	title := room
+	if isDirect {
+		title = author
+	}
+	msg := "Couldn't finish this task. Tap to view."
+	if zh {
+		msg = "\u4efb\u52a1\u672a\u80fd\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b\u8be6\u60c5"
+	}
+	body := msg
+	if !isDirect {
+		body = formatAuthorLine(author, msg, zh)
+	}
+	return PreviewPayload{Title: title, Body: body}
+}
+
+// BuildMeetingSummaryPreview builds the localized lock-screen preview when a
+// recording's quick notes finish generating.
+func BuildMeetingSummaryPreview(meetingTitle, language string) PreviewPayload {
+	zh := isChineseLanguage(language)
+	subtitle := "Meeting notes ready"
+	if zh {
+		subtitle = "\u4f1a\u8bae\u7eaa\u8981\u5df2\u751f\u6210"
+	}
+	cleanedTitle := truncateRunes(sanitizePreviewText(meetingTitle), 60)
+	var body string
+	if zh {
+		if cleanedTitle != "" {
+			body = cleanedTitle + " \u00b7 \u70b9\u51fb\u67e5\u770b\u8981\u70b9\u4e0e\u5f85\u529e"
+		} else {
+			body = "\u70b9\u51fb\u67e5\u770b\u5b8c\u6574\u7eaa\u8981\u4e0e\u5f85\u529e"
+		}
+	} else {
+		if cleanedTitle != "" {
+			body = cleanedTitle + " \u00b7 Tap to view summary and action items"
+		} else {
+			body = "Tap to view summary and action items"
+		}
+	}
+	return PreviewPayload{Title: "Linger", Subtitle: subtitle, Body: body}
+}
+
 func formatAuthorLine(author, text string, zh bool) string {
 	if zh {
 		return author + "\uff1a" + text

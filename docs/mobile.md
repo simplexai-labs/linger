@@ -604,8 +604,19 @@ while the Human is already looking:
   when no `local_run_id` is recorded) is not still running without having
   replied (for up to 10 minutes), the Human is still an active participating
   member of the Room, and the Human has not read that far on any device. A
-  decision alerts at once, bypasses per-Room mute, and reaches only the phones
-  of the Human it asks.
+  blocking pending decision alerts at once, bypasses per-Room mute, and reaches
+  only the phones of the Human it asks; non-blocking `search_key` tips
+  (`setup_tip` / `quota_tip`) and already-settled or expired decision cards are
+  suppressed and never fall through to reply alerts.
+- Key non-message milestones (`mobile.milestone_push` River job) deliver
+  zero-delay `message` alerts with sealed previews when a foreground meta Run
+  fails abnormally without user cancellation, background-only visibility
+  (`background_routine`, `background_proactive`, `background_callback`,
+  `background_check`), or a still-current final reply (`run_failed_*`), or when
+  a meeting capture finishes generating its summary (`meeting_summary_*`). When
+  quick notes already settled `ready` before `ReplyDelay` elapses, `mobile.push`
+  skips the completion/recovery `meeting_notes` message so the alert is not
+  duplicated.
 - Neither alerts while the phone's own Human looked at the Room in the last
   30 seconds; another member looking does not count.
   The Web sends `POST /v0/rooms/{id}/presence` every 20 seconds while a Room

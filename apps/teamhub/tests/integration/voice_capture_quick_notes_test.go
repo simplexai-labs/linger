@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/app"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 )
@@ -171,5 +175,95 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 		if got := countRows(t, env, `SELECT count(*) FROM room_events WHERE room_id=$1 AND event_type='capture.session.changed' AND resource_id=$2`, direct.roomID, id); got != 1 {
 			t.Fatalf("%s Room events=%d", id, got)
 		}
+	}
+}
+
+func TestCaptureQuickNotesReadyEnqueuesMeetingSummaryPush(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	agentService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/model-calls" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"test-notes-model","output":{"title":"Design sync","sections":[{"heading":"Decisions","bullets":["Ship tomorrow"]}]}}`))
+	}))
+	t.Cleanup(agentService.Close)
+	env, alice, _ := newVoiceServiceEnv(t, func(cfg *config.Config) {
+		cfg.NodeServicesURL = agentService.URL
+	}, starting(app.JobQueue))
+
+	// Register an approved paired phone with a live push grant for Alice.
+	phones := pairedphone.New(env.pool)
+	invite, err := phones.CreateInvite(ctx, "account_alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey := make([]byte, 32)
+	_, _ = rand.Read(pubKey)
+	paired, err := phones.Pair(ctx, mobilegateway.PairRequest{Invite: invite.Token, Platform: "ios", PublicKey: pubKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phones.Approve(ctx, "account_alice", paired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := phones.SetPushGrant(ctx, paired.ID, "grant-notes", "https://push.example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+
+	q := store.New(env.pool)
+	direct := requestDirectRoom(alice, env.server.URL, "actor_acme_official")
+	if direct.err != nil || direct.roomID == "" {
+		t.Fatalf("Direct Room err=%v", direct.err)
+	}
+	session, err := q.CreateVoiceSession(ctx, store.CreateVoiceSessionParams{Client: "web", ID: "voice_notes_push", AccountID: "account_alice", RoomID: direct.roomID, ProviderRoomName: "notes-push", ParticipantIdentity: "push", Purpose: "hardware_control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture, err := q.CreateLiveKitCaptureSession(ctx, store.CreateLiveKitCaptureSessionParams{ID: "capture_notes_push", AccountID: "account_alice", RoomID: direct.roomID, VoiceSessionID: session.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = createCaptureSpeech(ctx, q, captureSpeech{ID: "notes_speech_push", SessionID: capture.ID, AccountID: "account_alice", RoomID: direct.roomID, StartOffsetMs: 100, EndOffsetMs: 900, Text: "Review launch plan.", NormalizedText: "Review launch plan.", Kind: "speech"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = env.pool.Exec(ctx, `UPDATE capture_sessions SET transcript_start_offset_ms=0,transcript_end_offset_ms=1000,quick_notes_state='pending' WHERE id=$1`, capture.ID); err != nil {
+		t.Fatal(err)
+	}
+	queueVoiceJob(t, env.pool, voice.CaptureQuickNotesArgs{CaptureSessionID: capture.ID})
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var state string
+		if err := env.pool.QueryRow(ctx, `SELECT quick_notes_state FROM capture_sessions WHERE id=$1`, capture.ID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state == "ready" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("quick notes stayed %q", state)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	var rawArgs []byte
+	if err := env.pool.QueryRow(ctx, `
+		SELECT args FROM river_job
+		WHERE kind=$1 AND args->>'capture_id'=$2`,
+		jobs.MobileMilestonePushArgs{}.Kind(), capture.ID).Scan(&rawArgs); err != nil {
+		t.Fatalf("expected meeting_summary milestone push job: %v", err)
+	}
+	var got jobs.MobileMilestonePushArgs
+	if err := json.Unmarshal(rawArgs, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Milestone != jobs.MobileMilestoneMeetingSummary ||
+		!strings.HasPrefix(got.EventID, "meeting_summary_") ||
+		got.RoomID != direct.roomID ||
+		got.Title != "Design sync" {
+		t.Fatalf("unexpected milestone job args: %+v", got)
 	}
 }
