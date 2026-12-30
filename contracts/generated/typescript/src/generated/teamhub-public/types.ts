@@ -1798,6 +1798,25 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/agent-chats": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Create a private side chat or fork through a visible Message with the same Agent. */
+    post: operations["createAgentChat"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/direct-rooms": {
     parameters: {
       query?: never;
@@ -5848,6 +5867,20 @@ export interface components {
     };
     /** @description External messaging channel bridged to this Room. */
     RoomChannel: string;
+    /** @enum {string} */
+    AgentChatKind: "side" | "fork";
+    AgentChatQuote: {
+      id: components["schemas"]["Id"];
+      author: string;
+      text: string;
+    };
+    AgentChatOrigin: {
+      room_id: components["schemas"]["Id"];
+      message_id: components["schemas"]["Id"];
+      snapshot_id: components["schemas"]["Id"];
+      /** @description Frozen display text only. Use the authorized Message read to jump to the source. */
+      messages: components["schemas"]["AgentChatQuote"][];
+    };
     /**
      * @description Personal Room participation; leaving preserves membership and its role.
      * @enum {string}
@@ -5862,6 +5895,10 @@ export interface components {
     RoomPushMode: "all" | "mentions" | "mute";
     /** @description A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID. */
     Room: {
+      session_kind?: components["schemas"]["AgentChatKind"];
+      agent_actor_id?: components["schemas"]["Id"];
+      title?: string;
+      origin?: components["schemas"]["AgentChatOrigin"];
       /**
        * Format: int64
        * @description Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
@@ -8348,6 +8385,9 @@ export interface components {
     };
     /** @description Room metadata plus the current Human's durable attention projection. The latest message is omitted until the Room has a Message. Counts exclude Messages authored by the caller and clear only through an explicit monotonic read-state update. Thread rooms are included for current parent Room members who opened the Thread, posted a non-seed reply, or were mentioned. */
     RoomListItem: {
+      session_kind?: components["schemas"]["AgentChatKind"];
+      agent_actor_id?: components["schemas"]["Id"];
+      title?: string;
       participation?: components["schemas"]["RoomParticipationStatus"];
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
@@ -8388,6 +8428,15 @@ export interface components {
     HumanRoomCreateRequest: {
       name: string;
       description?: string;
+    };
+    MessageDelivery: {
+      /** @enum {string} */
+      mode: "queue" | "steer";
+      /** @enum {string} */
+      status: "queued" | "steering" | "applied" | "uncertain";
+      /** @description Stable fallback or uncertainty reason. Read the Message again to check final delivery. */
+      reason?: string;
+      target_run_id?: components["schemas"]["Id"];
     };
     /**
      * @description Product-level Message rendering and behavior category. conversation is Human-visible and Agent-inbox material. agent_runtime is Agent Inbox material and must not appear in the Human timeline, unread, latest_message, or room summary. room_notice is a Human-only timeline line about an Agent creation, a new member, or an Agent identity change; it never reaches an Agent and is not counted as unread or shown as latest_message.
@@ -8982,6 +9031,7 @@ export interface components {
       actor_ids: components["schemas"]["Id"][];
     };
     Message: {
+      delivery?: components["schemas"]["MessageDelivery"];
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       room_id: components["schemas"]["Id"];
@@ -9314,6 +9364,13 @@ export interface components {
        */
       updated_at: string;
     };
+    AgentChatCreateRequest: {
+      agent_actor_id: components["schemas"]["Id"];
+      kind: components["schemas"]["AgentChatKind"];
+      title?: string;
+      origin_room_id?: components["schemas"]["Id"];
+      origin_message_id?: components["schemas"]["Id"];
+    };
     DirectRoomOpenRequest: {
       peer_actor_id: components["schemas"]["Id"];
     };
@@ -9377,6 +9434,12 @@ export interface components {
     };
     /** @description context_message_ids are optional context and never satisfy the Message content requirement by themselves. raw_message and segments may be empty only when attachment_upload_ids or context_document_version_ids is non-empty. */
     MessageCreateRequest: {
+      /**
+       * @description Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
+       * @enum {string}
+       */
+      delivery_mode?: "auto" | "queue" | "steer";
+      target_run_id?: components["schemas"]["Id"];
       /** @description Human Message creation only accepts conversation. TeamHub uses conversation when omitted. */
       message_kind?: components["schemas"]["MessageKind"];
       raw_message: string;
@@ -9728,6 +9791,16 @@ export interface components {
       /** @enum {string} */
       status: "recording" | "finalizing" | "finalized";
     };
+    TurnSteering: {
+      /** @enum {string} */
+      mode:
+        | "immediate"
+        | "tool_boundary"
+        | "background_wake"
+        | "next_tool_boundary"
+        | "unavailable";
+      reason?: string;
+    };
     RoomRunStatusAgentRef: {
       id: components["schemas"]["Id"];
       /** @enum {string} */
@@ -9751,6 +9824,7 @@ export interface components {
       | "background_proactive"
       | "background_routine";
     RoomRunStatus: {
+      steering?: components["schemas"]["TurnSteering"];
       run_id: components["schemas"]["Id"];
       /** @description The Room or Thread that shows this Run's status. */
       room_id: components["schemas"]["Id"];
@@ -15576,6 +15650,39 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  createAgentChat: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AgentChatCreateRequest"];
+      };
+    };
+    responses: {
+      /** @description Private Room. Only forks require and accept both origin identifiers. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Room"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
     };
   };
   openDirectRoom: {

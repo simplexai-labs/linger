@@ -2200,6 +2200,100 @@ describe("RunLoop", () => {
     harness.state.close();
   });
 
+  it.each([true, false])(
+    "seeds a fork only on a fresh session (%s) and queues a stale steer",
+    async (fresh) => {
+      const harness = createHarness(undefined, undefined, undefined, {
+        threadId: "fork-thread",
+        lingerMaterialized: !fresh,
+      });
+      const first = new FakeRun();
+      const second = new FakeRun();
+      harness.provider.runs.push(first, second);
+      const forkSnapshot = {
+        id: "snapshot-a",
+        messages: [{ author: "Reviewer", text: "Frozen text" }],
+      };
+      enqueue(harness.state, { ...message("fork question"), forkSnapshot });
+      harness.execution.start();
+      await vi.waitFor(() => expect(first.waitCalls).toBe(1));
+      expect(
+        harness.provider.starts[0]?.input.text.includes("Frozen text"),
+      ).toBe(fresh);
+      const steer = selectSteer(harness.state, {
+        ...chatMessage("next question"),
+        targetRunId: "finished-run",
+        forkSnapshot,
+      });
+      await harness.execution.steer(
+        steer.groupId,
+        steer.messages,
+        new AbortController().signal,
+        "room:room-1",
+      );
+      expect(harness.provider.steers).toHaveLength(0);
+      first.complete("first");
+      await vi.waitFor(() => expect(second.waitCalls).toBe(1));
+      expect(harness.provider.starts[1]?.input.text).not.toContain(
+        "Frozen text",
+      );
+      second.complete("done");
+      await harness.execution.drain({ cancelActive: false });
+      harness.state.close();
+    },
+  );
+
+  it("retries fork history in a resident loop after Pi starts but fails before materialization", async () => {
+    const session = {
+      provider: "pi",
+      sessionId: "fork-session",
+      lingerMaterialized: false,
+    };
+    const { execution, provider, state } = createHarness(
+      undefined,
+      undefined,
+      undefined,
+      session,
+    );
+    const forkSnapshot = {
+      id: "snapshot-a",
+      messages: [{ author: "Reviewer", text: "Frozen text" }],
+    };
+    const first = new FakeRun();
+    const second = new FakeRun();
+    const third = new FakeRun();
+    provider.runs.push(first, second, third);
+    const firstId = enqueue(state, { ...message("first"), forkSnapshot });
+    execution.start();
+    try {
+      await vi.waitFor(() => expect(first.waitCalls).toBe(1));
+      expect(provider.starts[0]?.input.text).toContain("Frozen text");
+      first.fail(new Error("Pi stopped mid-turn"));
+      await vi.waitFor(() =>
+        expect(state.getLocalRun(firstId)?.status).toBe("failed"),
+      );
+
+      const secondId = enqueue(state, { ...message("retry"), forkSnapshot });
+      execution.notifyWorkAvailable();
+      await vi.waitFor(() => expect(second.waitCalls).toBe(1));
+      expect(provider.starts[1]?.input.text).toContain("Frozen text");
+      session.lingerMaterialized = true;
+      second.complete("done");
+      await vi.waitFor(() =>
+        expect(state.getLocalRun(secondId)?.status).toBe("succeeded"),
+      );
+
+      enqueue(state, { ...message("follow-up"), forkSnapshot });
+      execution.notifyWorkAvailable();
+      await vi.waitFor(() => expect(third.waitCalls).toBe(1));
+      expect(provider.starts[2]?.input.text).not.toContain("Frozen text");
+      third.complete("done");
+    } finally {
+      await execution.drain({ cancelActive: true });
+      state.close();
+    }
+  });
+
   it("steers a Meta chat from another Inbox into a running Run while non-chat from another Inbox still enqueues", async () => {
     const harness = createHarness();
     const first = new FakeRun();

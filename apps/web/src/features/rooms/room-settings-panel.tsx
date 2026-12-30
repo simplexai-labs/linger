@@ -96,9 +96,7 @@ function RoomSettingsContent({
   const [leaving, setLeaving] = useState(false);
   const leave = useRoomParticipation(room);
   const t = useT();
-  const groupRoom = room.kind === "room" && !room.channel;
-  // A channel Room mirrors a private IM chat: it is never renamed or shared.
-  const channelRoom = Boolean(room.channel);
+  const groupRoom = room.kind === "room" && !room.channel && !room.session_kind;
   const hasFooterActions =
     groupRoom && (owner || room.participation !== "left");
   return (
@@ -108,8 +106,8 @@ function RoomSettingsContent({
     >
       <RoomHeader
         members={members}
-        canRename={owner && !channelRoom}
-        onShare={owner && !channelRoom ? () => setSharing(true) : undefined}
+        canRename={owner && groupRoom}
+        onShare={owner && groupRoom ? () => setSharing(true) : undefined}
         room={room}
       />
       {groupRoom ? (

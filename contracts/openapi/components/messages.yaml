@@ -1,5 +1,21 @@
 components:
   schemas:
+    MessageDelivery:
+      type: object
+      additionalProperties: false
+      required: [mode, status]
+      properties:
+        mode:
+          type: string
+          enum: [queue, steer]
+        status:
+          type: string
+          enum: [queued, steering, applied, uncertain]
+        reason:
+          type: string
+          description: Stable fallback or uncertainty reason. Read the Message again to check final delivery.
+        target_run_id:
+          $ref: "./common.yaml#/components/schemas/Id"
     Message:
       type: object
       additionalProperties: false
@@ -16,6 +32,8 @@ components:
           created_at,
         ]
       properties:
+        delivery:
+          $ref: "#/components/schemas/MessageDelivery"
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         tenant_id:
@@ -447,6 +465,12 @@ components:
         raw_message and segments may be empty only when attachment_upload_ids or context_document_version_ids is
         non-empty.
       properties:
+        delivery_mode:
+          type: string
+          enum: [auto, queue, steer]
+          description: Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
+        target_run_id:
+          $ref: "./common.yaml#/components/schemas/Id"
         message_kind:
           allOf:
             - $ref: "./common.yaml#/components/schemas/MessageKind"
