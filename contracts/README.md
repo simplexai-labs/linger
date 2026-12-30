@@ -143,8 +143,9 @@ Progress and outcomes travel back only as snapshots:
    `host.supported_formats`, extended
    hub error codes, `execute` `local_models_custom` `search`/`probe`,
    and `local_models` `custom_download`)
-   are gated on `local_models_custom`
-   (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`, `0.84.0`); a Daemon talking to
+   are gated on `local_models_custom` negotiation (advertised in
+   `runner.welcome.service_features` and acknowledged via
+   `custom_models_supported: true` on `runner.local_models`); a Daemon talking to
    an older Agent Service strips those fields and downgrades new codes, while
    TeamHub serves `POST .../local-models/custom/{search,probe,download}` and
    returns HTTP 200 for classified `probe` outcomes (including `gated` with

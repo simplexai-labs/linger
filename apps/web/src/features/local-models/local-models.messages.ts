@@ -26,6 +26,7 @@ export const localModelsMessages = defineMessages("localModels", {
   computerClearFilters: "Clear filters",
   memoryFree: "{free} free",
   memoryFreeLabel: "{free} memory free",
+  vramFreeLabel: "{free} VRAM free",
   recheckMemory: "Recheck memory",
   downloadSourceModelscope: "ModelScope",
   downloadSourceHuggingface: "Hugging Face",

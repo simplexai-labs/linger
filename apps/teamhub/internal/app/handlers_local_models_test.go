@@ -652,15 +652,34 @@ func TestWriteLocalModelsRefusalPreservesStructuredByteDetailsAndNeverReturns401
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
+	var raw map[string]map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"need_bytes", "free_bytes", "pool"} {
+		if _, exists := raw["error"][forbidden]; exists {
+			t.Fatalf("top-level error.%s must not be duplicated outside details: %s", forbidden, recorder.Body.String())
+		}
+	}
 	var resp httpapi.LocalModelsErrorResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Error.Code != httpapi.LocalModelsErrorCodeLOCALMODELNOROOM ||
-		resp.Error.Pool == nil || *resp.Error.Pool != "gpu:0" ||
-		resp.Error.NeedBytes == nil || *resp.Error.NeedBytes != need ||
-		resp.Error.FreeBytes == nil || *resp.Error.FreeBytes != free {
+	if resp.Error.Code != httpapi.LocalModelsErrorCodeLOCALMODELNOROOM || resp.Error.Details == nil {
 		t.Fatalf("refusal response=%+v", resp.Error)
+	}
+	gotDetails := make(map[string]string, len(*resp.Error.Details))
+	for _, d := range *resp.Error.Details {
+		gotDetails[d.Field] = d.Reason
+	}
+	for field, want := range map[string]string{
+		"pool":       "gpu:0",
+		"need_bytes": "8000000000",
+		"free_bytes": "2000000000",
+	} {
+		if gotDetails[field] != want {
+			t.Fatalf("details[%q] = %q, want %q (all=%v)", field, gotDetails[field], want, gotDetails)
+		}
 	}
 
 	// Hub auth refusals MUST return HTTP 409 (never HTTP 401, which logs Web out).

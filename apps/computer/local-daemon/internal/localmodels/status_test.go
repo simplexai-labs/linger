@@ -727,19 +727,22 @@ func TestMapStatusIsolatesIncompatibleRowsAndPools(t *testing.T) {
 	if len(snapshot.Pools) != 2 {
 		t.Fatalf("healthy pools = %d, want 2: %+v", len(snapshot.Pools), snapshot.Pools)
 	}
-	if len(snapshot.Models) != healthyCount+1 {
-		t.Fatalf("surviving models = %d, want %d", len(snapshot.Models), healthyCount+1)
+	if len(snapshot.Models) != healthyCount+2 {
+		t.Fatalf("surviving models = %d, want %d", len(snapshot.Models), healthyCount+2)
 	}
 	mapped := modelState(snapshot, "future-upgrading-compat:Q4")
 	if mapped == nil || mapped.State != "loading" {
 		t.Fatalf("compat_state model = %+v, want state=loading", mapped)
+	}
+	longPi := modelState(snapshot, "future-long-pi:Q4")
+	if longPi == nil || longPi.PiModel != "" {
+		t.Fatalf("oversized pi_model row should be kept with empty pi_model so it stays removable, got %+v", longPi)
 	}
 	for _, skippedID := range []string{
 		"future-unknown-state:Q4",
 		"future-npu-fit:Q4",
 		"future-npu-pool:Q4",
 		"future-hf-scheme:Q4",
-		"future-long-pi:Q4",
 		"../escape-model",
 		"future-type-drift:Q4",
 	} {
@@ -748,6 +751,9 @@ func TestMapStatusIsolatesIncompatibleRowsAndPools(t *testing.T) {
 		}
 	}
 	logs := logBuf.String()
+	if !strings.Contains(logs, "local_models.pi_model_omitted_too_long") {
+		t.Errorf("expected local_models.pi_model_omitted_too_long warning in logs, got %s", logs)
+	}
 	if !strings.Contains(logs, "local_models.row_skipped_incompatible") {
 		t.Errorf("expected local_models.row_skipped_incompatible warning in logs, got %s", logs)
 	}

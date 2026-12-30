@@ -76,6 +76,9 @@ export function AddModelModal({
     initialInput ? "download" : canImportLocal ? initialTab : "download",
   );
   const [localAddedCount, setLocalAddedCount] = useState(0);
+  const [tokenPromptTarget, setTokenPromptTarget] = useState<string | null>(
+    null,
+  );
 
   const flow = useAddModelFlow({
     active: tab === "download",
@@ -238,92 +241,131 @@ export function AddModelModal({
                     </div>
                   </div>
                 ) : flow.inspection.kind === "gated" ? (
-                  <div className="space-y-2.5">
-                    {backToSearchButton}
-                    <div
-                      className={cn(settingsCardClassName, "space-y-3 p-4")}
-                      data-probe-gated=""
-                    >
-                      <div>
-                        <p className="text-sm font-medium text-foreground">
-                          {t(cm.gatedTitle)}
-                        </p>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {flow.inspection.invalidToken
-                            ? t(cm.gatedInvalidToken, {
-                                hub: hubDisplayName(flow.inspection.hub, t),
-                              })
-                            : t(cm.gatedBody, {
-                                hub: hubDisplayName(flow.inspection.hub, t),
-                              })}
-                        </p>
-                      </div>
-                      <form
-                        className="flex items-center gap-2"
-                        onSubmit={flow.handleGatedSubmit}
-                      >
-                        <div className="ui-field-frame flex-1">
-                          <input
-                            aria-label={t(cm.tokenLabel)}
-                            autoComplete="off"
-                            className={cn(
-                              fieldControlClassName,
-                              "pr-8 text-xs",
-                            )}
-                            onChange={(event) =>
-                              flow.updateGatedTokenValue(event.target.value)
-                            }
-                            onKeyDown={(event) => {
-                              if (
-                                event.key === "Enter" &&
-                                isImeComposition(event)
-                              ) {
-                                event.preventDefault();
-                              }
-                            }}
-                            placeholder={
-                              flow.inspection.hub === "modelscope"
-                                ? t(cm.tokenPlaceholderMs)
-                                : t(cm.tokenPlaceholderHf)
-                            }
-                            spellCheck={false}
-                            type={
-                              flow.gatedToken?.visible ? "text" : "password"
-                            }
-                            value={flow.gatedToken?.token ?? ""}
-                          />
-                          <button
-                            aria-label={t(
-                              flow.gatedToken?.visible
-                                ? cm.hideToken
-                                : cm.showToken,
-                            )}
-                            className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
-                            data-voice-close=""
-                            onClick={flow.toggleGatedTokenVisible}
-                            type="button"
-                          >
-                            <Icon
-                              icon={
-                                flow.gatedToken?.visible
-                                  ? ViewOffSlashIcon
-                                  : ViewIcon
-                              }
-                              size={14}
-                            />
-                          </button>
-                        </div>
-                        <Button
-                          disabled={!flow.gatedToken?.token.trim()}
-                          size="compact"
-                          tone="primary"
-                          type="submit"
+                  (() => {
+                    const isNotFoundOrPrivate =
+                      flow.inspection.accessReason === "not_found_or_private";
+                    const showTokenForm =
+                      !isNotFoundOrPrivate ||
+                      flow.inspection.invalidToken ||
+                      tokenPromptTarget === flow.inspection.target;
+                    const hubName = hubDisplayName(flow.inspection.hub, t);
+                    return (
+                      <div className="space-y-2.5">
+                        {backToSearchButton}
+                        <div
+                          className={cn(settingsCardClassName, "space-y-3 p-4")}
+                          data-probe-access-reason={
+                            flow.inspection.accessReason ?? "gated"
+                          }
+                          data-probe-gated=""
                         >
-                          {t(cm.tokenContinue)}
-                        </Button>
-                      </form>
-                    </div>
-                  </div>
+                          <div>
+                            <p className="text-sm font-medium text-foreground">
+                              {isNotFoundOrPrivate
+                                ? t(cm.notFoundOrPrivateTitle)
+                                : t(cm.gatedTitle)}
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {flow.inspection.invalidToken
+                                ? t(cm.gatedInvalidToken, { hub: hubName })
+                                : isNotFoundOrPrivate
+                                  ? t(cm.notFoundOrPrivateBody, {
+                                      hub: hubName,
+                                    })
+                                  : t(cm.gatedBody, { hub: hubName })}
+                            </p>
+                          </div>
+                          {showTokenForm ? (
+                            <form
+                              className="flex items-center gap-2"
+                              onSubmit={flow.handleGatedSubmit}
+                            >
+                              <div className="ui-field-frame flex-1">
+                                <input
+                                  aria-label={t(cm.tokenLabel)}
+                                  autoComplete="off"
+                                  className={cn(
+                                    fieldControlClassName,
+                                    "pr-8 text-xs",
+                                  )}
+                                  onChange={(event) =>
+                                    flow.updateGatedTokenValue(
+                                      event.target.value,
+                                    )
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (
+                                      event.key === "Enter" &&
+                                      isImeComposition(event)
+                                    ) {
+                                      event.preventDefault();
+                                    }
+                                  }}
+                                  placeholder={
+                                    flow.inspection.hub === "modelscope"
+                                      ? t(cm.tokenPlaceholderMs)
+                                      : t(cm.tokenPlaceholderHf)
+                                  }
+                                  spellCheck={false}
+                                  type={
+                                    flow.gatedToken?.visible
+                                      ? "text"
+                                      : "password"
+                                  }
+                                  value={flow.gatedToken?.token ?? ""}
+                                />
+                                <button
+                                  aria-label={t(
+                                    flow.gatedToken?.visible
+                                      ? cm.hideToken
+                                      : cm.showToken,
+                                  )}
+                                  className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                                  data-voice-close=""
+                                  onClick={flow.toggleGatedTokenVisible}
+                                  type="button"
+                                >
+                                  <Icon
+                                    icon={
+                                      flow.gatedToken?.visible
+                                        ? ViewOffSlashIcon
+                                        : ViewIcon
+                                    }
+                                    size={14}
+                                  />
+                                </button>
+                              </div>
+                              <Button
+                                disabled={!flow.gatedToken?.token.trim()}
+                                size="compact"
+                                tone="primary"
+                                type="submit"
+                              >
+                                {t(cm.tokenContinue)}
+                              </Button>
+                            </form>
+                          ) : (
+                            <div>
+                              <Button
+                                onClick={() =>
+                                  setTokenPromptTarget(
+                                    flow.inspection.kind === "gated"
+                                      ? flow.inspection.target
+                                      : null,
+                                  )
+                                }
+                                size="compact"
+                                tone="subtle"
+                                type="button"
+                              >
+                                {t(cm.useAccessToken)}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : flow.inspection.kind === "message" ? (
                   <div className="space-y-2.5">
                     <FormFeedback
@@ -357,14 +399,12 @@ export function AddModelModal({
                 ) : (
                   <AddModelSearchResults
                     activeDownloadRepoId={flow.activeDownloadRepoId}
-                    host={flow.baseHost}
                     isError={flow.searchError}
                     isPending={flow.searchPending}
-                    onCheck={flow.handleSearchItemCheck}
                     onDownload={flow.handleSearchItemDownload}
                     probingRepoKey={flow.probingRepoKey}
                     queryText={flow.searchQueryText}
-                    ranked={flow.rankedResults}
+                    results={flow.rankedResults}
                   />
                 )}
               </>

@@ -358,8 +358,8 @@ request. The Live route must not retry it again, with or without tools.
 - Custom hub local models (`local_models_custom` in `runner.welcome`'s
   `service_features`, `execute` `local_models_custom` `search`/`probe`, and
   `local_models` `custom_download`)
-  are sent only to Computer 0.84.0 or later
-  (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`); older Computers answer `409`
+  are sent only after the Computer reports `custom_models_supported: true` on
+  `runner.local_models`; Computers that omit it answer `409`
   `LOCAL_MODELS_CUSTOM_UNSUPPORTED`, and a Daemon talking to an older Agent
   Service strips custom snapshot fields and downgrades new hub
   error codes. Transient hub tokens travel only inside the request/envelope and

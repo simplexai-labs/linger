@@ -539,7 +539,6 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_voice_tts",
-        "local_models_custom",
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
@@ -580,6 +579,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -594,7 +594,6 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_voice_tts",
-        "local_models_custom",
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
@@ -634,6 +633,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -687,6 +687,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -739,6 +740,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -791,6 +793,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -842,6 +845,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -893,6 +897,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -943,6 +948,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -993,6 +999,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1043,6 +1050,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1092,6 +1100,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1140,6 +1149,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1188,6 +1198,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1235,6 +1246,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1282,6 +1294,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1328,6 +1341,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     [
@@ -1374,6 +1388,7 @@ describe("Runner Gateway local models", () => {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
+        "local_models_custom",
       ],
     ],
     ["0.51.0", undefined],
@@ -2335,22 +2350,11 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     await expect(nonForced).resolves.toEqual({ outcome: "accepted" });
   });
 
-  it("rejects custom model RPCs and custom_download on Computers below 0.84.0", async () => {
-    for (const version of [
-      "0.74.0",
-      "0.75.0",
-      "0.76.0",
-      "0.77.0",
-      "0.78.0",
-      "0.79.0",
-      "0.80.0",
-      "0.81.0",
-      "0.82.0",
-      "0.83.0",
-    ]) {
+  it("rejects custom model RPCs and custom_download when snapshot omits custom_models_supported", async () => {
+    for (const version of ["0.74.0", "0.83.0", "0.84.0"]) {
       const { gateway, connection, sent } = await connectWithPi(version);
       const welcome = sent.find((frame) => frame.type === "runner.welcome");
-      expect(welcome?.service_features).not.toContain("local_models_custom");
+      expect(welcome?.service_features).toContain("local_models_custom");
       await connection.receive({
         type: "runner.local_models",
         protocol_version: "2",
@@ -2387,15 +2391,15 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     }
   });
 
-  it("relays custom search, probe, and download on Computers 0.84.0+", async () => {
-    const { gateway, connection, sent } = await connectWithPi("0.84.0");
+  it("relays custom search, probe, and download when snapshot reports custom_models_supported: true", async () => {
+    const { gateway, connection, sent } = await connectWithPi("0.83.0");
     await connection.receive({
       type: "runner.local_models",
       protocol_version: "2",
       runner_id: target.computerId,
       sent_at: new Date().toISOString(),
       revision: 1,
-      local_models: snapshot("v1"),
+      local_models: { ...snapshot("v1"), custom_models_supported: true },
     });
 
     const probePromise = gateway.probeCustomLocalModel({

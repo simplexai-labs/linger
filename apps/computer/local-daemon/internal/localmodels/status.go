@@ -511,6 +511,13 @@ func sanitizeModel(model *wire.LocalModel, catalog kitpolicy.Catalog) {
 	if model.Origin != "" && !slices.Contains(origins, model.Origin) {
 		model.Origin = ""
 	}
+	// An Agent stores pi_model as its runtime_model, so it is never cut; if a
+	// tool emits an over-contract selector (>200 chars), omit pi_model rather
+	// than dropping the installed model row and hiding its Remove action.
+	if len(model.PiModel) > 200 {
+		slog.Warn("local_models.pi_model_omitted_too_long", "model_id", clip(strings.TrimSpace(model.ID), 160), "pi_model_len", len(model.PiModel))
+		model.PiModel = ""
+	}
 	model.Custom = sanitizeCustomInfo(model.Custom)
 	if model.Error != nil {
 		if !slices.Contains(errorCodes, model.Error.Code) {

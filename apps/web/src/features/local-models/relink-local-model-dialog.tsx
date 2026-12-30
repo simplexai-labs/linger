@@ -49,22 +49,30 @@ export function RelinkLocalModelDialog({
   const previousMmproj = model.local_import?.mmproj_path ?? "";
   const [primaryPath, setPrimaryPath] = useState(previousPath);
   const [mmprojPath, setMmprojPath] = useState(previousMmproj);
+  const [mmprojEdited, setMmprojEdited] = useState(false);
   const [clearMmproj, setClearMmproj] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const relinkMutation = useMutation({
     mutationFn: () => {
+      const trimmedPrimary = primaryPath.trim();
       const trimmedMmproj = mmprojPath.trim();
+      const movedPrimary = trimmedPrimary !== previousPath.trim();
       const shouldClearMmproj =
-        clearMmproj || (Boolean(previousMmproj) && trimmedMmproj === "");
+        clearMmproj ||
+        (mmprojEdited && Boolean(previousMmproj) && trimmedMmproj === "");
+      const shouldSendMmproj =
+        !shouldClearMmproj &&
+        trimmedMmproj !== "" &&
+        (mmprojEdited || !movedPrimary);
       return relinkLocalModel(client, tenantId, computerId, {
         ...(shouldClearMmproj
           ? { clear_mmproj: true }
-          : trimmedMmproj
+          : shouldSendMmproj
             ? { mmproj_path: trimmedMmproj }
             : {}),
         model_id: model.id,
-        primary_path: primaryPath.trim(),
+        primary_path: trimmedPrimary,
       });
     },
     onError: (error) => {
@@ -97,6 +105,9 @@ export function RelinkLocalModelDialog({
         return;
       }
       setPrimaryPath(picked.path);
+      if (!mmprojEdited && picked.path.trim() !== previousPath.trim()) {
+        setMmprojPath("");
+      }
     } catch {
       setErrorText(t(im.pickerFailed));
     }
@@ -114,6 +125,7 @@ export function RelinkLocalModelDialog({
         return;
       }
       setClearMmproj(false);
+      setMmprojEdited(true);
       setMmprojPath(picked.path);
     } catch {
       setErrorText(t(im.pickerFailed));
@@ -221,7 +233,10 @@ export function RelinkLocalModelDialog({
                 </button>
               ) : undefined
             }
-            onChange={(event) => setMmprojPath(event.target.value)}
+            onChange={(event) => {
+              setMmprojEdited(true);
+              setMmprojPath(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && isImeComposition(event)) {
                 event.preventDefault();

@@ -15,15 +15,10 @@ import type {
   LocalModelsSnapshot,
   RunnerLocalModels as RunnerLocalModelsFrame,
 } from "@linger/wire-contracts/runner-gateway/types";
-import {
-  RUNNER_GATEWAY_PROTOCOL_VERSION,
-  parseAgentToDaemonEnvelope,
-} from "@linger/wire-contracts/runner-gateway/validator";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION,
-  FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
@@ -31,6 +26,10 @@ import {
   LocalModelUnavailableError,
   normalizeLocalPiModel,
 } from "./local-computer-management.js";
+import {
+  requireServingOwnerConnection,
+  sendAwaitedRunnerCommand,
+} from "./runner-command-waiter.js";
 import { isServingConnection } from "./runner-connections.js";
 import type {
   ConnectedRunner,
@@ -110,12 +109,10 @@ export class LocalModelsActionTimeoutError extends Error {
   }
 }
 
-/** The connected Computer release predates custom local models (0.84.0). */
+/** The connected Computer does not report custom local model support. */
 export class LocalModelsCustomUnsupportedError extends LocalComputerCapabilityError {
   constructor() {
-    super(
-      "Local Computer must be updated to 0.84.0 or later for custom local models",
-    );
+    super("Local Computer must be updated for custom local models");
     this.name = "LocalModelsCustomUnsupportedError";
   }
 }
@@ -308,18 +305,10 @@ export class RunnerLocalModels {
    * would treat the unknown command as a protocol error.
    */
   async act(command: LocalModelActionCommand): Promise<LocalModelActionAck> {
-    command.signal?.throwIfAborted();
-    const connection = this.owners
-      .connections()
-      .getConnection(command.computerId);
-    if (!isServingConnection(connection)) {
-      throw new LocalComputerOfflineError();
-    }
-    if (
-      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
-    ) {
-      throw new LocalComputerNotFoundError();
-    }
+    const connection = requireServingOwnerConnection(
+      this.owners.connections(),
+      command,
+    );
     if (connection.localModelsRevision === 0) {
       throw new LocalComputerCapabilityError(
         "Local Computer has not reported a model library",
@@ -359,70 +348,49 @@ export class RunnerLocalModels {
       command.customDownload !== undefined;
     if (
       requiresCustomSupport &&
-      !isComputerVersionAtLeast(
-        connection.hello.daemon_version,
-        FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
-      )
+      connection.localModelsSnapshot?.custom_models_supported !== true
     ) {
       throw new LocalModelsCustomUnsupportedError();
     }
-    const commandId = this.context.createId();
-    const envelope = parseAgentToDaemonEnvelope({
-      type: "execute",
+    const waitMs = Math.min(
+      MAX_ACTION_ACK_WAIT_MS,
+      Math.max(0, Date.parse(command.expiresAt) - Date.now()),
+    );
+    const result = await sendAwaitedRunnerCommand<
+      LocalModelsOutcome,
+      ActionWaiter
+    >({
+      commandId: this.context.createId(),
+      connection,
+      command,
       kind: "local_models",
-      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
-      command_id: commandId,
-      runner_id: command.computerId,
-      tenant_id: command.tenantId,
-      owner_actor_id: command.ownerActorId,
-      connection_epoch: connection.connectionEpoch,
-      expires_at: command.expiresAt,
-      action: command.action,
-      ...(command.modelId === undefined ? {} : { model_id: command.modelId }),
-      ...(command.unloadFirst === undefined
-        ? {}
-        : { unload_first: [...command.unloadFirst] }),
-      ...(command.force ? { force: true } : {}),
-      ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
-      ...(command.forceTerminate ? { force_terminate: true } : {}),
-      ...(command.customDownload === undefined
-        ? {}
-        : { custom_download: command.customDownload }),
-    });
-    const signal = command.signal;
-    let onAbort: (() => void) | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const outcome = new Promise<LocalModelsOutcome>((resolve, reject) => {
-      const waitMs = Math.min(
-        MAX_ACTION_ACK_WAIT_MS,
-        Math.max(0, Date.parse(command.expiresAt) - Date.now()),
-      );
-      timer = setTimeout(
-        () => reject(new LocalModelsActionTimeoutError()),
-        waitMs,
-      );
-      timer.unref();
-      onAbort = () => reject(signal?.reason);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      this.#waiters.set(commandId, {
+      fields: {
+        action: command.action,
+        ...(command.modelId === undefined ? {} : { model_id: command.modelId }),
+        ...(command.unloadFirst === undefined
+          ? {}
+          : { unload_first: [...command.unloadFirst] }),
+        ...(command.force ? { force: true } : {}),
+        ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
+        ...(command.forceTerminate ? { force_terminate: true } : {}),
+        ...(command.customDownload === undefined
+          ? {}
+          : { custom_download: command.customDownload }),
+      },
+      expiresAt: command.expiresAt,
+      timeoutMs: waitMs,
+      timeoutError: () => new LocalModelsActionTimeoutError(),
+      waiters: this.#waiters,
+      makeWaiter: (resolve, reject) => ({
         connection,
         action: command.action,
         modelId: command.modelId,
         resolve,
         reject,
-      });
-    });
-    let result: LocalModelsOutcome;
-    try {
-      [, result] = await Promise.all([
+      }),
+      send: (envelope) =>
         this.owners.connections().sendToCurrentRunner(envelope),
-        outcome,
-      ]);
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-      this.#waiters.delete(commandId);
-    }
+    });
     return result.outcome === "accepted"
       ? {
           outcome: "accepted",
@@ -499,78 +467,44 @@ export class RunnerLocalModels {
     readonly probe?: LocalModelCustomProbeInput;
     readonly signal?: AbortSignal;
   }): Promise<CapabilityLocalModelsCustomSucceeded> {
-    command.signal?.throwIfAborted();
-    const connection = this.owners
-      .connections()
-      .getConnection(command.computerId);
-    if (!isServingConnection(connection)) {
-      throw new LocalComputerOfflineError();
-    }
-    if (
-      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
-    ) {
-      throw new LocalComputerNotFoundError();
-    }
-    if (
-      !isComputerVersionAtLeast(
-        connection.hello.daemon_version,
-        FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
-      )
-    ) {
-      throw new LocalModelsCustomUnsupportedError();
-    }
+    const connection = requireServingOwnerConnection(
+      this.owners.connections(),
+      command,
+    );
     if (connection.localModelsRevision === 0) {
       throw new LocalComputerCapabilityError(
         "Local Computer has not reported a model library",
       );
     }
-    const commandId = this.context.createId();
-    const expiresAt = new Date(
-      Date.now() + CUSTOM_HUB_RPC_TIMEOUT_MS,
-    ).toISOString();
-    const envelope = parseAgentToDaemonEnvelope({
-      type: "execute",
+    if (connection.localModelsSnapshot?.custom_models_supported !== true) {
+      throw new LocalModelsCustomUnsupportedError();
+    }
+    const result = await sendAwaitedRunnerCommand<
+      LocalModelsCustomOutcome,
+      CustomWaiter
+    >({
+      commandId: this.context.createId(),
+      connection,
+      command,
       kind: "local_models_custom",
-      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
-      command_id: commandId,
-      runner_id: command.computerId,
-      tenant_id: command.tenantId,
-      owner_actor_id: command.ownerActorId,
-      connection_epoch: connection.connectionEpoch,
-      expires_at: expiresAt,
-      action: command.action,
-      ...(command.search === undefined ? {} : { search: command.search }),
-      ...(command.probe === undefined ? {} : { probe: command.probe }),
-    });
-    const signal = command.signal;
-    let onAbort: (() => void) | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const outcome = new Promise<LocalModelsCustomOutcome>((resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new LocalModelsActionTimeoutError()),
-        CUSTOM_HUB_RPC_TIMEOUT_MS,
-      );
-      timer.unref();
-      onAbort = () => reject(signal?.reason);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      this.#customWaiters.set(commandId, {
+      fields: {
+        action: command.action,
+        ...(command.search === undefined ? {} : { search: command.search }),
+        ...(command.probe === undefined ? {} : { probe: command.probe }),
+      },
+      expiresAt: new Date(Date.now() + CUSTOM_HUB_RPC_TIMEOUT_MS).toISOString(),
+      timeoutMs: CUSTOM_HUB_RPC_TIMEOUT_MS,
+      timeoutError: () => new LocalModelsActionTimeoutError(),
+      waiters: this.#customWaiters,
+      makeWaiter: (resolve, reject) => ({
         connection,
         action: command.action,
         resolve,
         reject,
-      });
-    });
-    let result: LocalModelsCustomOutcome;
-    try {
-      [, result] = await Promise.all([
+      }),
+      send: (envelope) =>
         this.owners.connections().sendToCurrentRunner(envelope),
-        outcome,
-      ]);
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-      this.#customWaiters.delete(commandId);
-    }
+    });
     if (result.outcome === "failed") {
       throw new LocalModelsCustomError(
         result.error.code,

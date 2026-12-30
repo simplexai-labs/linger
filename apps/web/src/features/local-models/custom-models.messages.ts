@@ -17,18 +17,11 @@ export const customModelsMessages = defineMessages("customModels", {
   clearInput: "Clear search",
 
   // Search list headers and metadata.
-  popularFromCommunity: "Popular · sorted for this computer",
-  resultsSortedForComputer: "Results · sorted for this computer",
-  bestMatchPill: "Best match",
+  popularFromCommunity: "Popular from community",
+  resultsLabel: "Results",
   sizeLabel: "Size",
-  ownerSizeMeta: "{owner} · {size}",
-  ownerNeedsMemoryMeta: "{owner} · Needs ~{size} memory",
   downloadsMeta: "{owner} · {count} downloads",
   fitsComputerSimple: "Fits this computer",
-  needsMemoryMeta: "Needs ~{size} memory",
-  tooLargeSectionLabel: "Too large for this computer ({count})",
-  showMore: "Show",
-  hideMore: "Hide",
   noSearchResults: "No models found. Try another name or paste a link.",
   searchFailed: "Couldn't search right now. Check your connection.",
 
@@ -36,6 +29,7 @@ export const customModelsMessages = defineMessages("customModels", {
   checkingModel: "Checking model compatibility…",
   lookingForRunnable: "Looking for a ready-to-run version…",
   backToSearch: "Back to results",
+  rescuedFromNote: "GGUF build for {original}",
 
   // Fit guardrail states.
   tightSubtitle: "May be slow on this computer",
@@ -54,7 +48,6 @@ export const customModelsMessages = defineMessages("customModels", {
 
   // Actions & size disclosure.
   actionCancel: "Cancel",
-  actionCheck: "Check",
   actionDownload: "Download",
   actionDownloadAnyway: "Download anyway",
   actionDownloading: "Starting…",
@@ -67,6 +60,10 @@ export const customModelsMessages = defineMessages("customModels", {
   gatedTitle: "Access token required",
   gatedBody:
     "This repository requires access on {hub}. Paste a read-only token to check and download it.",
+  notFoundOrPrivateTitle: "Repository not found or private",
+  notFoundOrPrivateBody:
+    "Check the link or repository name. If this is a private repository on {hub}, enter a read-only access token.",
+  useAccessToken: "Enter access token",
   gatedInvalidToken:
     "That token was rejected by {hub}. Check your access and try again.",
   tokenLabel: "Access token",

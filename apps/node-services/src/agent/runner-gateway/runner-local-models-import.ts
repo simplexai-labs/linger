@@ -9,17 +9,17 @@ import type {
   LocalModelRelinkResult,
   LocalModelScanRootsResult,
 } from "@linger/wire-contracts/runner-gateway/types";
-import {
-  RUNNER_GATEWAY_PROTOCOL_VERSION,
-  parseAgentToDaemonEnvelope,
-} from "@linger/wire-contracts/runner-gateway/validator";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   LocalComputerCapabilityError,
-  LocalComputerNotFoundError,
   LocalComputerOfflineError,
 } from "./local-computer-management.js";
-import { isServingConnection } from "./runner-connections.js";
+import {
+  rejectRunnerWaiters,
+  requireServingOwnerConnection,
+  sendAwaitedRunnerCommand,
+  type RunnerOwnerCommand,
+} from "./runner-command-waiter.js";
 import type {
   ConnectedRunner,
   RunnerGatewayContext,
@@ -42,12 +42,7 @@ export class LocalModelImportError extends Error {
   }
 }
 
-interface OwnerCommand {
-  readonly tenantId: string;
-  readonly ownerActorId: string;
-  readonly computerId: string;
-  readonly signal?: AbortSignal;
-}
+type OwnerCommand = RunnerOwnerCommand;
 
 export interface LocalModelImportDiscoverCommand extends OwnerCommand {
   readonly mode?: LocalModelDiscoverMode;
@@ -251,11 +246,7 @@ export class RunnerLocalModelsImport {
   }
 
   disconnected(connection: ConnectedRunner): void {
-    for (const [commandId, waiter] of this.#waiters) {
-      if (waiter.connection !== connection) continue;
-      this.#waiters.delete(commandId);
-      waiter.reject(new LocalComputerOfflineError());
-    }
+    rejectRunnerWaiters(this.#waiters, connection);
   }
 
   async #execute(
@@ -264,18 +255,10 @@ export class RunnerLocalModelsImport {
     fields: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<CapabilityLocalModelsImportSucceeded> {
-    command.signal?.throwIfAborted();
-    const connection = this.owners
-      .connections()
-      .getConnection(command.computerId);
-    if (!isServingConnection(connection)) {
-      throw new LocalComputerOfflineError();
-    }
-    if (
-      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
-    ) {
-      throw new LocalComputerNotFoundError();
-    }
+    const connection = requireServingOwnerConnection(
+      this.owners.connections(),
+      command,
+    );
     // Positive capability acknowledgement from runner.local_models snapshot:
     // undefined means this Daemon predates execute:local_models_import (never send);
     // false means this Daemon supports the wire kind, but its Kit is missing or older.
@@ -293,65 +276,42 @@ export class RunnerLocalModelsImport {
       );
     }
 
-    const commandId = this.context.createId();
-    const expiresAt = new Date(this.context.now() + timeoutMs).toISOString();
-    const envelope = parseAgentToDaemonEnvelope({
-      type: "execute",
+    const outcome = await sendAwaitedRunnerCommand<
+      LocalModelsImportOutcome,
+      ImportWaiter
+    >({
+      commandId: this.context.createId(),
+      connection,
+      command,
       kind: "local_models_import",
-      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
-      command_id: commandId,
-      runner_id: command.computerId,
-      tenant_id: command.tenantId,
-      owner_actor_id: command.ownerActorId,
-      connection_epoch: connection.connectionEpoch,
-      expires_at: expiresAt,
-      action,
-      ...fields,
-    });
-
-    const outcome = await new Promise<LocalModelsImportOutcome>(
-      (resolve, reject) => {
-        let settled = false;
-        const finish = (callback: () => void) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          command.signal?.removeEventListener("abort", onAbort);
-          this.#waiters.delete(commandId);
-          callback();
-        };
-        const onAbort = () => {
-          finish(() => reject(command.signal?.reason));
-        };
-        const timer = setTimeout(() => {
-          finish(() =>
-            reject(
-              new LocalModelImportError(
-                "LOCAL_IMPORT_TIMEOUT",
-                "Local Computer did not answer the local model import command in time",
-                true,
-              ),
-            ),
-          );
-        }, timeoutMs);
-        command.signal?.addEventListener("abort", onAbort, { once: true });
-        this.#waiters.set(commandId, {
-          connection,
-          tenantId: command.tenantId,
-          ownerActorId: command.ownerActorId,
-          action,
-          resolve: (value) => finish(() => resolve(value)),
-          reject: (error) => finish(() => reject(error)),
-        });
-        Promise.resolve(connection.peer.send(envelope)).catch((error) => {
-          finish(() =>
-            reject(
-              error instanceof Error ? new LocalComputerOfflineError() : error,
-            ),
-          );
-        });
+      fields: { action, ...fields },
+      expiresAt: new Date(this.context.now() + timeoutMs).toISOString(),
+      timeoutMs,
+      timeoutError: () =>
+        new LocalModelImportError(
+          "LOCAL_IMPORT_TIMEOUT",
+          "Local Computer did not answer the local model import command in time",
+          true,
+        ),
+      waiters: this.#waiters,
+      makeWaiter: (resolve, reject) => ({
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        action,
+        resolve,
+        reject,
+      }),
+      send: async (envelope) => {
+        try {
+          await connection.peer.send(envelope);
+        } catch (error) {
+          throw error instanceof Error
+            ? new LocalComputerOfflineError()
+            : error;
+        }
       },
-    );
+    });
 
     if (outcome.outcome === "failed") {
       throw new LocalModelImportError(
