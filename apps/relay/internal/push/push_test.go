@@ -50,10 +50,15 @@ func newService(t *testing.T, now *time.Time) (*Service, *fakeExpo, *httptest.Se
 	return service, expo, server
 }
 
-func post(t *testing.T, server *httptest.Server, path string, body any) (int, map[string]any) {
+func requestJSON(t *testing.T, method string, server *httptest.Server, path string, body any) (int, map[string]any) {
 	t.Helper()
 	encoded, _ := json.Marshal(body)
-	response, err := http.Post(server.URL+path, "application/json", bytes.NewReader(encoded))
+	req, err := http.NewRequest(method, server.URL+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +68,28 @@ func post(t *testing.T, server *httptest.Server, path string, body any) (int, ma
 	return response.StatusCode, out
 }
 
-func grantFor(t *testing.T, server *httptest.Server) string {
+func post(t *testing.T, server *httptest.Server, path string, body any) (int, map[string]any) {
 	t.Helper()
-	status, body := post(t, server, "/v1/push/grants", map[string]string{"expo_token": token, "host_id": host})
+	return requestJSON(t, http.MethodPost, server, path, body)
+}
+
+func put(t *testing.T, server *httptest.Server, path string, body any) (int, map[string]any) {
+	t.Helper()
+	return requestJSON(t, http.MethodPut, server, path, body)
+}
+
+func grantForTokenHost(t *testing.T, server *httptest.Server, expoTok, hostID string) string {
+	t.Helper()
+	status, body := post(t, server, "/v1/push/grants", map[string]string{"expo_token": expoTok, "host_id": hostID})
 	if status != 200 {
 		t.Fatalf("grant status %d %v", status, body)
 	}
 	return body["grant"].(string)
+}
+
+func grantFor(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	return grantForTokenHost(t, server, token, host)
 }
 
 func send(t *testing.T, server *httptest.Server, grant, kind, hostID string) (int, map[string]any) {
@@ -326,5 +346,188 @@ func TestEncryptedPreviewCiphertextPassthroughAndValidation(t *testing.T) {
 	}
 	if len(expo.requests) != before {
 		t.Fatalf("invalid ciphertexts reached expo: %d -> %d", before, len(expo.requests))
+	}
+}
+
+func errorCode(body map[string]any) string {
+	errObj, _ := body["error"].(map[string]any)
+	code, _ := errObj["code"].(string)
+	return code
+}
+
+func TestSingleActiveHostPerDeviceSupersedesPreviousHost(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	_, expo, server := newService(t, &now)
+	otherHost := "fedcba9876543210fedcba9876543210"
+	otherToken := "ExponentPushToken[zzzzzzzzzzzzzzzz]"
+
+	grantA := grantForTokenHost(t, server, token, host)
+	grantOtherPhoneA := grantForTokenHost(t, server, otherToken, host)
+	if status, _ := send(t, server, grantA, "message", host); status != http.StatusAccepted {
+		t.Fatalf("initial hostA send = %d, want 202", status)
+	}
+
+	// Switching the phone to otherHost issues a new grant and supersedes host.
+	grantB := grantForTokenHost(t, server, token, otherHost)
+	beforeRejected := len(expo.requests)
+	for range 3 {
+		status, body := send(t, server, grantA, "message", host)
+		if status != http.StatusGone || errorCode(body) != "GRANT_SUPERSEDED" {
+			t.Fatalf("superseded hostA send = %d %v, want 410 GRANT_SUPERSEDED", status, body)
+		}
+	}
+	if len(expo.requests) != beforeRejected {
+		t.Fatalf("superseded sends reached expo: %d -> %d", beforeRejected, len(expo.requests))
+	}
+
+	// Another phone paired to hostA is unaffected.
+	if status, _ := send(t, server, grantOtherPhoneA, "message", host); status != http.StatusAccepted {
+		t.Fatalf("other phone on hostA send = %d, want 202", status)
+	}
+
+	// Rejected sends from hostA must not consume the device's per-minute quota
+	// for the newly active hostB (1 send already happened on hostA earlier).
+	for i := range PerDevicePerMinute - 1 {
+		if status, _ := send(t, server, grantB, "decision", otherHost); status != http.StatusAccepted {
+			t.Fatalf("active hostB send %d = %d, want 202", i, status)
+		}
+	}
+	if status, _ := send(t, server, grantB, "decision", otherHost); status != http.StatusTooManyRequests {
+		t.Fatalf("hostB over quota = %d, want 429", status)
+	}
+	// Even when the device is at quota, a superseded host still gets 410 so it
+	// drops its stale grant instead of retrying.
+	if status, body := send(t, server, grantA, "decision", host); status != http.StatusGone || errorCode(body) != "GRANT_SUPERSEDED" {
+		t.Fatalf("superseded hostA at quota = %d %v, want 410 GRANT_SUPERSEDED", status, body)
+	}
+
+	// Switching back to hostA re-enables hostA and supersedes hostB.
+	now = now.Add(time.Minute)
+	grantAReturn := grantForTokenHost(t, server, token, host)
+	if status, _ := send(t, server, grantAReturn, "message", host); status != http.StatusAccepted {
+		t.Fatalf("returned hostA send = %d, want 202", status)
+	}
+	if status, body := send(t, server, grantB, "message", otherHost); status != http.StatusGone || errorCode(body) != "GRANT_SUPERSEDED" {
+		t.Fatalf("superseded hostB send = %d %v, want 410 GRANT_SUPERSEDED", status, body)
+	}
+}
+
+func TestPutActiveHostSwitchesClearsAndValidates(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	_, expo, server := newService(t, &now)
+	otherHost := "fedcba9876543210fedcba9876543210"
+
+	grantA := grantForTokenHost(t, server, token, host)
+
+	// Switch to offline otherHost via PUT /v1/push/active-host: hostA is
+	// immediately rejected with 410 GRANT_SUPERSEDED without issuing a grant.
+	if status, _ := put(t, server, "/v1/push/active-host", map[string]string{
+		"expo_token": token,
+		"host_id":    otherHost,
+	}); status != http.StatusNoContent {
+		t.Fatalf("put active-host switch = %d, want 204", status)
+	}
+	if status, body := send(t, server, grantA, "message", host); status != http.StatusGone || errorCode(body) != "GRANT_SUPERSEDED" {
+		t.Fatalf("hostA after active-host switch = %d %v, want 410 GRANT_SUPERSEDED", status, body)
+	}
+
+	// Switch back to hostA via PUT /v1/push/active-host: existing unexpired
+	// grantA works again.
+	if status, _ := put(t, server, "/v1/push/active-host", map[string]string{
+		"expo_token": token,
+		"host_id":    host,
+	}); status != http.StatusNoContent {
+		t.Fatalf("put active-host restore = %d, want 204", status)
+	}
+	if status, _ := send(t, server, grantA, "message", host); status != http.StatusAccepted {
+		t.Fatalf("hostA after active-host restore = %d, want 202", status)
+	}
+
+	// Malformed requests return 400 and must not clobber the active host.
+	for _, bad := range []map[string]any{
+		{"expo_token": "not-a-token", "host_id": host},
+		{"expo_token": token},
+		{"expo_token": token, "host_id": nil},
+		{"expo_token": token, "host_id": "short"},
+		{"expo_token": token, "host_id": strings.ToUpper(host)},
+	} {
+		if status, _ := put(t, server, "/v1/push/active-host", bad); status != http.StatusBadRequest {
+			t.Fatalf("bad active-host payload %v = %d, want 400", bad, status)
+		}
+	}
+	if status, _ := send(t, server, grantA, "message", host); status != http.StatusAccepted {
+		t.Fatalf("hostA after invalid PUTs = %d, want 202", status)
+	}
+
+	// Empty host_id explicitly clears the active host (push disabled / last
+	// computer unpaired offline): all hosts get 410 GRANT_SUPERSEDED.
+	if status, _ := put(t, server, "/v1/push/active-host", map[string]string{
+		"expo_token": token,
+		"host_id":    "",
+	}); status != http.StatusNoContent {
+		t.Fatalf("put active-host clear = %d, want 204", status)
+	}
+	before := len(expo.requests)
+	if status, body := send(t, server, grantA, "decision", host); status != http.StatusGone || errorCode(body) != "GRANT_SUPERSEDED" {
+		t.Fatalf("hostA after active-host clear = %d %v, want 410 GRANT_SUPERSEDED", status, body)
+	}
+	if len(expo.requests) != before {
+		t.Fatalf("cleared device still delivered to expo: %d -> %d", before, len(expo.requests))
+	}
+}
+
+func TestPutActiveHostRateLimitAndColdStartCompatibility(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	svc, _, server := newService(t, &now)
+
+	// A valid grant sealed before a Relay restart (cold start with empty
+	// activeHosts) must still be accepted.
+	preRestartGrant, err := svc.seal(sealedGrant{
+		Token:     token,
+		HostID:    host,
+		ExpiresAt: now.Add(GrantLifetime).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := send(t, server, preRestartGrant, "message", host); status != http.StatusAccepted {
+		t.Fatalf("cold-start grant send = %d, want 202", status)
+	}
+
+	// Expired activeHosts entries are pruned and do not linger.
+	if status, _ := put(t, server, "/v1/push/active-host", map[string]string{
+		"expo_token": token,
+		"host_id":    "",
+	}); status != http.StatusNoContent {
+		t.Fatalf("put clear = %d, want 204", status)
+	}
+	now = now.Add(GrantLifetime + time.Minute)
+	freshGrant, err := svc.seal(sealedGrant{
+		Token:     token,
+		HostID:    host,
+		ExpiresAt: now.Add(GrantLifetime).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := send(t, server, freshGrant, "message", host); status != http.StatusAccepted {
+		t.Fatalf("send after stale activeHost entry expired = %d, want 202", status)
+	}
+
+	// PUT /v1/push/active-host enforces GrantsPerMinute per client address.
+	now = now.Add(time.Minute)
+	for i := range GrantsPerMinute {
+		if status, _ := put(t, server, "/v1/push/active-host", map[string]string{
+			"expo_token": token,
+			"host_id":    host,
+		}); status != http.StatusNoContent {
+			t.Fatalf("active-host call %d = %d, want 204", i, status)
+		}
+	}
+	if status, body := put(t, server, "/v1/push/active-host", map[string]string{
+		"expo_token": token,
+		"host_id":    host,
+	}); status != http.StatusTooManyRequests || errorCode(body) != "RATE_LIMITED" {
+		t.Fatalf("active-host over rate limit = %d %v, want 429 RATE_LIMITED", status, body)
 	}
 }
