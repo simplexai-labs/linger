@@ -175,8 +175,9 @@ polling for an owner response:
 The next pair call carries the chosen option value or trimmed input (up to
 512 bytes) in the existing `verify_code` field. The host restricts replies
 to the pending action. The plugin must bind option values to the exact
-request and recheck authorization before acting. Never echo or persist input
-secrets. Keep pending messages local until the owner approves.
+request and recheck authorization before acting. Never echo an input secret.
+Save only a credential that the plugin needs after a restart, never a one-time
+code. Keep pending messages local until the owner approves.
 Only `paired` with a non-empty `peer` creates a local binding. `peer` is the only
 account whose messages Another Me accepts. If Another Me uses an account of its
 own, return its name or number in `account`, up to 192 bytes. Settings shows both.
