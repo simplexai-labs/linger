@@ -907,7 +907,7 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
         ),
       ).toBe(true);
     }
-    expect(wf.jobs.release.needs).toEqual(
+    expect(wf.jobs["stage-release"].needs).toEqual(
       expect.arrayContaining([
         "prepare",
         "build",
@@ -920,6 +920,42 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
         "build-bundle-backend",
         "build-bundle-node-native-deps",
       ]),
+    );
+    expect(wf.jobs["stage-release"].steps).toContainEqual(
+      expect.objectContaining({
+        id: "staged-release",
+        uses: expect.stringMatching(/^actions\/upload-artifact@/),
+        with: expect.objectContaining({
+          name: "staged-desktop-release-${{ github.run_attempt }}",
+          path: "release/",
+        }),
+      }),
+    );
+    expect(wf.jobs["stage-release"].outputs.staged_artifact_id).toBe(
+      "${{ steps.staged-release.outputs.artifact-id }}",
+    );
+    expect(wf.jobs["stage-release"].steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/upload-artifact@/),
+        with: expect.objectContaining({
+          name: "staged-desktop-release-checksums-${{ github.run_attempt }}",
+          path: "release/SHA256SUMS.txt",
+        }),
+      }),
+    );
+    expect(wf.jobs.release.needs).toContain("stage-release");
+    expect(wf.jobs.release.steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/download-artifact@/),
+        with: expect.objectContaining({
+          "artifact-ids":
+            "${{ needs.stage-release.outputs.staged_artifact_id }}",
+          path: "release",
+        }),
+      }),
+    );
+    expect(JSON.stringify(wf.jobs.release.steps)).not.toContain(
+      "assemble-manifest",
     );
   });
 

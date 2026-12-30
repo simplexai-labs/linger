@@ -70,8 +70,11 @@ monotonic sequence:
 - **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2
   transition releases after switching `stable` clients to
   `releases/latest/download/app-manifest.json`, pass `--sync-channel-stable` to
-  `scripts/ci/desktop-release.sh publish desktop-vX.Y.Z` so the temporary
+  `scripts/ci/desktop-release.sh publish` so the temporary
   `channel-stable` pointer is refreshed after the draft release goes live.
+  If that step fails after the stable draft goes live, rerun the same command
+  with its original checksum receipt. The explicit sync can repair the
+  pointer while that version is GitHub's latest stable release.
 - **Never tag or publish QA builds**: Private test packages must use
   `workflow_dispatch` on `desktop-release.yml` with `publish=false` (artifacts
   only; no Git tag, no GitHub Release, and no `2+1` bundle publish).
@@ -87,17 +90,26 @@ In a checkout of simplexai-labs/linger:
 git tag desktop-v0.16.36
 git push origin desktop-v0.16.36
 
-# 2. Once Desktop release finishes, attach release notes and publish as latest
-scripts/ci/desktop-release.sh publish desktop-v0.16.36 --notes-file notes.md
+# 2. Download the checksum receipt from the run and attempt that created the draft
+gh run download "$RUN_ID" --repo "$SOURCE_REPO" \
+  --name "staged-desktop-release-checksums-$RUN_ATTEMPT" --dir "$RECEIPT_DIR"
+
+# 3. Attach release notes and publish as latest
+scripts/ci/desktop-release.sh publish desktop-v0.16.36 \
+  --staged-checksums "$RECEIPT_DIR/SHA256SUMS.txt" --notes-file notes.md
 ```
 
 - The tag is `desktop-v<major>.<minor>.<patch>`, optionally with a suffix such
   as `-rc.1`, beside the `cli-v<version>` tags of the CLI. A version with a
   hyphen is published immediately as a GitHub prerelease whose notes start with
   **Prerelease**; a stable version is created as a draft release until
-  `scripts/ci/desktop-release.sh publish` validates the uploaded assets,
-  attaches the release notes, marks it as the latest release, and cleans up
-  matching `desktop-v<version>-rc.*` prereleases and tags.
+  `scripts/ci/desktop-release.sh publish` checks the staged asset set and every
+  SHA-256 against GitHub's uploaded assets before attaching the release notes,
+  marking it latest, and cleaning up matching `desktop-v<version>-rc.*`
+  prereleases and tags. Official releases also need both signed update
+  manifests. Use the checksum receipt from the original CI staging attempt
+  that created the draft. Its SHA-256 appears in the draft notes. Keep a copy
+  if verification will outlast the artifact retention period.
 - While the desktop app is in Beta, GitHub Releases carry `(Beta)` in the title
   (`Linger Desktop <version> (Beta)`) and `notes.md` should open with a short
   Beta notice to set expectations for new users. Keep stable releases
@@ -132,11 +144,10 @@ before building the DMG and then sign, notarize, and staple the DMG in a second
 Apple submission (overlapping `.app.tar.gz` creation with DMG packaging so both
 the DMG and the nested app work offline without CloudKit lookup), record
 per-target SHA-256 handoff files (`macos-arm64.sha256`, `linux-x64.sha256`, and
-`windows-setup.sha256`), and upload each release file once as an uncompressed
-workflow artifact for 14 days (under its exact filename, such as the `.dmg`,
-the `-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
-directly and the smoke jobs and `release` consume the same artifact without
-duplicate uploads.
+`windows-setup.sha256`), and upload each platform output as an uncompressed
+workflow artifact for 14 days under its exact filename (such as the `.dmg`,
+the `-setup.exe`, or the Linux `.tar.gz`). Testers can download an installer
+directly. The smoke jobs and `stage-release` consume those same outputs.
 
 Before `release` publishes anything, three deterministic, credential-free
 packaged smoke jobs verify every target (and also run on `publish=false` manual
@@ -188,12 +199,22 @@ bundle build to pass, downloads every `Linger-<version>-*` artifact plus
 all three handoff digest files with `sha256sum -c` before removing them, signs
 both the legacy Schema 2 `manifest.json` and the unified Schema 3
 `app-manifest.json` (with embedded `shell.packages` and changed `2+1`
-`.tar.zst` bundles; skipped cleanly on forks without `DESKTOP_UPDATE_KEY_PEM`),
-writes `SHA256SUMS.txt`, and creates ONE unified GitHub Release (as a draft for
-stable tags or published prerelease for hyphenated tags; reruns upload files to
-an existing release with `--clobber`). A manual run creates a release only with
-`publish` set, and a `publish=false` run skips `2+1` bundle jobs while still
-executing all three smoke jobs.
+`.tar.zst` bundles; skipped cleanly on forks without `DESKTOP_UPDATE_KEY_PEM`).
+`stage-release` records `build-identity.json` and `SHA256SUMS.txt` and saves
+the assembled files to the attempt's immutable `staged-desktop-release-<attempt>`
+artifact. It also saves the small checksum receipt separately. The
+`release` job downloads the exact artifact by ID and creates a unified GitHub Release as
+a draft for stable tags or a published prerelease for hyphenated tags.
+To retry the upload, rerun the `release` job or its failed attempt while the
+artifact is retained. An independent build can generate different bytes.
+A stable tag retry verifies the files already present against GitHub's recorded
+SHA-256 digests. A complete match succeeds without uploading. An interrupted
+draft with the same staging receipt can upload only missing files, then checks
+the completed asset set. Missing digests, extra assets, and different bytes
+fail. Public stable releases are immutable. Prereleases can still replace
+assets.
+A manual run creates a release only with `publish` set, and a `publish=false`
+run skips `2+1` bundle jobs while still executing all three smoke jobs.
 
 The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
 
@@ -350,9 +371,9 @@ cd apps/desktop && python3 packaging/mac/sign_native_archives.py --developer-id 
    From another repository, also set `LINGER_RELEASE_TOKEN` there and push
    the tags to that repository instead.
 
-3. Check the draft release page, download each file and compare it with
-   `SHA256SUMS.txt`, then publish the stable release with its notes:
-   `scripts/ci/desktop-release.sh publish desktop-v0.16.36 --notes-file notes.md`
+3. Check the draft release page and compare each file with the checksum
+   receipt from that CI staging attempt, then publish the stable release
+   with its notes and the receipt as shown above.
    (this also deletes matching `desktop-v0.16.36-rc.*` prereleases and tags; a
    standalone test prerelease can still be removed with
    `gh release delete desktop-v0.16.36-rc.1 --repo simplexai-labs/linger --cleanup-tag`).
@@ -421,7 +442,14 @@ linked; verify the file bytes and Agent logs separately with
 | `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
 | `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
 | `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `Linger-<version>-macos-packaging-image.json`                      | Exact Docker image ID used to assemble the macOS DMG, registry digests when available, and the pinned libdmg-hfsplus source revision                                                               |
+| `build-identity.json`                                              | CI source repository and commit, asset SHA-256 digests, and the verified localmodels manifest identity when a build-time override was used                                                         |
 | `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
+
+For support or acceptance records, look up the platform's exact package filename
+and archive digest in `build-identity.json`. The source commit identifies the
+checked-in dependency pins and the lockfile. The optional localmodels override
+records the dependency version and signed manifest digest used for that build.
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in
@@ -930,5 +958,5 @@ gh workflow run app-release.yml --ref main \
   source of truth for both client release-note feeds (`changelog.json`, built
   into `desktop-release.yml`, `app-release.yml`, and desktop offline snapshots)
   and GitHub Release Markdown notes (`scripts/ci/changelog.mjs render-notes`).
-  Running `scripts/ci/desktop-release.sh publish desktop-v<version>` without
+  Running `scripts/ci/desktop-release.sh publish` without
   `--notes-file` renders the release notes directly from that catalog.
