@@ -108,7 +108,7 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	})
 	switch status {
 	case http.StatusOK:
-		a.prepareLiveViewportResponse(result)
+		a.prepareLiveViewportResponse(ctx, runs[0].TenantID, result)
 		c.JSON(http.StatusOK, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid live viewport request")
@@ -121,7 +121,7 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	}
 }
 
-func (a *App) prepareLiveViewportResponse(result *httpapi.LiveViewportResponse) {
+func (a *App) prepareLiveViewportResponse(ctx context.Context, tenantID string, result *httpapi.LiveViewportResponse) {
 	if result == nil {
 		return
 	}
@@ -130,6 +130,11 @@ func (a *App) prepareLiveViewportResponse(result *httpapi.LiveViewportResponse) 
 			result.Viewports = []httpapi.LiveViewportState{*result.Viewport}
 		} else {
 			result.Viewports = []httpapi.LiveViewportState{}
+		}
+	}
+	for i := range result.Viewports {
+		if result.Viewports[i].Takeover != nil {
+			a.attachTakeoverDecisionID(ctx, tenantID, result.Viewports[i].Takeover)
 		}
 	}
 	if len(result.Viewports) > 0 {

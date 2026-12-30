@@ -135,13 +135,16 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 	}
 	now := time.Now()
 	if h.ctx.Err() != nil || !now.Before(h.expires) {
-		h.finish("expired")
+		b.finishHandoffLocked(h, "expired", false)
 		return nil, nil
 	}
 	wasControlled := h.status == "controlled"
 	h.releaseInactive(now)
 	if wasControlled && h.status == "pending" {
 		b.notifyPending()
+		b.notifyLifecycleLocked()
+	} else if wasControlled && h.status == "lost" {
+		b.recordEndedLocked(h, false)
 	}
 	if h.status != "pending" && h.status != "controlled" {
 		return nil, nil
@@ -204,7 +207,7 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 			PauseBudgetRemainingSec: remainingSec,
 			CanPause:                false,
 			CanObserveFrame:         false,
-			CanTakeover:             true,
+			CanTakeover:             h.allowsInteractiveControl(),
 			Takeover:                takeover,
 		}, h
 	}

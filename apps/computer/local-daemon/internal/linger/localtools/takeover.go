@@ -13,7 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,11 +27,14 @@ import (
 // Computer whose owner enabled the private mobile browser channel.
 const TakeoverGuide = "Paired phone mode: ui.humanPage(homeURL) can open a single isolated Agent Chrome tab for phone assistance. Use the returned web refs with v.type, v.click and v.press. On sign-in walls, login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha. Never solve checks, share codes or ask for a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, continue there and check actual results after submission. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
 
+var takeoverAwaitTickNanos atomic.Int64
+
 const (
-	phoneWaitLimit       = 12 * time.Hour
-	phoneIdleLimit       = 5 * time.Minute
-	phoneConnectionLimit = 15 * time.Second
-	takeoverCoverTimeout = 2500 * time.Millisecond
+	phoneWaitLimit          = 12 * time.Hour
+	phoneIdleLimit          = 5 * time.Minute
+	phoneConnectionLimit    = 15 * time.Second
+	takeoverCoverTimeout    = 2500 * time.Millisecond
+	maxTakeoverEndedHistory = 64
 )
 
 func phoneChallenge(args json.RawMessage) bool {
@@ -46,6 +52,9 @@ type takeoverBridge struct {
 	reserving                bool
 	current                  *handoff
 	pending                  chan struct{}
+	lifecycleSeq             uint64
+	lifecycleCh              chan struct{}
+	ended                    []takeoverEndedEvent
 	beforeUserChromeHoldWait func()
 }
 
@@ -72,6 +81,47 @@ type takeoverCoverRequest struct {
 	ID          string        `json:"id"`
 	Runs        []takeoverRun `json:"runs"`
 	IfNoneMatch string        `json:"ifNoneMatch,omitempty"`
+}
+
+type takeoverDecisionSettleRequest struct {
+	ID     string `json:"id"`
+	RunID  string `json:"runId"`
+	Action string `json:"action"`
+}
+
+type takeoverDecisionStatusRequest struct {
+	ID    string `json:"id"`
+	RunID string `json:"runId,omitempty"`
+}
+
+type takeoverLifecycleActive struct {
+	ID          string    `json:"id"`
+	RunID       string    `json:"runId"`
+	Origin      string    `json:"origin,omitempty"`
+	Kind        string    `json:"kind"`
+	Source      string    `json:"source"`
+	AppName     string    `json:"appName"`
+	BundleID    string    `json:"bundleId,omitempty"`
+	SessionID   string    `json:"sessionId,omitempty"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Status      string    `json:"status"`
+	CanTakeover bool      `json:"canTakeover"`
+	HasCover    bool      `json:"hasCover"`
+}
+
+type takeoverEndedEvent struct {
+	Sequence      uint64 `json:"sequence,omitempty"`
+	ID            string `json:"id"`
+	RunID         string `json:"runId"`
+	Status        string `json:"status"`
+	StoppedByUser bool   `json:"stoppedByUser,omitempty"`
+}
+
+type takeoverLifecycleSnapshot struct {
+	Sequence    uint64                   `json:"sequence"`
+	Active      *takeoverLifecycleActive `json:"active,omitempty"`
+	Ended       *takeoverEndedEvent      `json:"ended,omitempty"`
+	EndedEvents []takeoverEndedEvent     `json:"endedEvents,omitempty"`
 }
 
 type handoffPage interface {
@@ -108,6 +158,8 @@ type handoff struct {
 	appName                  string
 	bundleID                 string
 	source                   string
+	nonInteractive           bool
+	validateFn               func(context.Context) error
 	coverJPEG                []byte
 	coverWidth               int
 	coverHeight              int
@@ -121,11 +173,23 @@ func (h *handoff) effectiveSource() string {
 	return liveViewportSourceAgentBrowser
 }
 
+func (h *handoff) allowsInteractiveControl() bool {
+	return h != nil && !h.nonInteractive
+}
 func (h *handoff) validate(ctx context.Context) error {
-	if h == nil || h.page == nil {
+	if h == nil {
 		return errTakeoverPageLost
 	}
-	return h.page.validate(ctx)
+	if h.page != nil {
+		return h.page.validate(ctx)
+	}
+	if h.validateFn != nil {
+		return h.validateFn(ctx)
+	}
+	if h.allowsInteractiveControl() {
+		return errTakeoverPageLost
+	}
+	return nil
 }
 
 func startTakeover(path, secret string) (*takeoverBridge, error) {
@@ -162,6 +226,57 @@ func startTakeover(path, secret string) (*takeoverBridge, error) {
 	return b, nil
 }
 
+func (b *takeoverBridge) wakeLifecycleLocked() {
+	if b.lifecycleCh != nil {
+		close(b.lifecycleCh)
+		b.lifecycleCh = nil
+	}
+}
+
+func (b *takeoverBridge) notifyLifecycleLocked() {
+	b.lifecycleSeq++
+	b.wakeLifecycleLocked()
+}
+
+func (b *takeoverBridge) recordEndedLocked(h *handoff, stoppedByUser bool) {
+	if h == nil {
+		return
+	}
+	b.lifecycleSeq++
+	ev := takeoverEndedEvent{
+		Sequence:      b.lifecycleSeq,
+		ID:            h.id,
+		RunID:         h.run.RunID,
+		Status:        h.status,
+		StoppedByUser: stoppedByUser,
+	}
+	b.ended = append(b.ended, ev)
+	if len(b.ended) > maxTakeoverEndedHistory {
+		b.ended = append([]takeoverEndedEvent(nil), b.ended[len(b.ended)-maxTakeoverEndedHistory:]...)
+	}
+	b.wakeLifecycleLocked()
+}
+
+func (b *takeoverBridge) findEndedLocked(id string) (takeoverEndedEvent, bool) {
+	for i := len(b.ended) - 1; i >= 0; i-- {
+		if b.ended[i].ID == id {
+			return b.ended[i], true
+		}
+	}
+	return takeoverEndedEvent{}, false
+}
+
+func (b *takeoverBridge) finishHandoffLocked(h *handoff, state string, stoppedByUser bool) {
+	if h == nil {
+		return
+	}
+	wasActive := h.status == "pending" || h.status == "controlled"
+	h.finish(state)
+	if wasActive && h.status != "pending" && h.status != "controlled" {
+		b.recordEndedLocked(h, stoppedByUser)
+	}
+}
+
 func (b *takeoverBridge) revoke() {
 	if b == nil {
 		return
@@ -169,7 +284,7 @@ func (b *takeoverBridge) revoke() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.current != nil {
-		b.current.finish("cancelled")
+		b.finishHandoffLocked(b.current, "cancelled", true)
 	}
 }
 
@@ -180,6 +295,7 @@ func (h *handoff) finish(state string) {
 	h.status = state
 	h.clear()
 	h.page = nil
+	h.validateFn = nil
 	close(h.done)
 }
 func (h *handoff) clear() {
@@ -190,6 +306,17 @@ func (h *handoff) clear() {
 	h.lease, h.phone, h.session = "", "", ""
 	h.focus = ""
 	h.ready = false
+}
+
+func (b *takeoverBridge) revalidatePending() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.current; h != nil && h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
+		b.finishHandoffLocked(h, "lost", false)
+	}
 }
 
 func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (json.RawMessage, bool) {
@@ -213,6 +340,9 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	}
 	if time.Until(expires) < 10*time.Second {
 		return nil, false
+	}
+	if op.isUserChromeBlockerEligible() {
+		return op.offerUserChromeBlocker(wait, check.Kind, check.URL, run, expires)
 	}
 	pinCtx, cancel := context.WithTimeout(wait, 15*time.Second)
 	desktop, release, err := op.manager.holdLane(pinCtx, desktopLane)
@@ -321,14 +451,15 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	b.reserving = false
 	published = true
 	b.notifyPending()
+	b.notifyLifecycleLocked()
 	b.mu.Unlock()
 	var browserDone <-chan struct{}
 	if op.nativeBrowser != nil {
 		browserDone = op.nativeBrowser.done
 	}
-	b.await(op.ctx, h, browserDone)
+	stoppedByUser := b.await(op.ctx, h, browserDone)
 	b.mu.Lock()
-	h.finish("expired")
+	b.finishHandoffLocked(h, "expired", stoppedByUser)
 	state := h.status
 	b.mu.Unlock()
 	text := "Browser takeover ended without a confirmed return. Stop here. Do not inspect, reopen or act on this page."
@@ -348,41 +479,54 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 }
 
 // A disconnected phone relinquishes control even if no other client polls.
-func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDone <-chan struct{}) {
+// Reports true when the enclosing Operation context was cancelled.
+func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDone <-chan struct{}) bool {
 	timer := time.NewTimer(time.Until(h.expires))
 	defer timer.Stop()
 	beat, _ := h.ctx.Value(responseHeartbeatKey{}).(func() error)
 	lastBeat := time.Now()
-	tick := time.NewTicker(5 * time.Second)
+	tickInterval := time.Duration(takeoverAwaitTickNanos.Load())
+	if tickInterval <= 0 {
+		tickInterval = 5 * time.Second
+	}
+	tick := time.NewTicker(tickInterval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-h.done:
-			return
+			return false
 		case <-timer.C:
-			return
+			return false
 		case <-h.ctx.Done():
-			return
+			return operation.Err() != nil
 		case <-operation.Done():
-			return
+			return true
 		case <-browserDone:
 			b.mu.Lock()
-			h.finish("lost")
+			b.finishHandoffLocked(h, "lost", false)
 			b.mu.Unlock()
-			return
+			return false
 		case now := <-tick.C:
 			if beat != nil && now.Sub(lastBeat) >= 15*time.Second {
 				if beat() != nil {
-					return
+					return false
 				}
 				lastBeat = now
 			}
 			b.mu.Lock()
 			if h.status == "controlled" {
 				h.releaseInactive(now)
-				if h.status == "pending" {
+				switch h.status {
+				case "pending":
 					b.notifyPending()
+					b.notifyLifecycleLocked()
+				case "lost":
+					b.recordEndedLocked(h, false)
 				}
+			} else if h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
+				b.finishHandoffLocked(h, "lost", false)
+				b.mu.Unlock()
+				return false
 			}
 			b.mu.Unlock()
 		}
@@ -471,6 +615,24 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(notice)
 		return
 	}
+	if r.Method == http.MethodGet && (r.URL.Path == "/browser-takeover/lifecycle" || r.URL.Path == "/browser-takeover/lifecycle/wait") {
+		rawPrev := strings.TrimSpace(r.Header.Get("X-Previous-Sequence"))
+		prevSeq, parseErr := strconv.ParseUint(rawPrev, 10, 64)
+		hasPrev := rawPrev != "" && parseErr == nil
+		if r.URL.Path == "/browser-takeover/lifecycle/wait" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(70 * time.Second))
+			b.waitLifecycle(r.Context(), prevSeq, hasPrev)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		b.mu.Lock()
+		snap := b.lifecycleSnapshotLocked(prevSeq, hasPrev)
+		b.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(snap)
+		return
+	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
 		case "/live-viewport":
@@ -484,6 +646,12 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/browser-takeover/cover":
 			b.serveTakeoverCover(w, r)
+			return
+		case "/browser-takeover/decision-settle":
+			b.serveDecisionSettle(w, r)
+			return
+		case "/browser-takeover/decision-status":
+			b.serveDecisionStatus(w, r)
 			return
 		}
 	}
@@ -515,10 +683,15 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 			run.TaskID = ""
 			run.AgentActorID = ""
 			if run == h.run {
+				wasActive := h.status == "pending" || h.status == "controlled"
 				wasControlled := h.status == "controlled"
 				result, code := h.apply(ctx, req, task)
 				if wasControlled && h.status == "pending" {
 					b.notifyPending()
+					b.notifyLifecycleLocked()
+				}
+				if wasActive && h.status != "pending" && h.status != "controlled" {
+					b.recordEndedLocked(h, false)
 				}
 				return result, code
 			}
@@ -538,6 +711,9 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	h.releaseInactive(now)
 	c := r.Command
 	if c == nil {
+		if !h.allowsInteractiveControl() {
+			return map[string]any{"takeover": nil}, 200
+		}
 		state := map[string]any{
 			"id":        h.id,
 			"kind":      h.kind,
@@ -553,7 +729,7 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 		}
 		return map[string]any{"takeover": state}, 200
 	}
-	if r.ID != h.id || h.page == nil {
+	if r.ID != h.id || (h.allowsInteractiveControl() && h.page == nil) {
 		return nil, 410
 	}
 	if ctx.Err() != nil {
@@ -568,6 +744,9 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	work, cancel := context.WithDeadline(h.ctx, deadline)
 	defer cancel()
 	if c.Action == "claim" {
+		if !h.allowsInteractiveControl() {
+			return nil, 409
+		}
 		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
 			return nil, 409
 		}

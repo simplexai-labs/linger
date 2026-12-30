@@ -60,7 +60,16 @@ export function createRoomCardDecisionController({
         return message;
       }
 
-      assertDecisionResult(message, tenantId, roomId, action);
+      assertDecisionIdentity(message, tenantId, roomId, action);
+      if (message.card!.version <= action.expectedVersion) {
+        invalidDecisionResult();
+      }
+      if (!isTargetDecisionState(message, action)) {
+        if (isSettledBrowserTakeoverCard(message)) {
+          await onResolved(message);
+        }
+        invalidDecisionResult();
+      }
       await onResolved(message);
       return message;
     },
@@ -89,23 +98,17 @@ export async function readDecisionMessage(
   return message;
 }
 
-function assertDecisionResult(
-  message: TeamHubMessage,
-  tenantId: string,
-  roomId: string,
-  action: RoomCardDecision,
-) {
-  assertDecisionIdentity(message, tenantId, roomId, action);
-  if (
-    message.card!.version <= action.expectedVersion ||
-    !isTargetDecisionState(message, action)
-  ) {
-    invalidDecisionResult();
-  }
+function isSettledBrowserTakeoverCard(message: TeamHubMessage): boolean {
+  const card = message.card;
+  return (
+    card?.kind === "browser_takeover" &&
+    (card.status === "answered" || card.status === "expired")
+  );
 }
 
 /** Whether the card shows this answer: an approval names its decision (a
- * connection authorization also its Connection), a denial its status. */
+ * connection authorization also its Connection), a denial its status, and a
+ * `browser_takeover` settlement its matching `done` / `skipped` decision. */
 function isTargetDecisionState(
   message: TeamHubMessage,
   action: RoomCardDecision,
@@ -118,6 +121,14 @@ function isTargetDecisionState(
       (card.answer.connection_id ?? undefined) === action.connectionId
     );
   if (action.decision === "deny") return card.status === "denied";
+  if (
+    card.kind === "browser_takeover" &&
+    (action.decision === "done" || action.decision === "skipped")
+  ) {
+    return (
+      card.status === "answered" && card.answer?.decision === action.decision
+    );
+  }
   return card.status === "answered";
 }
 

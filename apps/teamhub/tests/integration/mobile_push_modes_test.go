@@ -735,6 +735,24 @@ func TestMobilePushTakeoverDedupeNonBlockingFilterAndMilestones(t *testing.T) {
 		t.Fatalf("expired decision triggered %d mobile.push calls, want 0", len(got))
 	}
 
+	// 1b. browser_takeover card (introduced by migration 00944) is suppressed
+	//     in mobile.push (VerificationAlerts owns its push) and never falls
+	//     through to KindMessage even past ReplyDelay.
+	takeoverEventID := seedDecisionMsg(direct.roomID, "dec_takeover_1", "browser_takeover", `{"takeover_id":"tk_1","origin":"https://example.com","app_name":"Chrome"}`)
+	takeoverFacts, err := store.New(env.pool).GetMobilePushMessage(ctx, takeoverEventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !takeoverFacts.HasDecision || len(takeoverFacts.DeciderActorIds) != 0 {
+		t.Fatalf("takeover facts: has_decision=%t deciders=%v, want true/empty", takeoverFacts.HasDecision, takeoverFacts.DeciderActorIds)
+	}
+	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{Args: mobilepush.Args{EventID: takeoverEventID, TenantID: acmeTenant}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainCalls(); len(got) != 0 {
+		t.Fatalf("browser_takeover triggered %d mobile.push calls, want 0", len(got))
+	}
+
 	// 2. Non-blocking search_key tips (setup_tip / quota_tip) never push,
 	//    while blocking search_key cards (missing) still push KindDecision.
 	for _, reason := range []string{"setup_tip", "quota_tip"} {

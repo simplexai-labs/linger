@@ -204,7 +204,8 @@ func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForR
 }
 
 // Classify decides which alert, if any, one phone gets for a Message: a
-// pending blocking decision outranks a reply and bypasses per-Room mute, and
+// pending blocking decision outranks a reply and bypasses per-Room mute.
+// browser_takeover cards are delivered solely by VerificationAlerts, and
 // non-blocking or already-settled decision cards never fall through to reply
 // alerts. A finished reply alerts in the Human's direct chat with an Agent, or
 // in a collaboration Room/Thread according to the effective group mode

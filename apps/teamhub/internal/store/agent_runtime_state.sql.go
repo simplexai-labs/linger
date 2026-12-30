@@ -837,8 +837,10 @@ SELECT (
               SELECT 1
               FROM decisions decision
               WHERE decision.message_id=message.id
-                AND decision.kind='search_key'
-                AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+                AND (
+                    (decision.kind='search_key' AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip'))
+                    OR decision.kind='browser_takeover'
+                )
           )
     )
     OR EXISTS (
@@ -864,8 +866,10 @@ SELECT (
                   SELECT 1
                   FROM decisions decision
                   WHERE decision.message_id=message.id
-                    AND decision.kind='search_key'
-                    AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+                    AND (
+                        (decision.kind='search_key' AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip'))
+                        OR decision.kind='browser_takeover'
+                    )
               )
         )
     )
@@ -2446,8 +2450,10 @@ direct_reply_room AS (
           SELECT 1
           FROM decisions decision
           WHERE decision.message_id=message.id
-            AND decision.kind='search_key'
-            AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+            AND (
+                (decision.kind='search_key' AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip'))
+                OR decision.kind='browser_takeover'
+            )
       )
     UNION
     SELECT sequence.room_id
@@ -2470,8 +2476,10 @@ direct_reply_room AS (
           SELECT 1
           FROM decisions decision
           WHERE decision.message_id=message.id
-            AND decision.kind='search_key'
-            AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+            AND (
+                (decision.kind='search_key' AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip'))
+                OR decision.kind='browser_takeover'
+            )
       )
     UNION
     SELECT sequence.room_id

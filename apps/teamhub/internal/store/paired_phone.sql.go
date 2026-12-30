@@ -411,6 +411,7 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
            JOIN actors human ON human.id = d.decider_actor_id AND human.kind = 'human'
            WHERE d.message_id = m.id AND d.status = 'pending'
              AND (d.expires_at IS NULL OR d.expires_at > now())
+             AND d.kind <> 'browser_takeover'
              AND NOT (d.kind = 'search_key' AND coalesce(d.view->>'reason', '') IN ('setup_tip', 'quota_tip'))
        ), '{}')::text[] AS decider_actor_ids,
        coalesce((
@@ -424,6 +425,7 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
            FROM decisions d
            WHERE d.message_id = m.id AND d.status = 'pending'
              AND (d.expires_at IS NULL OR d.expires_at > now())
+             AND d.kind <> 'browser_takeover'
              AND NOT (d.kind = 'search_key' AND coalesce(d.view->>'reason', '') IN ('setup_tip', 'quota_tip'))
            ORDER BY d.created_at, d.id
            LIMIT 1

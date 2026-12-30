@@ -90,6 +90,7 @@ type retainedImage struct {
 // uiExecution keeps script state for one Operation and execution lease.
 type uiExecution struct {
 	phoneBrowser    bool
+	phoneUserChrome bool
 	phoneOperation  *operation
 	waitingForPhone atomic.Bool
 	phoneCheck      json.RawMessage
@@ -198,8 +199,10 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		op.mu.Lock()
 		op.uiExec = u
 		op.mu.Unlock()
-		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
-		if u.phoneBrowser {
+		phoneEligible := m.takeover != nil && !op.live && op.spec.ExecutionRunRef != ""
+		u.phoneBrowser = phoneEligible && op.userChrome == nil
+		u.phoneUserChrome = phoneEligible && op.userChrome != nil
+		if phoneEligible {
 			u.phoneOperation = op
 			op.phoneReports = true
 		}
@@ -246,7 +249,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	// drivers still get their normal short execution budgets.
 	timeout := unifiedToolTimeout
 	call := u.call
-	if u.phoneBrowser {
+	if u.phoneOperation != nil {
 		timeout += phoneWaitLimit
 		call = u.phoneOperation.wrap(call)
 	}
@@ -481,9 +484,9 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2ForSession(u.targetOS(), hasBrowser, hasComputer, u.features, u.phoneBrowser)
+		return buildUIPlaybookV2ForSession(u.targetOS(), hasBrowser, hasComputer, u.features, u.phoneBrowser, u.phoneUserChrome)
 	}
-	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser)
+	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser, u.phoneUserChrome)
 }
 
 func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
@@ -519,16 +522,16 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 		}
 		u.guideBrowserInjected = wantBrowser
 		u.guideComputerInjected = wantComputer
-		return buildUIPlaybookV2ForSession(u.targetOS(), wantBrowser, wantComputer, u.features, u.phoneBrowser)
+		return buildUIPlaybookV2ForSession(u.targetOS(), wantBrowser, wantComputer, u.features, u.phoneBrowser, u.phoneUserChrome)
 	}
 	var extra []string
 	if usedBrowser && hasBrowser && !u.guideBrowserInjected {
 		u.guideBrowserInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features, u.phoneBrowser, u.phoneUserChrome))
 	}
 	if usedComputer && hasComputer && !u.guideComputerInjected {
 		u.guideComputerInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features, u.phoneBrowser, u.phoneUserChrome))
 	}
 	return strings.Join(extra, "\n\n")
 }
