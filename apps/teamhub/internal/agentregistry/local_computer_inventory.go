@@ -313,7 +313,8 @@ func storedPreferredRuntime(raw []byte) (string, error) {
 	return "", nil
 }
 
-func isValidReasoningEffortToken(value string) bool {
+// IsValidReasoningEffortToken reports whether a model effort is a portable runtime token.
+func IsValidReasoningEffortToken(value string) bool {
 	if len(value) == 0 || len(value) > 20 {
 		return false
 	}
@@ -361,7 +362,7 @@ func setModelEfforts(model *httpapi.AgentModel, values []string, preferred strin
 		if len(allowed) >= maxRuntimeModelReasoningEfforts {
 			break
 		}
-		if isValidReasoningEffortToken(value) && !slices.Contains(allowed, value) {
+		if IsValidReasoningEffortToken(value) && !slices.Contains(allowed, value) {
 			allowed = append(allowed, value)
 		}
 	}
@@ -533,4 +534,10 @@ func (s *Service) LocalComputerPlacement(ctx context.Context, tenantID, agentAct
 		ActorID: agentActorID, TenantID: tenantID,
 	})
 	return row.ComputerID, row.OwnerActorID, err
+}
+
+// OffersModel reports whether a placement currently advertises a model.
+func OffersModel(raw []byte, provider, model string) bool {
+	_, ok := storedRuntimeModel(raw, provider, model)
+	return ok
 }

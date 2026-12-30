@@ -194,7 +194,7 @@ func ValidAgentRuntimeConfig(runtime httpapi.AgentRuntimeConfig) bool {
 		!validAgentRuntimePlacement(runtime.Placement) {
 		return false
 	}
-	if runtime.ReasoningEffort != nil && !isValidReasoningEffortToken(*runtime.ReasoningEffort) {
+	if runtime.ReasoningEffort != nil && !IsValidReasoningEffortToken(*runtime.ReasoningEffort) {
 		return false
 	}
 	return true
@@ -455,4 +455,15 @@ func optionalAgentReasoningEffort(value *httpapi.AgentReasoningEffort) pgtype.Te
 		return pgtype.Text{}
 	}
 	return textValue(*value)
+}
+
+// ImportGeneralAgent creates a private Agent on the destination owner's placement.
+func ImportGeneralAgent(ctx context.Context, tx pgx.Tx, tenantID, owner string, request httpapi.TenantAgentCreateRequest, follows bool) (string, error) {
+	kind, visibility := httpapi.CreatableAgentTypeGeneral, httpapi.AgentVisibilityScopeSponsor
+	request.AgentType, request.VisibilityScope = &kind, &visibility
+	if !ValidAgentRuntimeConfig(request.Runtime) || NormalizeAgentRegistrationBindings(&request) != nil {
+		return "", ErrInvalidAgentSkillRegistration
+	}
+	id, _, err := insertTenantAgent(ctx, tx, store.New(tx), tenantID, owner, request, follows)
+	return id, err
 }
