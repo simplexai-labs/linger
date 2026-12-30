@@ -457,16 +457,6 @@ func readLifecycleModelRecords(stateDir string) diskScanResult {
 	return scan
 }
 
-func (scan diskScanResult) loadedModelIDs() []string {
-	var ids []string
-	for _, rec := range scan.records {
-		if rec.State == "loaded" {
-			ids = append(ids, rec.ID)
-		}
-	}
-	return ids
-}
-
 // scanLibraryModelFiles scans $LOCALMODELS_STATE/library/models/*.json directly
 // in Go without spawning Python. Partial, corrupt, symlinked, or invalid
 // entries are skipped safely without failing sibling records.
