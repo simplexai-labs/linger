@@ -1,4 +1,7 @@
 -- +goose Up
+-- Canary-only experimental migration (tracked in goose_db_version_canary).
+-- Uses idempotent DDL so later promotion into apps/teamhub/migrations/ on main
+-- upgrades existing Canary databases without a reset.
 CREATE TABLE IF NOT EXISTS background_model_policies (
     tenant_id text NOT NULL,
     owner_actor_id text NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
