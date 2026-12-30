@@ -519,7 +519,7 @@ describe("ChannelsSettingsPage", () => {
     expect(expand).toHaveAttribute("aria-expanded", "true");
     expect(expand).toHaveTextContent("bot_9@im.bot");
     for (const [label, id] of [
-      ["Another Me's account", "bot_9@im.bot"],
+      ["Linger's account", "bot_9@im.bot"],
       ["Only accepts messages from", "u_123@im.wechat"],
     ])
       expect(screen.getByText(label!).nextElementSibling).toHaveTextContent(
@@ -636,9 +636,7 @@ describe("ChannelsSettingsPage", () => {
         "Enter the verification code shown in WeChat:",
       );
       expect(
-        screen.getByText(
-          "Scan with WeChat on your phone to link to Another Me.",
-        ),
+        screen.getByText("Scan with WeChat on your phone to link to Linger."),
       ).toBeVisible();
       const qr = screen.getByRole("img", { name: "WeChat pairing QR code" });
       expect(screen.getByRole("button", { name: "Copy link" })).toBeVisible();
@@ -736,9 +734,7 @@ describe("ChannelsSettingsPage", () => {
       ).toBeVisible();
 
       expect(
-        screen.getByText(
-          "Scan with Example on your phone to link to Another Me.",
-        ),
+        screen.getByText("Scan with Example on your phone to link to Linger."),
       ).toBeVisible();
       expect(screen.queryByPlaceholderText("Verification code")).toBeNull();
       await act(async () => {
