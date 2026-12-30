@@ -7268,6 +7268,16 @@ const bridgeBytecode =
         kind: String(kind || '').trim(),
         url: uiFeatures.phone_browser ? extractOrigin(pageURL || lastPageURL || blockerUrl) : (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
       });
+      const requestTakeover = (opts) => {
+        const o = typeof opts === 'string' ? { kind: opts } : (opts && typeof opts === 'object' ? opts : {});
+        const kind = String(o.kind || 'user_requested').trim() || 'user_requested';
+        const rawUrl = (typeof o.url === 'string' && o.url.trim()) ? o.url.trim() : (pageURL || lastPageURL || '');
+        const resolvedUrl = uiFeatures.phone_browser ? extractOrigin(rawUrl) : rawUrl;
+        const payload = { kind };
+        if (resolvedUrl) payload.url = resolvedUrl;
+        if (typeof o.reason === 'string' && o.reason.trim()) payload.reason = o.reason.trim();
+        return c.request_takeover(payload);
+      };
       const full = async (fullOpts) => {
         const nextCompact = (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean')
           ? fullOpts.compact
@@ -7528,6 +7538,8 @@ const bridgeBytecode =
         },
         reportBlocker,
         report_blocker: reportBlocker,
+        requestTakeover,
+        request_takeover: requestTakeover,
       };
       pageView = isSkippedSnapshot ? attachSkippedTextGuard(pageViewRaw) : Object.freeze(pageViewRaw);
       if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
@@ -8011,6 +8023,19 @@ const bridgeBytecode =
           return rewrap(await baseView.hotkey(...args));
         };
         const reportBlocker = (kind, blockerUrl) => c.report_blocker({kind: String(kind || '').trim(), url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : sess.url});
+        const requestTakeover = (opts) => {
+          const o = typeof opts === 'string' ? { kind: opts } : (opts && typeof opts === 'object' ? opts : {});
+          const kind = String(o.kind || 'user_requested').trim() || 'user_requested';
+          const rawUrl = (typeof o.url === 'string' && o.url.trim()) ? o.url.trim() : sess.url;
+          const payload = { kind };
+          if (rawUrl) payload.url = rawUrl;
+          if (sess.isolated === true && sess.pid > 0 && sess.window_id > 0) {
+            payload.pid = sess.pid;
+            payload.window_id = sess.window_id;
+          }
+          if (typeof o.reason === 'string' && o.reason.trim()) payload.reason = o.reason.trim();
+          return c.request_takeover(payload);
+        };
         const fillAndSubmit = async (fieldTarget, value, submitTarget) => {
           const valStr = String(value ?? '');
           const isArr = Array.isArray(fieldTarget) && fieldTarget.length === 2;
@@ -8179,7 +8204,7 @@ const bridgeBytecode =
             }
             return await afterInput.press('return');
           },
-          scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
+          scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, requestTakeover, request_takeover: requestTakeover, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
         const appendAdvisory = txt => advisoryNote ? (txt ? txt + '\\n' + advisoryNote : advisoryNote) : txt;
         if (baseView && typeof baseView === 'object' && wmHas(viewWireText, baseView)) {
@@ -10362,6 +10387,20 @@ const bridgeBytecode =
                 : await afterInput.click(optsObj.submitTarget);
             }
             return await afterInput.press('return');
+          },
+          requestTakeover: (opts) => {
+            const o = typeof opts === 'string' ? { kind: opts } : (opts && typeof opts === 'object' ? opts : {});
+            const kind = String(o.kind || 'user_requested').trim() || 'user_requested';
+            const payload = { kind, pid, window_id };
+            if (typeof o.reason === 'string' && o.reason.trim()) payload.reason = o.reason.trim();
+            return c.request_takeover(payload);
+          },
+          request_takeover: (opts) => {
+            const o = typeof opts === 'string' ? { kind: opts } : (opts && typeof opts === 'object' ? opts : {});
+            const kind = String(o.kind || 'user_requested').trim() || 'user_requested';
+            const payload = { kind, pid, window_id };
+            if (typeof o.reason === 'string' && o.reason.trim()) payload.reason = o.reason.trim();
+            return c.request_takeover(payload);
           },
         });
         const hasTreeText = Boolean(state);

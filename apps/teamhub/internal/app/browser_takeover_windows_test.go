@@ -72,7 +72,7 @@ func TestTakeoverWindowsNamedPipeAuthenticatedBridge(t *testing.T) {
 		RoomID:    "room",
 		Runs:      []pairedphone.TakeoverRun{{RunID: "run"}},
 	}
-	result, status := callTakeover(t.Context(), cfg, req)
+	result, status, _ := callTakeover(t.Context(), cfg, req)
 	if status != http.StatusOK || result.(*httpapi.BrowserTakeoverState).Takeover != nil {
 		t.Fatalf("callTakeover over Windows Named Pipe = (%v, %d), want (nil takeover, 200)", result, status)
 	}
@@ -93,14 +93,14 @@ func TestTakeoverWindowsNamedPipeAuthenticatedBridge(t *testing.T) {
 	// Non-matching pipe names must fail closed without dialing.
 	badCfg := cfg
 	badCfg.BrowserTakeoverSocket = `\\.\pipe\unrelated-service`
-	if _, badStatus := callTakeover(t.Context(), badCfg, req); badStatus != http.StatusServiceUnavailable {
+	if _, badStatus, _ := callTakeover(t.Context(), badCfg, req); badStatus != http.StatusServiceUnavailable {
 		t.Fatalf("unexpected status for non-matching pipe name: %d, want 503", badStatus)
 	}
 
 	// Wrong secret must be rejected by the bridge.
 	wrongSecret := cfg
 	wrongSecret.BrowserTakeoverSecret = rand.Text() + rand.Text()
-	if _, forbiddenStatus := callTakeover(t.Context(), wrongSecret, req); forbiddenStatus != http.StatusForbidden {
+	if _, forbiddenStatus, _ := callTakeover(t.Context(), wrongSecret, req); forbiddenStatus != http.StatusForbidden {
 		t.Fatalf("unexpected status for wrong secret: %d, want 403", forbiddenStatus)
 	}
 }

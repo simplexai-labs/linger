@@ -696,6 +696,7 @@ func unavailableComputerTools() []tool {
 	return []tool{
 		{Name: checkPermissionsTool, Description: "Report why desktop control is unavailable on this Computer. Browser and file tools do not need it.", InputSchema: schema(map[string]any{})},
 		{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()},
+		{Name: "request_takeover", Description: requestTakeoverDescription, InputSchema: requestTakeoverSchema()},
 	}
 }
 

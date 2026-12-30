@@ -138,6 +138,15 @@ func (g *pauseGate) TrySetPaused(paused bool) (bool, time.Duration, error) {
 	return paused, rem, nil
 }
 
+// BumpRevision advances the revision counter so callers invalidate cached
+// snapshots after an interactive takeover even when pause state stays unchanged.
+func (g *pauseGate) BumpRevision() uint64 {
+	if g == nil {
+		return 0
+	}
+	return g.revision.Add(1)
+}
+
 // SetPaused toggles the pause state and wakes waiters or budget trackers.
 func (g *pauseGate) SetPaused(paused bool) {
 	if g == nil {

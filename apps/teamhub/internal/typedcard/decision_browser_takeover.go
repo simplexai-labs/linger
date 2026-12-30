@@ -115,7 +115,7 @@ func (command BrowserTakeoverDecision) normalize() (BrowserTakeoverDecision, err
 		return BrowserTakeoverDecision{}, ErrInvalid
 	}
 	switch view.Kind {
-	case "login_required", "verification", "captcha":
+	case "login_required", "verification", "captcha", "user_requested":
 	default:
 		return BrowserTakeoverDecision{}, ErrInvalid
 	}
@@ -136,6 +136,8 @@ func browserTakeoverTitle(view BrowserTakeoverDecision) string {
 		base = "Security check required"
 	case "verification":
 		base = "Verification required"
+	case "user_requested":
+		base = "Window ready to control"
 	default:
 		base = "Action required in browser"
 	}

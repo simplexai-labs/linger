@@ -35,6 +35,7 @@ var readOnlyLocalTools = map[string]bool{
 	"mcp__computer__set_window_frame":        true,
 	"mcp__computer__check_permissions":       true,
 	"mcp__computer__report_blocker":          true,
+	"mcp__computer__request_takeover":        true,
 }
 
 // appAgnosticComputerReadTools are computer tools that inspect no specific

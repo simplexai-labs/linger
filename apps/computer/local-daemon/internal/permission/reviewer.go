@@ -136,6 +136,9 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 			if computerTarget != nil && computerTarget.DenyReason != "" {
 				return Verdict{Decision: Deny, Code: computerTarget.DenyCode, Message: computerTarget.DenyReason}
 			}
+			if computerTarget != nil && computerTarget.AppAgnostic {
+				return Verdict{Decision: Allow}
+			}
 			if computerTarget != nil && strings.TrimSpace(computerTarget.BundleID) != "" {
 				if IsProtectedMacApp(computerTarget.BundleID) {
 					name := computerTarget.App

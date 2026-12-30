@@ -102,6 +102,39 @@ func (m *Manager) sharedWindowOf(pid int) (sharedWindow, bool) {
 	return sharedWindow{}, false
 }
 
+// isSharedEverydayBrowserPID reports whether pid belongs to a tracked shared
+// everyday browser window (which stays read-only for phone observation and
+// never receives OS-level synthetic mouse/keyboard injection).
+func (m *Manager) isSharedEverydayBrowserPID(pid int) bool {
+	if m == nil || pid <= 0 {
+		return false
+	}
+	_, ok := m.sharedWindowOf(pid)
+	return ok
+}
+
+// isEverydayBrowserPIDForTakeover reports whether pid belongs to either a
+// tracked shared everyday browser window or a running macOS everyday browser
+// (such as pre-existing everyday Chrome resolved via refusedKeyBrowserPIDs).
+// On macOS lookup errors it fails closed so remote desktop takeover never
+// targets the user's everyday browser.
+func (m *Manager) isEverydayBrowserPIDForTakeover(ctx context.Context, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if m.isSharedEverydayBrowserPID(pid) {
+		return true
+	}
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	refusedPIDs, err := m.refusedKeyBrowserPIDs(ctx)
+	if err != nil {
+		return true
+	}
+	return slices.Contains(refusedPIDs, pid)
+}
+
 // refusedKeyBrowserPIDs returns the sorted PIDs of every running macOS everyday
 // browser that refuses synthetic keys: everyday Chrome plus any tracked shared
 // browser with KeysRefused (such as Edge or Firefox), including when restarted

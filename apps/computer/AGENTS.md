@@ -808,10 +808,26 @@
   `windowShareWatcher` for compatibility with older desktop PiP helpers;
   current buttonless `FloatingPIP.setExternalPaused` is a no-op),
   `POST /browser-takeover/cover` (pre-captured read-only static JPEG cover
-  taken before `setPhoneViewport`), `GET /browser-takeover/lifecycle[/wait]`,
-  `POST /browser-takeover/decision-settle`, and
+  taken before `setPhoneViewport` or without stealing desktop focus),
+  `GET /browser-takeover/lifecycle[/wait]`,
+  `POST /browser-takeover/decision-settle` (keeping persistent cards `pending`
+  on 409 conflicts such as `DESKTOP_LOCKED`), and
   `POST /browser-takeover/decision-status` (plus lease-less `return`/`cancel`
-  while `pending`). `Manager.pauseGateEnabled()` enables `pauseGate` on macOS,
+  while `pending`). `request_takeover` (`kind: "user_requested"` plus
+  existing blocker reasons) supports both Agent Chrome and native desktop
+  windows (`takeover_desktop.go`, `takeover_commands.go`, `takeover_lifecycle.go`),
+  resolves targets through a single deterministic `resolveRequestTakeover`
+  helper shared by permission review and execution so macOS
+  `ProtectedMacAppBundleIDs` and per-app grants apply consistently, and excludes
+  both tracked shared browsers and running everyday Chrome
+  (`isEverydayBrowserPIDForTakeover`). Desktop window takeover enforces four
+  security/usability gates (`DESKTOP_LOCKED`,
+  `ACCESSIBILITY_PERMISSION_REQUIRED`, `DESKTOP_USER_ACTIVE` unless
+  `forceForeground`, and `WINDOW_NOT_FRONT`/`SECURE_INPUT_BLOCKED`/
+  `SYSTEM_PROMPT_BLOCKED`/`ELEVATED_WINDOW_BLOCKED`), supports `escape` and
+  `refocus`, and emits structured 409A/409B/410 bridge errors
+  (`linger-computer-daemon capabilities` exposes host takeover capabilities
+  cleanly via CLI). `Manager.pauseGateEnabled()` enables `pauseGate` on macOS,
   Windows, and Linux whenever the mobile `takeover` bridge is active (and on
   macOS when desktop `PiP` is enabled), `nativeBrowserCall` and
   `linuxComputerCall` honor `op.pauseGate.Wait(ctx)` before acquiring locks or
