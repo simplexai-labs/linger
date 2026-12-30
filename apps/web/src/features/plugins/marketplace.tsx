@@ -24,7 +24,6 @@ import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { commonMessages } from "@/i18n/common.messages";
-import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { isImeComposition } from "@/lib/ime";
 
@@ -52,9 +51,7 @@ export interface Listing {
 export function marketDisplayName(
   source: Marketplace | undefined,
   repo: string,
-  t: Translate,
 ): string {
-  if (repo === defaultMarketplace) return t(m.official);
   return source?.catalog?.name || repo;
 }
 

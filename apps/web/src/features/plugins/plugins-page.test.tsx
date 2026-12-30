@@ -1659,14 +1659,18 @@ describe("PluginsPage", () => {
       screen.getByRole("button", { name: "Add marketplace" }),
     ).toBeVisible();
 
-    // Level 3: Plugins › Marketplaces › Official marketplace
-    fireEvent.click(screen.getByRole("link", { name: "Official marketplace" }));
+    // Level 3: Plugins › Marketplaces › Linger Plugins
+    fireEvent.click(screen.getByRole("link", { name: "Linger Plugins" }));
+    const officialTitle = await screen.findByRole("heading", {
+      level: 1,
+      name: /^Linger Plugins/,
+    });
     expect(
-      await screen.findByRole("heading", {
-        level: 1,
-        name: "Official marketplace",
-      }),
+      within(officialTitle).getByRole("img", { name: "Official marketplace" }),
     ).toBeVisible();
+    expect(within(officialTitle).getByRole("tooltip")).toHaveTextContent(
+      "Official marketplace",
+    );
     // Catalog tiles never show Set up, even for an unconfigured installed runtime.
     expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
     expect(
@@ -1689,7 +1693,7 @@ describe("PluginsPage", () => {
       within(breadcrumb).getByRole("link", { name: "Marketplaces" }),
     ).toBeVisible();
     expect(
-      within(breadcrumb).getByRole("link", { name: "Official marketplace" }),
+      within(breadcrumb).getByRole("link", { name: "Linger Plugins" }),
     ).toBeVisible();
 
     // Custom marketplace shows cross-market conflict honestly and removes back to ?view=marketplaces.

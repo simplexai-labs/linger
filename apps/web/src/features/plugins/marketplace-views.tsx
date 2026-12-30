@@ -71,15 +71,19 @@ function matchesQuery({ plugin, repo }: Listing, query: string): boolean {
   );
 }
 
+/** A catalog picks its own name, so only the built-in repository gets this. */
 function OfficialMark() {
+  const t = useT();
   return (
-    <span aria-hidden="true" className="inline-flex shrink-0">
-      <Icon
-        className="fill-app-info text-background"
-        icon={CheckmarkBadge02Icon}
-        size={14}
-      />
-    </span>
+    <Hint className="shrink-0" floating text={t(m.official)}>
+      <span aria-label={t(m.official)} className="inline-flex" role="img">
+        <Icon
+          className="fill-app-info text-background"
+          icon={CheckmarkBadge02Icon}
+          size={14}
+        />
+      </span>
+    </Hint>
   );
 }
 
@@ -315,7 +319,7 @@ function MarketplaceEntryRow({
   const t = useT();
   const { repo, catalog, failed } = source;
   const isOfficial = repo === defaultMarketplace;
-  const title = marketDisplayName(source, repo, t);
+  const title = marketDisplayName(source, repo);
   const countText = catalog
     ? t(m.count, { count: catalog.plugins.length })
     : undefined;
@@ -325,7 +329,12 @@ function MarketplaceEntryRow({
       data-marketplace-row={repo}
     >
       <Link
-        aria-description={failed && !catalog ? t(m.noCatalog) : countText}
+        aria-description={[
+          isOfficial && t(m.official),
+          failed && !catalog ? t(m.noCatalog) : countText,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         aria-label={title}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2.5 pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={blurPointerClick}
@@ -339,14 +348,7 @@ function MarketplaceEntryRow({
             <span className="truncate text-sm font-medium text-foreground">
               {title}
             </span>
-            {/* A catalog picks its own name, so only the repository can prove this. */}
-            {isOfficial ? (
-              <Hint text={t(m.official)}>
-                <span aria-label={t(m.official)} role="img">
-                  <OfficialMark />
-                </span>
-              </Hint>
-            ) : null}
+            {isOfficial ? <OfficialMark /> : null}
           </span>
           {failed && !catalog ? (
             <span className="mt-0.5 block truncate text-xs text-app-danger">
@@ -495,7 +497,7 @@ export function MarketplaceView({
   const t = useT();
   const sources = market.state.sources.filter((s) => s.repo === repo);
   const isOfficial = repo === defaultMarketplace;
-  const title = marketDisplayName(sources[0], repo, t);
+  const title = marketDisplayName(sources[0], repo);
   const listings = availablePlugins(market, repo);
   const query = search.trim().toLowerCase();
   const items = listings.filter(

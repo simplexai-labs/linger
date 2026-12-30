@@ -520,7 +520,6 @@ export function PluginsPage() {
         label: marketDisplayName(
           market.state.sources.find((src) => src.repo === marketParam),
           marketParam,
-          t,
         ),
         search: listSearch.toString(),
       });

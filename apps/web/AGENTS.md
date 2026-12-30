@@ -163,8 +163,9 @@ activity` past the recent block limit rather than pinning permanently; only
   inventory separate from catalog browsing. Add supports a public GitHub
   marketplace or the native ZIP picker. A search on the Marketplaces page covers
   every source and names each repository. Marketplace refresh and removal change
-  only subscriptions and cached catalogs. The official badge follows the
-  built-in repository, never catalog text. Show the icon the catalog publishes,
+  only subscriptions and cached catalogs. Show the catalog's own
+  name. The official badge beside it follows the built-in repository, never
+  catalog text, and explains itself on hover. Show the icon the catalog publishes,
   or one for the first capability. Display the actual repository before
   installation, keep equal IDs from different sources distinct, and require
   review for an update. Compare the new capabilities, program requirements,
