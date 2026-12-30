@@ -1,9 +1,4 @@
-import {
-  Add01Icon,
-  ArrowDown01Icon,
-  GridViewIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import { Add01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
 import {
   useMutation,
   useQueryClient,
@@ -12,7 +7,6 @@ import {
 import { useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 
-import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
@@ -33,6 +27,7 @@ import {
 } from "@/features/local-computer/local-plugin";
 import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
 import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
+import { ComputerPicker } from "@/features/local-models/computer-picker";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import {
   SettingRow,
@@ -43,7 +38,6 @@ import {
 } from "@/features/settings/settings-ui";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
-  TeamHubLocalComputer,
   TeamHubLocalComputerPlugin,
   TeamHubPluginConfigureRequest,
 } from "@/features/teamhub/teamhub-types";
@@ -111,42 +105,6 @@ function withParams(
   const next = new URLSearchParams(base);
   for (const [key, value] of Object.entries(params)) next.set(key, value);
   return next.toString();
-}
-
-function ComputerPillDropdown({
-  computers,
-  current,
-  onSelect,
-}: {
-  computers: readonly TeamHubLocalComputer[];
-  current: TeamHubLocalComputer;
-  onSelect: (computerId: string) => void;
-}) {
-  const t = useT();
-  return (
-    <ActionMenu
-      buttonClassName="inline-flex h-7 max-w-52 shrink-0 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      items={computers.map((comp) => ({
-        label: comp.display_name,
-        icon:
-          comp.computer_id === current.computer_id ? (
-            <Icon icon={Tick02Icon} size={14} />
-          ) : null,
-        onSelect: () => onSelect(comp.computer_id),
-      }))}
-      label={t(pluginsMessages.computerLabel)}
-      trigger={
-        <>
-          <span className="truncate">{current.display_name}</span>
-          <Icon
-            className="shrink-0 text-muted-foreground"
-            icon={ArrowDown01Icon}
-            size={16}
-          />
-        </>
-      }
-    />
-  );
 }
 
 export function PluginsPage() {
@@ -750,9 +708,7 @@ export function PluginsPage() {
         actions={
           <>
             {computers.length > 1 ? (
-              <ComputerPillDropdown
-                computers={computers}
-                current={selectedComputer}
+              <ComputerPicker
                 onSelect={(nextId) => {
                   setConfigurePluginId(null);
                   setFilter("all");
@@ -765,6 +721,12 @@ export function PluginsPage() {
                     },
                   );
                 }}
+                options={computers.map((computer) => ({
+                  computerId: computer.computer_id,
+                  displayName: computer.display_name,
+                  online: computer.status === "online",
+                }))}
+                value={selectedComputer.computer_id}
               />
             ) : null}
             {hasMarket ? (

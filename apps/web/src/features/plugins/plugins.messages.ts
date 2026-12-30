@@ -65,7 +65,6 @@ export const pluginsMessages = defineMessages("plugins", {
   upgrade: "Update Linger on this Computer before managing plugins.",
   importPlugin: "Import plugin",
   importingPlugin: "Importing…",
-  computerLabel: "Computer",
   inventoryUnavailable: "Plugin list unavailable",
   emptyTitle: "No plugins installed yet",
   desktopOnlyHint:

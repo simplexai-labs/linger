@@ -2058,6 +2058,32 @@ describe("PluginsPage", () => {
     expect(screen.getByRole("link", { name: "Acme Tools" })).toBeVisible();
   });
 
+  it("switches between Computers that share a name and marks the offline one", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const computer = (id: string, status: "online" | "offline") => ({
+      ...items[0]!,
+      computer_id: id,
+      display_name: "Work Mac",
+      status,
+      local_plugins: [{ ...readyDshHarness, name: `Plugin on ${id}` }],
+    });
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [computer("comp_1", "online"), computer("comp_2", "offline")],
+    }));
+
+    renderPlugins(fixture);
+
+    expect(await screen.findByText("Plugin on comp_1")).toBeVisible();
+    fireEvent.click(screen.getByRole("combobox", { name: "Computer" }));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Work Mac \u00b7 Offline" }),
+    );
+    expect(await screen.findByText("Plugin on comp_2")).toBeVisible();
+    expect(screen.queryByText("Plugin on comp_1")).toBeNull();
+  });
+
   it("keeps equal IDs apart and reports a failed refresh over a saved catalog", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =
