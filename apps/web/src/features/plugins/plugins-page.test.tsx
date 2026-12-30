@@ -2252,7 +2252,7 @@ it("shows offline instead of a pairing error for a previously pairable channel",
   expect(screen.queryByText("Needs attention")).toBeNull();
 });
 
-it("links the guide of a channel with no settings", async () => {
+it("links the guide of a channel with no settings and warns that uninstalling disconnects it", async () => {
   const fixture = createTestTeamHubRuntime();
   const { items } =
     await fixture.client.listTenantLocalComputers("tenant-northstar");
@@ -2279,6 +2279,10 @@ it("links the guide of a channel with no settings", async () => {
     await screen.findByRole("link", { name: "Setup guide \u2197" }),
   ).toHaveAttribute("href", plugin.docs_url);
   expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Uninstall Sample" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("Removes the plugin, settings");
+  expect(dialog).toHaveTextContent("Its channels are disconnected too.");
 });
 
 it("asks the owner to review a plugin that changed while its setup was open", async () => {

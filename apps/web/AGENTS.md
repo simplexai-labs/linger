@@ -262,7 +262,8 @@ activity` past the recent block limit rather than pinning permanently; only
   skills. Show the Computer's reason for a failed plugin or connector in
   details. Configuration and uninstall live there too. Keep first-time
   setup directly accessible on the list.
-  Confirm removal before deleting installation files. Direct chats keep drafts
+  Confirm removal before deleting installation files, and say that it also
+  disconnects the plugin's channels. Direct chats keep drafts
   editable, block sending and link to Plugins when an online Computer reports an
   ACP binding that is removed or not ready, because it cannot start the run.
   Local Skill suggestions insert a slash shortcut in chat. Exclude local-only

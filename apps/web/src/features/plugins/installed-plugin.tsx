@@ -604,6 +604,11 @@ export function PluginDetails({
                   path: `~/.linger/plugins/.removed-${plugin.id}-*/package`,
                 })
               : t(pluginsMessages.uninstallNotice)}
+            {plugin.channels?.length ? (
+              <span className="mt-2 block">
+                {t(pluginsMessages.uninstallChannelsNotice)}
+              </span>
+            ) : null}
           </p>
         </ModalDialog>
       ) : null}

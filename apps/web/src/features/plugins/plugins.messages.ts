@@ -114,6 +114,8 @@ export const pluginsMessages = defineMessages("plugins", {
     "Settings and credentials will be removed. The unverified package will be kept at {path} for recovery. Separate plugin data is kept.",
   uninstallNotice:
     "Removes the plugin, settings and credentials. Data stored inside its installation folder will be lost. Separate plugin data is kept.",
+  uninstallChannelsNotice:
+    "Its channels are disconnected too. After a new install, pair them again.",
   unavailable:
     "This Agent’s runtime plugin is not ready. Check the plugin or choose another runtime.",
   manage: "Manage plugins",
