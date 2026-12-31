@@ -19,7 +19,11 @@ export const customModelsMessages = defineMessages("customModels", {
   // Search list headers and metadata.
   popularFromCommunity: "Popular from community",
   resultsLabel: "Results",
-  sizeLabel: "Size",
+  sizeLabel: "Version",
+  extraSplitFiles: {
+    one: "+{count} split file",
+    other: "+{count} split files",
+  },
   downloadsMeta: "{owner} · {count} downloads",
   fitsComputerSimple: "Fits this computer",
   noSearchResults: "No models found. Try another name or paste a link.",

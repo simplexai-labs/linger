@@ -156,6 +156,87 @@ export function rankSearchResults(
     );
 }
 
+const AUXILIARY_GGUF_DIRS = new Set(
+  "adapter adapters dflash dflash2 draft drafter drafts dspark eagle engram imatrix lora loras medusa mtp ngram vocab".split(
+    " ",
+  ),
+);
+const AUXILIARY_GGUF_BASENAME_RE =
+  /^(?:(?:mtp|dflash2?|dspark|drafter|imatrix|ggml-vocab|vocab|lora|adapter)(?:[-_.]|\.gguf$)|(?:eagle[23]?|medusa)[-_.]?(?:head|draft|drafter|speculat))|[-_.]lora(?:-r\d+(?:[-_.](?:f16|bf16|f32|q8_0))?)?\.gguf$/i;
+const SHARD_SUFFIX_RE = /-\d{5}-of-\d{5}\.gguf$/i;
+
+function pathBasename(path: string): string {
+  const normalized = path.trim().replaceAll("\\", "/");
+  return normalized.split("/").filter(Boolean).at(-1) ?? normalized;
+}
+
+/** Matches auxiliary GGUF directories or basename prefixes without catching `-MTP`/`-iMatrix` base weights. */
+export function isAuxiliaryGgufPath(path: string): boolean {
+  const parts = path.trim().replaceAll("\\", "/").split("/").filter(Boolean);
+  const base = parts.at(-1);
+  if (!base || !/\.gguf$/i.test(base)) return false;
+  return (
+    parts.slice(0, -1).some((d) => AUXILIARY_GGUF_DIRS.has(d.toLowerCase())) ||
+    AUXILIARY_GGUF_BASENAME_RE.test(base)
+  );
+}
+
+/** Filters out non-standalone auxiliary GGUF variants from probe results. */
+export function filterRunnableQuantVariants(
+  variants: readonly CustomModelQuantVariant[],
+): CustomModelQuantVariant[] {
+  return variants.filter(
+    (v) => !(v.files ?? []).some((f) => isAuxiliaryGgufPath(f?.path ?? "")),
+  );
+}
+
+export interface VariantDisplayInfo {
+  readonly extraShards: number;
+  readonly mmprojName?: string;
+  readonly primaryPath: string;
+  readonly title: string;
+}
+
+/** Builds minimalist version display metadata for single-line labels and localized hover tooltips. */
+export function variantDisplayInfo(
+  v: CustomModelQuantVariant,
+  allVariants?: readonly CustomModelQuantVariant[],
+): VariantDisplayInfo {
+  const paths = (v.files ?? [])
+    .map((f) => f?.path?.trim() ?? "")
+    .filter(Boolean);
+  const firstPath = paths[0] ?? "";
+  const cleanFile = firstPath
+    ? pathBasename(firstPath).replace(SHARD_SUFFIX_RE, "")
+    : "";
+  const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const q = v.quant.trim();
+  const quant = q && !eq(q, "unknown") ? q : "";
+  const label = v.label.trim();
+  let title = quant || cleanFile || label || v.id;
+  if (
+    quant &&
+    allVariants &&
+    allVariants.filter((o) => eq(o.quant.trim(), quant)).length > 1
+  ) {
+    const dir =
+      firstPath.replaceAll("\\", "/").split("/").slice(0, -1).at(-1) ?? "";
+    const extra = [label, dir, cleanFile, v.id].find((s) => s && !eq(s, quant));
+    if (extra) {
+      title = extra.toLowerCase().startsWith(quant.toLowerCase())
+        ? extra
+        : `${quant} · ${extra}`;
+    }
+  }
+  const mmproj = v.mmproj_file?.trim() ?? "";
+  return {
+    extraShards: Math.max(0, Math.max(v.shard_count || 0, paths.length) - 1),
+    mmprojName: mmproj ? pathBasename(mmproj) : undefined,
+    primaryPath: firstPath || title,
+    title,
+  };
+}
+
 function isUnquantizedFullPrecision(variant: CustomModelQuantVariant): boolean {
   const upper = variant.quant.toUpperCase();
   return (
@@ -196,7 +277,7 @@ function isVariantDiskOk(
  * then tight, then smallest variant so blocked messages stay honest.
  */
 export function selectBestQuantVariant(
-  variants: readonly CustomModelQuantVariant[],
+  allVariants: readonly CustomModelQuantVariant[],
   host: HostMemoryProfile,
   options?: {
     matchedFileName?: string;
@@ -204,12 +285,15 @@ export function selectBestQuantVariant(
     selectedQuantId?: string;
   },
 ): CustomModelQuantVariant | null {
+  const variants = filterRunnableQuantVariants(allVariants);
   if (variants.length === 0) return null;
 
   if (options?.matchedFileName) {
     const target = options.matchedFileName.toLowerCase();
     const match = variants.find((variant) =>
-      variant.files.some((file) => file.path.toLowerCase().includes(target)),
+      (variant.files ?? []).some((f) =>
+        f?.path?.toLowerCase().includes(target),
+      ),
     );
     if (match) return match;
   }

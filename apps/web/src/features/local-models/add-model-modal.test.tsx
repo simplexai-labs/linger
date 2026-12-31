@@ -451,6 +451,8 @@ describe("AddModelModal", () => {
       },
     });
     expect(await screen.findByText("Fits this computer")).toBeVisible();
+    expect(screen.getByTitle("q4_k_m.gguf")).toHaveTextContent("Q4_K_M");
+    expect(screen.queryByText(/Recommended/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeEnabled();
 
     // Blocked too-large repo.
@@ -1174,5 +1176,64 @@ describe("AddModelModal", () => {
     await new Promise((r) => window.setTimeout(r, 40));
 
     expect(ctx.onClose).not.toHaveBeenCalled();
+  });
+
+  it("filters auxiliary MTP variants, shows single-line versions with hover file details, and gates Recommended", async () => {
+    const sh = (id: string, p1: string, g: number, tight = false) =>
+      makeVariant({
+        files: [{ path: p1, size_bytes: gb(g / 2) }],
+        id,
+        label: id,
+        memory_status: tight ? "tight" : "comfortable",
+        mmproj_bytes: gb(0.8),
+        mmproj_file: "mmproj-BF16.gguf",
+        quant: id,
+        shard_count: 2,
+        sharded: true,
+        total_download_bytes: gb(g),
+      });
+    const q4 = "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf";
+    const sw = "Swift-Qwen4-35B-A3B-GSQ-RCO";
+    const qwen = probeReady("unsloth/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B", [
+      sh("Q4_K_M", "MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", 1.1),
+      sh("UD-IQ1_S", "UD-IQ1_S/Qwen4-35B-A3B-00001-of-00002.gguf", 21.2, true),
+      sh("UD-Q4_K_M", q4, 33.6, true),
+    ]);
+    const swift = probeReady(`ukisai/${sw}-GGUF`, `${sw}-GGUF`, [
+      sh("IQ3_S", `${sw}-IQ3_S-00001-of-00002.gguf`, 54.5),
+      sh("Q3_K", `${sw}-Q3_K-00001-of-00002.gguf`, 54.5),
+    ]);
+    const ctx = setupModal({
+      initialInput: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF",
+      onProbe: ({ target }) =>
+        Response.json(target.includes(sw) ? swift : qwen),
+    });
+    const qwenBtn = await screen.findByRole("button", {
+      name: /UD-Q4_K_M.*33\.6 GB/,
+    });
+    expect(qwenBtn).toHaveAttribute(
+      "title",
+      `${q4} (+1 split file, mmproj-BF16.gguf)`,
+    );
+    expect(ctx.downloads).toHaveLength(0);
+    expect(
+      screen.queryByText(/dflash|Recommended|Included files/i),
+    ).not.toBeInTheDocument();
+    fireEvent.click(qwenBtn);
+    expect(
+      screen.getByRole("option", { name: /UD-IQ1_S.*21\.2 GB · May be slow/ }),
+    ).toBeVisible();
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, {
+      target: { value: `https://huggingface.co/ukisai/${sw}-GGUF` },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /IQ3_S.*54\.5 GB · Recommended/,
+      }),
+    );
+    expect(
+      screen.getByRole("option", { name: /Q3_K.*54\.5 GB/ }),
+    ).toBeVisible();
   });
 });
