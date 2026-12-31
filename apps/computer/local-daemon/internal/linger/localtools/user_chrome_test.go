@@ -343,6 +343,14 @@ func TestChildEnvironmentKeepsWindowsFolders(t *testing.T) {
 	}
 }
 
+func TestChildEnvironmentKeepsKdeSessionVersion(t *testing.T) {
+	env := childEnvironment(map[string]string{"KDE_SESSION_VERSION": "6", "WAYLAND_DISPLAY": "wayland-0", "KDE_SESSION_WIDTH": "3840"})
+	joined := strings.Join(env, "\n")
+	if !strings.Contains(joined, "KDE_SESSION_VERSION=6") || !strings.Contains(joined, "WAYLAND_DISPLAY=") || strings.Contains(joined, "KDE_SESSION_WIDTH") {
+		t.Fatalf("child environment=%q", env)
+	}
+}
+
 func TestBrowserToolsBindWithoutDesktopDriver(t *testing.T) {
 	if !nativeDesktop() {
 		t.Skip("native desktops only")

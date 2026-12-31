@@ -1,6 +1,8 @@
 package localtools
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,10 +27,41 @@ import (
 //go:embed local_linux.py
 var nativeLinuxProgram string
 
+var (
+	nativeLinuxArgOnce  sync.Once
+	nativeLinuxArgValue string
+)
+
+// nativeLinuxProgramArg renders the driver as the single -c argument that
+// python3 receives. Linux enforces MAX_ARG_STRLEN (131072 bytes per argv
+// entry), so the source crosses 126 KiB and is carried as a gzip+base64
+// blob that Python inflates and exec()s; the blob, like the source, is
+// fixed at build time and never touched by a request.
+func nativeLinuxProgramArg() string {
+	nativeLinuxArgOnce.Do(func() {
+		var compressed bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+		if err != nil {
+			// gzip.NewWriterLevel only fails on an invalid level.
+			panic("localtools: gzip level rejected: " + err.Error())
+		}
+		if _, err := writer.Write([]byte(nativeLinuxProgram)); err != nil {
+			panic("localtools: cannot compress the embedded driver: " + err.Error())
+		}
+		if err := writer.Close(); err != nil {
+			panic("localtools: cannot compress the embedded driver: " + err.Error())
+		}
+		blob := base64.StdEncoding.EncodeToString(compressed.Bytes())
+		nativeLinuxArgValue = "import base64,gzip\n" +
+			"exec(compile(gzip.decompress(base64.b64decode(" + strconv.Quote(blob) + ")).decode('utf-8'), 'local_linux.py', 'exec'))"
+	})
+	return nativeLinuxArgValue
+}
+
 // linuxHost reports whether this process runs on Linux; a test seam.
 var linuxHost = func() bool { return runtime.GOOS == "linux" }
 
-// localLinux reports the signed-in user's own X11 desktop.
+// localLinux reports the signed-in user's own desktop session (X11 or KDE Wayland).
 func (m *Manager) localLinux() bool { return linuxHost() }
 
 // linuxClientIdle is how long an idle, cleanly reset local_linux.py driver
@@ -147,7 +181,7 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	if op.manager != nil && op.manager.options.StateDirectory != "" {
 		cwd = op.manager.options.StateDirectory
 	}
-	client, err := startClient(ctx, linuxPythonPath(), []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
+	client, err := startClient(ctx, linuxPythonPath(), []string{"-u", "-c", nativeLinuxProgramArg()}, cwd, op.manager.env)
 	// Retain even a failed launch until its owned process cleanup is confirmed.
 	op.linux = client
 	if err != nil {
@@ -462,4 +496,4 @@ func (op *operation) closeLinux() error {
 }
 
 // NativeLinuxToolGuide describes Linux desktop and browser entry points.
-const NativeLinuxToolGuide = `UI automation (computer.ui_exec): ui.page for live web pages (use ui.page when asked to search in a browser), ui.computer (get_window_state, screenshot, run_actions, open_url) for X11 apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, math/coding/writing, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach file).`
+const NativeLinuxToolGuide = `UI automation (computer.ui_exec): ui.page for live web pages (use ui.page when asked to search in a browser), ui.computer (get_window_state, screenshot, run_actions, open_url) for X11 and KDE Wayland apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, math/coding/writing, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach file).`

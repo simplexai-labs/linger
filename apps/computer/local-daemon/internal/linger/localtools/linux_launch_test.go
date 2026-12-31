@@ -351,7 +351,7 @@ func TestLinuxActionEmbeddedDriverLaunchErrorIsConfirmedFailure(t *testing.T) {
 	env := append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgram}, t.TempDir(), env)
+	client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgramArg()}, t.TempDir(), env)
 	if err != nil {
 		t.Fatalf("start embedded local_linux.py: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestLinuxEmbeddedDriverFiltersLdPreloadNoiseAndIgnoresStillRunningStderr(t 
 		env := append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgram}, t.TempDir(), env)
+		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgramArg()}, t.TempDir(), env)
 		if err != nil {
 			t.Fatalf("start embedded driver: %v", err)
 		}
@@ -418,7 +418,7 @@ func TestLinuxEmbeddedDriverFiltersLdPreloadNoiseAndIgnoresStillRunningStderr(t 
 		env := append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgram}, t.TempDir(), env)
+		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgramArg()}, t.TempDir(), env)
 		if err != nil {
 			t.Fatalf("start embedded driver: %v", err)
 		}
@@ -446,7 +446,7 @@ func TestLinuxEmbeddedDriverFiltersLdPreloadNoiseAndIgnoresStillRunningStderr(t 
 		env := append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgram}, t.TempDir(), env)
+		client, err := startClient(ctx, python, []string{"-u", "-c", nativeLinuxProgramArg()}, t.TempDir(), env)
 		if err != nil {
 			t.Fatalf("start embedded driver: %v", err)
 		}

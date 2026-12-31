@@ -1781,6 +1781,12 @@ func TestLinuxMidLeaseRealOSPipeRespawnAndReadOnlyNoUnknownLeak(t *testing.T) {
 	prevHost := linuxHost
 	linuxHost = func() bool { return true }
 	t.Cleanup(func() { linuxHost = prevHost })
+	// The driver picks its backend from the session environment, and this case
+	// covers X11 helper drop semantics. Clear the Wayland variables so the
+	// pooled driver does not start against a KDE session and answer the
+	// read-only window check on a Wayland desktop.
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
 	shortenForTest(t, &inputPause, time.Millisecond)
 
 	for _, tc := range []struct {

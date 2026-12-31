@@ -37,7 +37,7 @@ func nativeLinuxTools() []tool {
 	application := map[string]any{"type": "string", "enum": linuxApplications}
 	focusProps := map[string]any{"window_id": positiveInt, "pid": positiveInt, "title": str, "app": str}
 	tools := []tool{
-		{Name: "list_windows", Description: "List open X11 desktop windows with window_id, pid, title, app_name, active flag, and bounds. Optional app or pid filters the list.", InputSchema: schema(map[string]any{"app": str, "pid": positiveInt})},
+		{Name: "list_windows", Description: "List open desktop windows with window_id, pid, title, app_name, active flag, and bounds. Optional app or pid filters the list.", InputSchema: schema(map[string]any{"app": str, "pid": positiveInt})},
 		{Name: "get_window_state", Description: "Read the active (or targeted) window as text: its title, the focused control and a numbered list of its controls with their names and values. Prefer it to a screenshot; act on the numbers with click_element and set_value. Pass window_id (and optional pid) to inspect a specific window, or include_screenshot: true to include a screenshot.", InputSchema: schema(map[string]any{
 			"pid":                        positiveInt,
 			"window_id":                  positiveInt,
@@ -46,16 +46,16 @@ func nativeLinuxTools() []tool {
 			"display_only":               boolType,
 		})},
 		{Name: "screenshot", Description: "Capture the desktop. Coordinates use the returned image pixels. Use it when the window state does not show what you need.", InputSchema: schema(nil)},
-		{Name: "focus_window", Description: "Focus and raise an X11 window by window_id, pid, title, or app name.", InputSchema: schema(focusProps)},
-		{Name: "bring_to_front", Description: "Bring an X11 window to the front by window_id, pid, title, or app name (alias of focus_window).", InputSchema: schema(focusProps)},
+		{Name: "focus_window", Description: "Focus and raise a desktop window by window_id, pid, title, or app name.", InputSchema: schema(focusProps)},
+		{Name: "bring_to_front", Description: "Bring a desktop window to the front by window_id, pid, title, or app name (alias of focus_window).", InputSchema: schema(focusProps)},
 		{Name: "click_element", Description: "Click a control by its number from the latest window state. A number from a window that has gone fails instead of clicking something else.", InputSchema: schema(map[string]any{"element": element}, "element")},
 		{Name: "set_value", Description: "Replace the whole text of an editable field, chosen by its number from the latest window state, and read it back.", InputSchema: schema(map[string]any{"element": element, "value": str}, "element", "value")},
 		{Name: "click", Description: "Click the desktop at screenshot coordinates.", InputSchema: schema(map[string]any{"x": number, "y": number, "button": button}, "x", "y")},
 		{Name: "move", Description: "Move the pointer on the desktop.", InputSchema: schema(map[string]any{"x": number, "y": number}, "x", "y")},
 		{Name: "drag", Description: "Hold the left mouse button and drag continuously from x,y to to_x,to_y, then release. Coordinates use the current screenshot pixels.", InputSchema: schema(map[string]any{"x": number, "y": number, "to_x": number, "to_y": number}, "x", "y", "to_x", "to_y")},
 		{Name: "type_text", Description: "Type literal text into the focused application. Unicode is supported. In a terminal a final newline runs the command.", InputSchema: schema(map[string]any{"text": str, "pid": positiveInt, "window_id": positiveInt}, "text")},
-		{Name: "press_key", Description: "Press an X11 key or combination, for example ctrl+s or Return. On Linux, cmd/command/super modifiers map to ctrl and option/opt map to alt.", InputSchema: schema(map[string]any{"key": str, "modifiers": keys, "pid": positiveInt, "window_id": positiveInt}, "key")},
-		{Name: "hotkey", Description: "Press an X11 key combination such as [\"ctrl\", \"s\"] or [\"ctrl\", \"shift\", \"z\"]. On Linux, cmd/command/super modifiers map to ctrl and option/opt map to alt.", InputSchema: schema(map[string]any{"keys": keys, "pid": positiveInt, "window_id": positiveInt}, "keys")},
+		{Name: "press_key", Description: "Press a desktop key or combination, for example ctrl+s or Return. On Linux, cmd/command/super modifiers map to ctrl and option/opt map to alt.", InputSchema: schema(map[string]any{"key": str, "modifiers": keys, "pid": positiveInt, "window_id": positiveInt}, "key")},
+		{Name: "hotkey", Description: "Press a desktop key combination such as [\"ctrl\", \"s\"] or [\"ctrl\", \"shift\", \"z\"]. On Linux, cmd/command/super modifiers map to ctrl and option/opt map to alt.", InputSchema: schema(map[string]any{"keys": keys, "pid": positiveInt, "window_id": positiveInt}, "keys")},
 		{Name: "scroll", Description: "Scroll the focused desktop window.", InputSchema: schema(map[string]any{"direction": direction, "steps": steps}, "direction")},
 		{Name: "open_application", Description: "Open an installed application in the signed-in user's desktop. Optional path is an absolute file or folder path. Applications remain open after the tool session ends.", InputSchema: schema(map[string]any{"application": application, "path": str}, "application")},
 		{Name: "open_url", Description: "Open an http(s) URL or a file:// URL inside the user's home in the user's default browser and its existing profile.", InputSchema: schema(map[string]any{"url": str}, "url")},
@@ -228,7 +228,7 @@ func resolveLinuxFocusTarget(lease *localLinuxLease, action desktopAction) (int6
 		}
 	}
 	if len(candidates) == 0 {
-		return 0, fmt.Errorf("no matching X11 window found: %w", errNotSent)
+		return 0, fmt.Errorf("no matching desktop window found: %w", errNotSent)
 	}
 	best := candidates[0]
 	for _, w := range candidates[1:] {
@@ -245,7 +245,7 @@ func resolveLinuxFocusTarget(lease *localLinuxLease, action desktopAction) (int6
 	return best.WindowID, nil
 }
 
-// linuxComputerCall serves the computer tools on the signed-in user's X11
+// linuxComputerCall serves the computer tools on the signed-in user's desktop
 // desktop through the native driver.
 func (op *operation) linuxComputerCall(ctx context.Context, name string, args json.RawMessage) (out json.RawMessage, callErr error) {
 	started := time.Now()
@@ -739,15 +739,15 @@ func (op *operation) runActionsWithPauseRev(ctx context.Context, args json.RawMe
 // after another window became active, such as one the user clicked.
 var errWindowChanged = errors.New("WINDOW_CHANGED: another window became active since your last observation, so no input was sent; the active window is shown below, so act on it or bring back the window you meant")
 
-// errNoActiveWindow refuses raw keyboard or text input when no X11 window is
+// errNoActiveWindow refuses raw keyboard or text input when no desktop window is
 // active or GNOME's Activities Overview is open, so xdotool cannot send keys
 // into GNOME Shell's search box instead of an application window.
-var errNoActiveWindow = fmt.Errorf("NO_ACTIVE_WINDOW: no X11 window is active (the desktop may be in the GNOME Activities overview or unfocused); click a target window or press Escape and observe again: %w", errNotSent)
+var errNoActiveWindow = fmt.Errorf("NO_ACTIVE_WINDOW: no desktop window is active (the desktop may be in an overview, the screen locked, or unfocused); click a target window or press Escape and observe again: %w", errNotSent)
 
 // noActiveWindowStopped reports a mid-batch stop in run_actions after earlier
 // steps already ran, avoiding errNotSent / outcome="not_dispatched" for a
 // partially executed batch.
-const noActiveWindowStopped = "NO_ACTIVE_WINDOW: no X11 window is active (the desktop may be in the GNOME Activities overview or unfocused), so no further input was sent; click a target window or press Escape and observe again"
+const noActiveWindowStopped = "NO_ACTIVE_WINDOW: no desktop window is active (the desktop may be in an overview, the screen locked, or unfocused), so no further input was sent; click a target window or press Escape and observe again"
 
 // activeWindowEmpty reports whether an X11 active-window reply has no window
 // id (empty output or X11 None "0").

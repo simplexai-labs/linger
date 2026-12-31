@@ -12,9 +12,11 @@ import (
 
 // childEnvironmentKeys are the only variables browser and desktop children
 // inherit. Windows needs its folder variables: Playwright locates chrome.exe
-// and Node resolves system paths through them.
+// and Node resolves system paths through them. KDE's own desktop tools read the
+// session's KDE version, so they need KDE_SESSION_VERSION to accept the session.
 var childEnvironmentKeys = []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR",
 	"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE",
+	"KDE_SESSION_VERSION",
 	"USERPROFILE", "USERNAME", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
 	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "HOMEDRIVE", "HOMEPATH"}
 
