@@ -194,6 +194,10 @@ export const setupMessages = defineMessages("setup", {
     "Intel GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
   reasonGpuUnsupported:
     "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+  reasonDiskSpaceStep1:
+    "Not enough free disk space. Continue to choose another workspace folder.",
+  reasonDiskSpaceRequired:
+    "Not enough free disk space for a local model. Free up space or click Change… below to choose another workspace folder.",
   reasonPlanHeld: "Another app is using the memory it needs. Quit it.",
   reasonPlanUnavailable: "No local model fits this computer.",
   reasonHeld: "Not enough free memory. Close other apps.",

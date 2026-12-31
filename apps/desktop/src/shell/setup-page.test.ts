@@ -574,17 +574,38 @@ describe("setup page two-step welcome", () => {
     expect(card("local").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("goes on to the local model while it is checked, and fills its card in", async () => {
+  it("disables Continue while probing Local model, allows other sources, and shimmers on Step 2 recheck", async () => {
     const { run, push } = await openPage(
       welcome({ state: "checking" }),
       "welcome",
     );
-    open("local");
+    // Subscription/BYOK remain immediately continuable while local check runs.
+    expect(button("source-continue").disabled).toBe(false);
+    card("local").click();
+    expect(card("local").dataset.pending).toBe("true");
+    expect(button("source-continue").disabled).toBe(true);
+    card("local").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    card("local").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(stage()).toBe("choose");
+    // Switching back to BYOK or Subscription re-enables Continue immediately.
+    card("byok").click();
+    expect(button("source-continue").disabled).toBe(false);
+    card("local").click();
+    expect(button("source-continue").disabled).toBe(true);
+    // Once probe resolves eligible, Continue enables and opens Step 2.
+    push(welcome(capable));
+    expect(button("source-continue").disabled).toBe(false);
+    $("source-continue").click();
     expect(stage()).toBe("settings");
     expect($("welcome-title").textContent).toBe("Local model");
-    // The card's outline, quietly shimmering; nothing to change or install.
+    // A recheck triggered from Step 2 shows the pending shimmer outline cleanly.
+    push(welcome({ state: "checking" }));
     expect($("local-row").dataset.pending).toBe("true");
+    expect($("local-row").dataset.unavailable).toBe("false");
     expect($("local-row").getAttribute("aria-busy")).toBe("true");
+    expect($("local-facts").hidden).toBe(false);
     expect($("local-model-name").textContent).toBe("");
     expect($("local-model-sub").textContent).toBe("Checking this computer…");
     expect($("local-model-why-row").hidden).toBe(true);
@@ -592,6 +613,7 @@ describe("setup page two-step welcome", () => {
     expect(button("local-install").disabled).toBe(true);
     push(welcome(capable));
     expect($("local-row").dataset.pending).toBe("false");
+    expect($("local-row").dataset.unavailable).toBe("false");
     expect($("local-model-name").textContent).toBe("qwen3-8b");
     expect(button("local-install").disabled).toBe(false);
     $("local-install").click();
@@ -600,10 +622,10 @@ describe("setup page two-step welcome", () => {
     );
   });
 
-  it("keeps Continue off a local model the check turned down", async () => {
+  it("keeps Continue off a local model while checking and once turned down", async () => {
     const { push } = await openPage(welcome({ state: "checking" }), "welcome");
     card("local").click();
-    expect(button("source-continue").disabled).toBe(false);
+    expect(button("source-continue").disabled).toBe(true);
     push(welcome(small));
     // The pick stays where the person put it, and says why it can't go on.
     expect(card("local").getAttribute("aria-checked")).toBe("true");
@@ -613,6 +635,72 @@ describe("setup page two-step welcome", () => {
     expect(button("source-continue").disabled).toBe(true);
     card("subscription").click();
     expect(button("source-continue").disabled).toBe(false);
+  });
+
+  it("routes disk-space-required to Step 2 with compact unavailable card and folder recovery while blocking hardware unsupported on Step 1", async () => {
+    const diskOnly: SetupLocalModelsCheck = {
+      ...small,
+      diskFreeBytes: 2 * GB,
+      reasons: [reason({ code: "disk-space-required" })],
+    };
+    // Mixed disk + hardware reason stays blocked on Step 1.
+    await openPage(
+      welcome({
+        ...diskOnly,
+        reasons: [
+          reason({ code: "disk-space-required" }),
+          reason({ code: "gpu-unsupported", gpuVendor: "amd" }),
+        ],
+      }),
+      "welcome",
+    );
+    expect(card("local").disabled).toBe(true);
+
+    // Pure disk-space-required stays clickable on Step 1, including after Back.
+    const { run, push } = await openPage(welcome(diskOnly), "welcome");
+    expect(card("local").disabled).toBe(false);
+    expect($("plan-why").textContent).toBe(
+      "Not enough free disk space. Continue to choose another workspace folder.",
+    );
+    card("local").click();
+    expect(button("source-continue").disabled).toBe(false);
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.unavailable).toBe("true");
+    expect($("local-facts").hidden).toBe(true);
+    expect($("local-model-memory").hidden).toBe(true);
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-model-why").textContent).toBe(
+      "Not enough free disk space for a local model. Free up space or click Change… below to choose another workspace folder.",
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+    // Back keeps Local enabled and re-enterable.
+    $("source-back").click();
+    expect(stage()).toBe("choose");
+    expect(card("local").disabled).toBe(false);
+    expect(button("source-continue").disabled).toBe(false);
+    $("source-continue").click();
+    // Changing workspace folder triggers pick -> checking -> ready recovery.
+    $("location-change").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({ op: "local.location.pick" }),
+    );
+    push(welcome({ state: "checking" }));
+    expect($("local-row").dataset.pending).toBe("true");
+    expect($("local-row").dataset.unavailable).toBe("false");
+    expect($("local-facts").hidden).toBe(false);
+    push(welcome(capable));
+    expect($("local-row").dataset.unavailable).toBe("false");
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // Localized zh-CN disk guidance renders Step 1 and Step 2 copy accurately.
+    await openPage(welcome(diskOnly), "welcome", "zh-CN");
+    expect($("plan-why").textContent).toBe(zhCN.setup.reasonDiskSpaceStep1);
+    card("local").click();
+    $("source-continue").click();
+    expect($("local-model-why").textContent).toBe(
+      zhCN.setup.reasonDiskSpaceRequired,
+    );
   });
 
   it("says briefly when the check failed, and the other sources still work", async () => {
@@ -975,9 +1063,10 @@ describe("setup page two-step welcome", () => {
   });
 
   it("shows the hold reason and disables Change on Step 2 when blockedNow arrives without a plan or alongside fitting catalog rows", async () => {
-    const { push } = await openPage(welcome({ state: "checking" }), "welcome");
-    // Enter Step 2 while inspection is still in flight.
+    const { push } = await openPage(welcome(capable), "welcome");
+    // Enter Step 2, then simulate an in-place recheck (e.g. after folder change).
     open("local");
+    push(welcome({ state: "checking" }));
 
     // 1. Plan-less blocked-now hold (e.g. gateway-port-in-use).
     push(
@@ -4010,13 +4099,13 @@ describe("setup page model picker", () => {
       }),
     ];
 
-    // 1. Race: user enters Step 2 while inspection is pending, then inspection resolves
-    //    eligible: false with multiple unfitting models.
+    // 1. Live recheck on Step 2 resolves eligible: false with multiple unfitting models.
     const { push } = await openPage(
-      { ...welcome({ state: "checking" }), platform: "win32" as const },
+      { ...welcome(capable), platform: "win32" as const },
       "welcome",
     );
     open("local");
+    push({ ...welcome({ state: "checking" }), platform: "win32" as const });
     expect(stage()).toBe("settings");
     expect(button("model-change").disabled).toBe(true);
 
@@ -4452,8 +4541,9 @@ describe("setup page layout guards", () => {
       fits: true,
       recommended: true,
     };
-    const { push } = await openPage(welcome({ state: "checking" }), "welcome");
+    const { push } = await openPage(welcome(capable), "welcome");
     open("local");
+    push(welcome({ state: "checking" }));
     expect($("local-model-name").title).toBe("");
     expect($("local-model-sub").title).toBe("");
 
@@ -4557,6 +4647,9 @@ describe("setup page layout guards", () => {
     );
     expect(styleBlock).toMatch(
       /\.source-panel\s*>\s*\.mcard\s*\{[^}]*flex:\s*1 0 auto;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.source-panel\s*>\s*\.mcard\[data-unavailable="true"\]\s*\{[^}]*flex:\s*none;[^}]*justify-content:\s*flex-start;/s,
     );
     expect(styleBlock).toMatch(
       /#local-model-key\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,

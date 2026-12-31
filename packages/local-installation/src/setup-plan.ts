@@ -16,7 +16,9 @@ import {
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 import {
   isLibraryModel,
+  parseSetupModelEnum,
   pickBestFittingSetupModel,
+  SETUP_FITS,
   setupModelsFromDocuments,
   splitLibraryModel,
   type SetupModelOption,
@@ -415,6 +417,58 @@ function unsupportedGpuVendorFromLibrary(
     }
   }
   return gpuVendor;
+}
+
+function diskInsufficientFromLibrary(
+  library: Record<string, unknown> | undefined,
+): boolean {
+  if (
+    library?.schema !== "localmodels.library-status/v1" ||
+    !Array.isArray(library.models) ||
+    library.models.length === 0
+  ) {
+    return false;
+  }
+  // Real localmodels checks disk shortfall before memory fit, so hardware-
+  // incapable hosts emit DISK_INSUFFICIENT on fit="none" rows too; only a
+  // hardware-fitting row that also fits live memory (fits_now === true) proves
+  // switching to a disk with free space will immediately unlock a ready model.
+  let sawFittingDiskInsufficient = false;
+  for (const raw of library.models) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const model = raw as Record<string, unknown>;
+    const modelState = typeof model.state === "string" ? model.state : "";
+    if (
+      modelState === "loaded" ||
+      modelState === "loading" ||
+      modelState === "downloading" ||
+      modelState === "idle"
+    ) {
+      return false;
+    }
+    const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
+    if (!fit || fit === "none") continue;
+    const availability =
+      model.availability &&
+      typeof model.availability === "object" &&
+      !Array.isArray(model.availability)
+        ? (model.availability as Record<string, unknown>)
+        : undefined;
+    if (availability?.downloadable === true) {
+      return false;
+    }
+    const reason =
+      availability?.reason &&
+      typeof availability.reason === "object" &&
+      !Array.isArray(availability.reason)
+        ? (availability.reason as Record<string, unknown>)
+        : undefined;
+    const code = typeof reason?.code === "string" ? reason.code : "";
+    if (code === "PLATFORM_UNSUPPORTED") continue;
+    if (code !== "DISK_INSUFFICIENT") return false;
+    if (model.fits_now === true) sawFittingDiskInsufficient = true;
+  }
+  return sawFittingDiskInsufficient;
 }
 
 function unsupportedGpuVendorFromFacts(
@@ -939,6 +993,11 @@ export function resolveSetupLocalModels({
             ? undefined
             : unsupportedGpuVendorFromFacts(facts)))
         : undefined;
+    const diskSpaceRequired =
+      state === "unavailable" &&
+      onlyPlanUnavailable &&
+      !unsupportedGpuVendor &&
+      diskInsufficientFromLibrary(library);
     reasons = unsupportedGpuVendor
       ? rawReasons.map((reason) =>
           reason.code === "plan-unavailable"
@@ -949,7 +1008,16 @@ export function resolveSetupLocalModels({
               }
             : reason,
         )
-      : rawReasons;
+      : diskSpaceRequired
+        ? rawReasons.map((reason) =>
+            reason.code === "plan-unavailable"
+              ? {
+                  code: "disk-space-required",
+                  message: reason.message,
+                }
+              : reason,
+          )
+        : rawReasons;
   }
 
   return {
