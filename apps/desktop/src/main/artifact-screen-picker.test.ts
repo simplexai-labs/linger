@@ -579,4 +579,68 @@ describe("artifact screen picker", () => {
     expect(ctrlWEvent.preventDefault).toHaveBeenCalledOnce();
     await expect(ctrlWPromise).resolves.toBeUndefined();
   });
+
+  it("allows overriding picker title and detail via optional copy parameter while falling back to host strings", async () => {
+    const source = fakeSource(
+      "screen:0:0",
+      "Primary",
+      "data:image/png;base64,AA",
+    );
+    const parent = new state.MockBaseWindow({}) as unknown as BaseWindow;
+    const controller = new ArtifactScreenPickerController({
+      window: () => parent,
+      canShow: () => true,
+      strings: (filename) => ({
+        title: `Default title (${filename})`,
+        detail: `Default detail (${filename})`,
+        cancelLabel: "Cancel",
+        format: enFormat,
+      }),
+      getSources: vi.fn(async () => [source]),
+      warn: vi.fn(),
+    });
+
+    // 1. Both title and detail overridden.
+    const customPick = controller.pick("", undefined, {
+      title: "Choose what to share with Linger",
+      detail: "Select a screen or window to share, or cancel to deny access.",
+    });
+    await vi.waitFor(() => expect(state.modals).toHaveLength(2));
+    const customModal = state.modals.at(-1)!;
+    const customView = state.views.at(-1)!;
+    expect(customModal.options.title).toBe("Choose what to share with Linger");
+    customView.webContents.emit("did-finish-load");
+    expect(customView.webContents.executedScripts[0]).toContain(
+      '"title":"Choose what to share with Linger"',
+    );
+    expect(customView.webContents.executedScripts[0]).toContain(
+      '"detail":"Select a screen or window to share, or cancel to deny access."',
+    );
+    customView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "app-picker://select/0",
+    );
+    await expect(customPick).resolves.toBe(source);
+
+    // 2. Partial override keeps the host string for the omitted field.
+    const partialPick = controller.pick("demo.html", undefined, {
+      title: "Custom Title Only",
+    });
+    await vi.waitFor(() => expect(state.modals).toHaveLength(3));
+    const partialView = state.views.at(-1)!;
+    partialView.webContents.emit("did-finish-load");
+    expect(partialView.webContents.executedScripts[0]).toContain(
+      '"title":"Custom Title Only"',
+    );
+    expect(partialView.webContents.executedScripts[0]).toContain(
+      '"detail":"Default detail (demo.html)"',
+    );
+    partialView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "app-picker://cancel",
+    );
+    await expect(partialPick).resolves.toBeUndefined();
+  });
 });

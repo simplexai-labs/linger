@@ -435,6 +435,7 @@ describe("PolystrataLiveSession", () => {
       type: "transcript_completed",
       itemId: "ps-turn-1",
       text: "(Voice input)",
+      continuationOf: null,
     });
     expect(collector.events[3]).toEqual({
       type: "text_delta",
@@ -497,6 +498,7 @@ describe("PolystrataLiveSession", () => {
       type: "transcript_completed",
       itemId: "ps-turn-1",
       text: "(Voice input)",
+      continuationOf: null,
     });
 
     // Turn 2: text-only response closes cleanly on turn.eos + unit.state(listen) without audio_done.
@@ -529,6 +531,7 @@ describe("PolystrataLiveSession", () => {
       type: "transcript_completed",
       itemId: "ps-turn-2",
       text: "(Voice input)",
+      continuationOf: null,
     });
 
     await session.close();
@@ -580,6 +583,7 @@ describe("PolystrataLiveSession", () => {
         type: "transcript_completed",
         itemId: "ps-turn-1",
         text: "(Voice input)",
+        continuationOf: null,
       },
       { type: "response_started" },
       {
@@ -786,6 +790,7 @@ describe("PolystrataLiveSession", () => {
         type: "transcript_completed",
         itemId: "ps-turn-2",
         text: "(Voice input)",
+        continuationOf: null,
       },
       { type: "response_started" },
       { type: "text_delta", text: "Reply two", update: false },
@@ -852,6 +857,7 @@ describe("PolystrataLiveSession", () => {
         type: "transcript_completed",
         itemId: "ps-turn-1",
         text: "(Voice input)",
+        continuationOf: null,
       },
       { type: "response_started" },
       { type: "text_delta", text: "Async answer", update: false },
@@ -1262,6 +1268,7 @@ describe("PolystrataLiveSession", () => {
         type: "transcript_completed",
         itemId: "ps-turn-1",
         text: "(Voice input)",
+        continuationOf: null,
       },
       { type: "response_started" },
       { type: "text_delta", text: "First part, ", update: false },
@@ -1495,6 +1502,7 @@ describe("PolystrataLiveSession", () => {
         type: "transcript_completed",
         itemId: "ps-turn-2",
         text: "(Voice input)",
+        continuationOf: null,
       },
       { type: "response_started" },
       { type: "text_delta", text: "Reply two", update: false },
@@ -1502,6 +1510,396 @@ describe("PolystrataLiveSession", () => {
       { type: "audio_delta", pcm: new Int16Array([555, -555]) },
       { type: "audio_done" },
       { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("drops stale sendToolResults after barge-in without closing Reply 2 or sending input.tool_result", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Reply 1 invokes a tool call.
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "old",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    await collector.waitForCount(3);
+
+    // User barges in and cancels Reply 1 before the tool finishes.
+    session.cancel({ playedMs: 120 });
+    await collector.waitForCount(4);
+    await server.waitForFrames(2);
+    socket.send(
+      JSON.stringify({
+        type: "barge_in.ack",
+        played_ms: 120,
+        replayed_tokens: 1,
+        restored: true,
+      }),
+    );
+
+    // Reply 2 begins and queues async audio.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: "Reply two",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 2,
+        action: "speak",
+        acoustic_queued: true,
+      }),
+    );
+    await collector.waitForCount(7);
+
+    // Stale tool results from Reply 1 arrive during Reply 2: must be dropped completely.
+    session.sendToolResults([{ callId: "old", output: '{"ok":true}' }], {
+      reply: false,
+    });
+    session.sendToolResults([{ callId: "old", output: '{"ok":true}' }]);
+
+    // Reply 2 stays open until its async audio lands.
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [100, -100]));
+    await collector.waitForCount(11);
+
+    expect(collector.events.slice(4)).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-2",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Reply two", update: false },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([100, -100]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+    await server.waitForFrames(3);
+    const clientTypes = server.received
+      .filter((frame) => !frame.isBinary)
+      .map(
+        (frame) =>
+          (JSON.parse(frame.data.toString("utf8")) as { type?: string }).type,
+      );
+    expect(clientTypes).toEqual([
+      "session.start",
+      "control.barge_in",
+      "session.close",
+    ]);
+  });
+
+  it("waits for turn.eos and 0x11 audio on sendToolResults(reply: false), or finishes immediately when already complete", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Turn 1: sendToolResults(reply: false) arrives while TTS audio is still streaming.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Starting that now.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "c1",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 1,
+        action: "speak",
+        acoustic_queued: true,
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: false,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [10, -10]));
+    await collector.waitForCount(6);
+
+    session.sendToolResults(
+      [{ callId: "c1", output: '{"status":"started"}' }],
+      {
+        reply: false,
+      },
+    );
+    await server.waitForFrames(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "c1",
+      content: '{"status":"started"}',
+    });
+    // Must not close before turn.eos + final 0x11 arrive.
+    expect(collector.events).toHaveLength(6);
+
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 1,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 1, [20, -20]));
+    await collector.waitForCount(9);
+    expect(collector.events.slice(6)).toEqual([
+      { type: "audio_delta", pcm: new Int16Array([20, -20]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    // Turn 2: turn.eos + final 0x11 audio already completed before sendToolResults(reply: false).
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: "Done queuing.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 2,
+        tool_call_id: "c2",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [30, -30]));
+    await collector.waitForCount(16);
+    expect(collector.events.slice(9).map((e) => e.type)).toEqual([
+      "transcript_completed",
+      "response_started",
+      "text_delta",
+      "function_calls",
+      "audio_started",
+      "audio_delta",
+      "audio_done",
+    ]);
+
+    session.sendToolResults(
+      [{ callId: "c2", output: '{"status":"started"}' }],
+      {
+        reply: false,
+      },
+    );
+    await collector.waitForCount(17);
+    expect(collector.events[16]).toEqual({
+      type: "response_finished",
+      canceled: false,
+    });
+
+    await session.close();
+    await collector.waitDone();
+    await server.waitForFrames(4);
+    const clientTypes = server.received
+      .filter((frame) => !frame.isBinary)
+      .map(
+        (frame) =>
+          (JSON.parse(frame.data.toString("utf8")) as { type?: string }).type,
+      );
+    expect(clientTypes).toEqual([
+      "session.start",
+      "input.tool_result",
+      "input.tool_result",
+      "session.close",
+    ]);
+  });
+
+  it("fails transiently with polystrata_barge_in_timeout when barge_in.ack never arrives", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+      bargeInAckTimeoutMs: 60,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Talking...",
+      }),
+    );
+    await collector.waitForCount(3);
+
+    session.cancel({ playedMs: 100 });
+    await collector.waitForCount(4);
+    expect(collector.events[3]).toEqual({
+      type: "response_finished",
+      canceled: true,
+    });
+
+    await collector.waitDone();
+    expect(collector.error).toBeInstanceOf(LiveSessionError);
+    expect(collector.error).toMatchObject({
+      code: "polystrata_barge_in_timeout",
+      transient: true,
+    });
+  });
+
+  it("finishes silent tell() updates on empty turn.eos and on cancel()", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Silent update ending with an empty turn.eos (no text, audio, or tools).
+    session.tell("Task progress update", false, "upd-silent-eos");
+    await server.waitForFrames(3);
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    await collector.waitForCount(2);
+    expect(collector.events).toEqual([
+      { type: "update_accepted", id: "upd-silent-eos" },
+      {
+        type: "response_finished",
+        canceled: false,
+        updateId: "upd-silent-eos",
+      },
+    ]);
+
+    // Silent update canceled before any output arrives.
+    session.tell("Another quiet update", false, "upd-silent-cancel");
+    await server.waitForFrames(5);
+    session.cancel({ playedMs: 0 });
+    await collector.waitForCount(4);
+    expect(collector.events.slice(2)).toEqual([
+      { type: "update_accepted", id: "upd-silent-cancel" },
+      {
+        type: "response_finished",
+        canceled: true,
+        updateId: "upd-silent-cancel",
+      },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("marks consecutive synthetic (Voice input) turn anchors with continuationOf: null", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    for (const unitIndex of [1, 2]) {
+      socket.send(
+        JSON.stringify({
+          type: "text.delta",
+          unit_index: unitIndex,
+          channel: "speak",
+          text: `Reply ${unitIndex}`,
+        }),
+      );
+      socket.send(JSON.stringify({ type: "turn.eos", unit_index: unitIndex }));
+      socket.send(
+        JSON.stringify({
+          type: "unit.state",
+          unit_index: unitIndex,
+          action: "listen",
+          acoustic_queued: false,
+        }),
+      );
+    }
+
+    await collector.waitForCount(8);
+    const transcripts = collector.events.filter(
+      (event) => event.type === "transcript_completed",
+    );
+    expect(transcripts).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-2",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
     ]);
 
     await session.close();

@@ -784,7 +784,12 @@ function MiniWindow({
                     screenSharing ? m.stopSharingScreen : m.shareScreen,
                   )}
                   aria-pressed={screenSharing}
-                  disabled={!onScreenShare}
+                  disabled={
+                    !state.microphoneActive ||
+                    waking ||
+                    state.status === "closing" ||
+                    !onScreenShare
+                  }
                   onClick={() =>
                     void onScreenShare?.(!screenSharing).catch(() => {
                       showVoiceNotice(t(m.screenShareFailed));

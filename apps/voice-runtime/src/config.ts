@@ -181,9 +181,9 @@ export const calculateWorkerLoad = (activeJobs: number, maxSessions: number) =>
 const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 /**
- * Validates and normalizes VOICE_POLYSTRATA_LIVE_URL. Plaintext ws:// (and
- * http:// promoted to ws://) is permitted only on loopback hosts; remote hosts
- * must use wss:// (or https:// promoted to wss://).
+ * Validates and normalizes VOICE_POLYSTRATA_LIVE_URL. Only loopback hosts
+ * (127.0.0.1, localhost, or ::1) are permitted across ws://, wss://, http://,
+ * and https:// (with http(s):// promoted to ws(s)://).
  */
 export function validatePolystrataLiveUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -211,9 +211,9 @@ export function validatePolystrataLiveUrl(raw: string): string {
       : parsed.protocol === "https:"
         ? "wss:"
         : parsed.protocol;
-  if (protocol === "ws:" && !loopbackHosts.has(parsed.hostname.toLowerCase())) {
+  if (!loopbackHosts.has(parsed.hostname.toLowerCase())) {
     throw new Error(
-      "VOICE_POLYSTRATA_LIVE_URL must use wss:// for non-loopback hosts",
+      "VOICE_POLYSTRATA_LIVE_URL must target a loopback host (127.0.0.1, localhost, or ::1)",
     );
   }
   const pathname =

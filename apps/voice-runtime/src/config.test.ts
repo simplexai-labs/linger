@@ -173,7 +173,7 @@ describe("loadConfig", () => {
     expect(calculateWorkerLoad(16, 16)).toBe(1);
   });
 
-  it("validates and normalizes VOICE_POLYSTRATA_LIVE_URL with loopback-only plaintext guard", () => {
+  it("validates and normalizes VOICE_POLYSTRATA_LIVE_URL with strict loopback-only host guard", () => {
     expect(loadConfig(base).polystrataLiveUrl).toBeUndefined();
     expect(loadConfig(base).polystrataApiKey).toBeUndefined();
 
@@ -188,26 +188,35 @@ describe("loadConfig", () => {
       polystrataApiKey: "ps-key",
     });
 
+    expect(validatePolystrataLiveUrl("ws://localhost:8080")).toBe(
+      "ws://localhost:8080/v1/realtime",
+    );
     expect(validatePolystrataLiveUrl("ws://localhost:18105/")).toBe(
       "ws://localhost:18105/v1/realtime",
     );
     expect(validatePolystrataLiveUrl("ws://[::1]:18105")).toBe(
       "ws://[::1]:18105/v1/realtime",
     );
-    expect(validatePolystrataLiveUrl("https://gpu.example.com:18105")).toBe(
-      "wss://gpu.example.com:18105/v1/realtime",
+    expect(validatePolystrataLiveUrl("wss://127.0.0.1:8080")).toBe(
+      "wss://127.0.0.1:8080/v1/realtime",
     );
-    expect(
-      validatePolystrataLiveUrl("wss://gpu.example.com:18105/custom/ws"),
-    ).toBe("wss://gpu.example.com:18105/custom/ws");
+    expect(validatePolystrataLiveUrl("https://[::1]:8443")).toBe(
+      "wss://[::1]:8443/v1/realtime",
+    );
+    expect(validatePolystrataLiveUrl("wss://127.0.0.1:18105/custom/ws")).toBe(
+      "wss://127.0.0.1:18105/custom/ws",
+    );
 
-    for (const remotePlain of [
+    for (const remote of [
       "ws://192.168.1.20:18105/v1/realtime",
       "http://gpu.example.com:18105",
       "ws://10.0.0.5:18105",
+      "wss://example.com/v1/realtime",
+      "https://example.com",
+      "wss://gpu.example.com:18105/custom/ws",
     ]) {
-      expect(() => validatePolystrataLiveUrl(remotePlain)).toThrow(
-        "VOICE_POLYSTRATA_LIVE_URL must use wss:// for non-loopback hosts",
+      expect(() => validatePolystrataLiveUrl(remote)).toThrow(
+        "VOICE_POLYSTRATA_LIVE_URL must target a loopback host (127.0.0.1, localhost, or ::1)",
       );
     }
 

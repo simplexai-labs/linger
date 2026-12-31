@@ -433,7 +433,7 @@ function waitForVoiceMediaDelay(milliseconds: number) {
   });
 }
 
-function errorName(error: unknown) {
+export function errorName(error: unknown) {
   return typeof error === "object" && error !== null && "name" in error
     ? String(error.name)
     : "";

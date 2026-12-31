@@ -1596,4 +1596,59 @@ describe("Voice Mode mini window", () => {
       await screen.findByText("Unable to share screen"),
     ).toBeInTheDocument();
   });
+
+  it("disables the mini-window Share screen button while connecting, waking, or closing and enables it when active", () => {
+    voice.session!.live = {
+      soundOff: false,
+      screenShareSupported: true,
+      screenSharing: false,
+      waking: false,
+      transcript: [],
+    };
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: false,
+      status: "connecting",
+    };
+    const view = renderWindow({ conversation: false });
+    const shareButton = screen.getByRole("button", {
+      name: "Share screen from the voice window",
+    });
+    expect(shareButton).toBeDisabled();
+
+    // Still disabled while the live model is waking even if the microphone is active.
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "listening",
+    };
+    voice.session!.live = {
+      ...voice.session!.live,
+      waking: true,
+    };
+    view.refresh();
+    expect(shareButton).toBeDisabled();
+
+    // Still disabled while closing.
+    voice.session!.live = {
+      ...voice.session!.live,
+      waking: false,
+    };
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "closing",
+    };
+    view.refresh();
+    expect(shareButton).toBeDisabled();
+
+    // Enabled once active, awake, and not closing.
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "listening",
+    };
+    view.refresh();
+    expect(shareButton).toBeEnabled();
+  });
 });

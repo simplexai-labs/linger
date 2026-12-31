@@ -620,7 +620,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   with `TEAMHUB_SECRET_ENCRYPTION_KEY`), so a save applies without a restart
   on every replica. A save wakes the Node Services voice workers best effort.
   OpenAI Live dispatches target `linger-openai-live-runtime` so a legacy Grok
-  worker cannot receive the call. Unknown explicit engines fail dispatch.
+  worker cannot receive the call. PolyStrata Live (`live_engine: "polystrata"`)
+  dispatches target `linger-polystrata-live-runtime` when
+  `VOICE_POLYSTRATA_LIVE_URL` is configured; config validation restricts
+  `VOICE_POLYSTRATA_LIVE_URL` to loopback hosts (`127.0.0.1`, `localhost`, or
+  `::1`) across `ws`, `wss`, `http`, and `https` without credentials, query, or
+  fragment. Unknown explicit engines fail dispatch.
   Only a save checks a key with its provider, never a use. OpenAI checks
   model access without placing a call. Its 429 quota or budget codes map to
   `VOICE_KEY_NO_BALANCE` and throttling maps to `VOICE_PROVIDER_RATE_LIMITED`. A Soniox key is

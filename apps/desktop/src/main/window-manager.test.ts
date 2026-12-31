@@ -295,13 +295,15 @@ import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { ArtifactPreviewViews } from "./artifact-preview-views.js";
-import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
+import {
+  ArtifactScreenPickerController,
+  formatArtifactDisplaySourceLabels,
+} from "./artifact-screen-picker.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
-  formatArtifactDisplaySourceLabels,
   resolveRemoteDocumentPreviewOrigin,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
@@ -2659,14 +2661,19 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     await host.stop("quit");
   });
 
-  it("allows same-origin getDisplayMedia pre-flight without prompting microphone and enforces picker/origin rules in setDisplayMediaRequestHandler", async () => {
+  it("allows same-origin getDisplayMedia pre-flight without prompting microphone and delegates setDisplayMediaRequestHandler to the thumbnail picker with origin/frame guards", async () => {
     const getStatus = vi.fn(() => "not-determined");
     const ask = vi.fn(async () => false);
-    const { host } = setup(
+    const { host, manager } = setup(
       { serverUrl: "http://127.0.0.1:3000" },
       { microphoneAccess: { getStatus, ask } },
     );
     await host.start();
+    const mainWin = state.windows[0]!;
+    const content = contentView().webContents;
+    // Reveal the main window so ArtifactScreenPickerController.canShow() is true.
+    content.emit("did-finish-load");
+    expect(mainWin.isVisible()).toBe(true);
     const { request, check, displayMedia } = handlers();
 
     // 1. Pre-flight permission request (`media` with empty `mediaTypes`) for
@@ -2703,7 +2710,7 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       false,
     );
 
-    // 2. Untrusted origin and subframe requests to setDisplayMediaRequestHandler fail closed.
+    // 2. Untrusted origin, subframe, detached, and audio-only requests fail closed.
     const untrustedCallback = vi.fn();
     displayMedia(
       {
@@ -2735,7 +2742,22 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     expect(iframeCallback).toHaveBeenCalledWith({});
     expect(state.getSources).not.toHaveBeenCalled();
 
-    // 3. Empty sources fails closed without opening a dialog.
+    const videoFalseCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: false,
+        audioRequested: true,
+      },
+      videoFalseCallback,
+    );
+    await flush();
+    expect(videoFalseCallback).toHaveBeenCalledWith({});
+    expect(state.getSources).not.toHaveBeenCalled();
+
+    // 3. Empty sources fails closed without opening a picker modal or message box.
+    const windowsBeforeEmpty = state.windows.length;
     const emptyCallback = vi.fn();
     state.getSources.mockResolvedValueOnce([]);
     displayMedia(
@@ -2748,13 +2770,29 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       emptyCallback,
     );
     await vi.waitFor(() => expect(emptyCallback).toHaveBeenCalledWith({}));
+    expect(state.windows).toHaveLength(windowsBeforeEmpty);
     expect(state.showMessageBox).not.toHaveBeenCalled();
 
-    // 4. Selecting a screen passes `{ video: source }` without audio and sanitizes window titles.
-    const primaryScreen = { id: "screen:0:0", name: "Built-in Display" };
-    const spoofedWindow = { id: "window:1:0", name: "Cancel\u0007\nSecret" };
-    state.getSources.mockResolvedValueOnce([primaryScreen, spoofedWindow]);
-    state.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    // 4. Delegates to the thumbnail screen picker with custom screen-share copy,
+    // no 8-source truncation, concurrent request serialization, and video-only result.
+    const makeSource = (id: string, name: string) => ({
+      id,
+      name,
+      thumbnail: {
+        isEmpty: () => false,
+        toDataURL: () => "data:image/png;base64,AAAA",
+      },
+    });
+    const sources = [
+      makeSource("screen:0:0", "Built-in Display"),
+      makeSource("window:1:0", "Cancel\u0007\nSecret"),
+      ...Array.from({ length: 8 }, (_, idx) =>
+        makeSource(`window:${idx + 2}:0`, `Window ${idx + 2}`),
+      ),
+    ];
+    expect(sources).toHaveLength(10);
+    state.getSources.mockResolvedValueOnce(sources);
+    const windowsBeforeSelect = state.windows.length;
     const selectCallback = vi.fn();
     displayMedia(
       {
@@ -2766,29 +2804,61 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       selectCallback,
     );
     await vi.waitFor(() =>
-      expect(selectCallback).toHaveBeenCalledWith({ video: primaryScreen }),
+      expect(state.windows).toHaveLength(windowsBeforeSelect + 1),
     );
-    expect("audio" in (selectCallback.mock.calls[0]![0] as object)).toBe(false);
+    expect(state.showMessageBox).not.toHaveBeenCalled();
     expect(state.getSources).toHaveBeenLastCalledWith({
       types: ["screen", "window"],
-      thumbnailSize: { width: 0, height: 0 },
+      thumbnailSize: { width: 320, height: 180 },
     });
-    const dialogOptions = state.showMessageBox.mock.calls.at(-1)?.at(-1) as
-      | {
-          buttons: string[];
-          cancelId: number;
-        }
-      | undefined;
-    expect(dialogOptions?.buttons).toEqual([
-      "Screen 1: Built-in Display",
-      "Window 2: Cancel Secret",
-      "Cancel",
-    ]);
-    expect(dialogOptions?.cancelId).toBe(2);
 
-    // 5. Canceling the picker returns `{}` fail-closed.
-    state.getSources.mockResolvedValueOnce([primaryScreen, spoofedWindow]);
-    state.showMessageBox.mockResolvedValueOnce({ response: 2 });
+    // Concurrent second request fails closed while the first picker is active.
+    const callsBeforeConcurrent = state.getSources.mock.calls.length;
+    const concurrentCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      concurrentCallback,
+    );
+    await vi.waitFor(() => expect(concurrentCallback).toHaveBeenCalledWith({}));
+    expect(state.getSources).toHaveBeenCalledTimes(callsBeforeConcurrent);
+    expect(state.windows).toHaveLength(windowsBeforeSelect + 1);
+
+    const pickerModal = state.windows.at(-1)!;
+    const pickerView = state.views.at(-1)!;
+    expect(pickerModal.options.title).toBe("Choose what to share with Linger");
+    pickerView.webContents.emit("did-finish-load");
+    const injectedScript = pickerView.webContents.executeJavaScript.mock
+      .calls[0]![0] as string;
+    expect(injectedScript).toContain(
+      '"title":"Choose what to share with Linger"',
+    );
+    expect(injectedScript).toContain(
+      '"detail":"Select a screen or window to share, or cancel to deny access."',
+    );
+    expect(injectedScript).toContain('"label":"Screen 1: Built-in Display"');
+    expect(injectedScript).toContain('"label":"Window 2: Cancel Secret"');
+    expect(injectedScript).toContain('"label":"Window 10: Window 9"');
+
+    // Selecting the 10th source (index 9, beyond the old 8-source cap) returns `{ video }` only.
+    pickerView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "app-picker://select/9",
+    );
+    await vi.waitFor(() =>
+      expect(selectCallback).toHaveBeenCalledWith({ video: sources[9] }),
+    );
+    expect("audio" in (selectCallback.mock.calls[0]![0] as object)).toBe(false);
+    expect(state.showMessageBox).not.toHaveBeenCalled();
+
+    // 5. Canceling the thumbnail picker returns `{}` fail-closed.
+    state.getSources.mockResolvedValueOnce(sources.slice(0, 2));
+    const windowsBeforeCancel = state.windows.length;
     const cancelCallback = vi.fn();
     displayMedia(
       {
@@ -2799,16 +2869,22 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       },
       cancelCallback,
     );
+    await vi.waitFor(() =>
+      expect(state.windows).toHaveLength(windowsBeforeCancel + 1),
+    );
+    state.views
+      .at(-1)!
+      .webContents.emit(
+        "will-navigate",
+        { preventDefault: vi.fn() },
+        "app-picker://cancel",
+      );
     await vi.waitFor(() => expect(cancelCallback).toHaveBeenCalledWith({}));
 
-    // 6. When the main window is hidden to tray, showMessageBox omits the hidden parent window.
-    const win = state.windows.at(-1)!;
-    win.hide();
-    expect(win.isVisible()).toBe(false);
-    state.showMessageBox.mockClear();
-    state.getSources.mockResolvedValueOnce([primaryScreen]);
-    state.showMessageBox.mockResolvedValueOnce({ response: 0 });
-    const hiddenParentCallback = vi.fn();
+    // 6. Hiding the window dismisses an open picker and blocks new picks while hidden.
+    state.getSources.mockResolvedValueOnce(sources.slice(0, 1));
+    const windowsBeforeHide = state.windows.length;
+    const dismissCallback = vi.fn();
     displayMedia(
       {
         frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
@@ -2816,21 +2892,82 @@ describe("WindowManagerModule macOS microphone permissions", () => {
         videoRequested: true,
         audioRequested: false,
       },
-      hiddenParentCallback,
+      dismissCallback,
     );
     await vi.waitFor(() =>
-      expect(hiddenParentCallback).toHaveBeenCalledWith({
-        video: primaryScreen,
-      }),
+      expect(state.windows).toHaveLength(windowsBeforeHide + 1),
     );
-    expect(state.showMessageBox).toHaveBeenCalledTimes(1);
-    expect(state.showMessageBox.mock.calls[0]).toHaveLength(1);
-    expect(state.showMessageBox.mock.calls[0]![0]).toEqual(
-      expect.objectContaining({
-        buttons: ["Screen 1: Built-in Display", "Cancel"],
-        cancelId: 1,
-      }),
+    manager.hide();
+    await vi.waitFor(() => expect(dismissCallback).toHaveBeenCalledWith({}));
+    expect(mainWin.isVisible()).toBe(false);
+
+    const callsWhileHidden = state.getSources.mock.calls.length;
+    const hiddenCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      hiddenCallback,
     );
+    await vi.waitFor(() => expect(hiddenCallback).toHaveBeenCalledWith({}));
+    expect(state.getSources).toHaveBeenCalledTimes(callsWhileHidden);
+
+    // 7. Mid-pick navigation: main-page navigation dismisses the picker, and
+    // post-pick frame URL mutation rejects even if a source was selected.
+    manager.show();
+    expect(mainWin.isVisible()).toBe(true);
+    state.getSources.mockResolvedValueOnce(sources.slice(0, 1));
+    const windowsBeforeNavDismiss = state.windows.length;
+    const navDismissCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      navDismissCallback,
+    );
+    await vi.waitFor(() =>
+      expect(state.windows).toHaveLength(windowsBeforeNavDismiss + 1),
+    );
+    content.emit("did-navigate");
+    await vi.waitFor(() => expect(navDismissCallback).toHaveBeenCalledWith({}));
+
+    state.getSources.mockResolvedValueOnce(sources.slice(0, 1));
+    const windowsBeforePostCheck = state.windows.length;
+    const frame = {
+      url: "http://127.0.0.1:3000/rooms/1",
+      parent: null,
+      detached: false,
+    };
+    const navigatedCallback = vi.fn();
+    displayMedia(
+      {
+        frame,
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      navigatedCallback,
+    );
+    await vi.waitFor(() =>
+      expect(state.windows).toHaveLength(windowsBeforePostCheck + 1),
+    );
+    frame.url = "https://evil.example.com/";
+    state.views
+      .at(-1)!
+      .webContents.emit(
+        "will-navigate",
+        { preventDefault: vi.fn() },
+        "app-picker://select/0",
+      );
+    await vi.waitFor(() => expect(navigatedCallback).toHaveBeenCalledWith({}));
+    expect(state.showMessageBox).not.toHaveBeenCalled();
+
     await host.stop("quit");
   });
 

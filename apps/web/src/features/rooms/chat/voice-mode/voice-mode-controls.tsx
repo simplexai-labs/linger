@@ -494,7 +494,11 @@ export function VoiceModeControls(props: {
           )}
           aria-pressed={screenSharing}
           className="aria-pressed:bg-accent aria-pressed:text-foreground"
-          disabled={state.status === "closing" || !voice?.setScreenSharing}
+          disabled={
+            !state.microphoneActive ||
+            state.status === "closing" ||
+            !voice?.setScreenSharing
+          }
           onClick={() => {
             setScreenShareError(undefined);
             void voice?.setScreenSharing?.(!screenSharing).catch(() => {

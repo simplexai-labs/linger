@@ -4,7 +4,6 @@ import {
   WebContentsView,
   app,
   clipboard,
-  desktopCapturer,
   dialog,
   ipcMain,
   nativeImage,
@@ -15,7 +14,6 @@ import {
   shell,
   type BaseWindowConstructorOptions,
   type BrowserWindow,
-  type DesktopCapturerSource,
   type DisplayMediaRequestHandlerHandlerRequest,
   type IpcMainEvent,
   type MessageBoxOptions,
@@ -46,11 +44,7 @@ import {
   ArtifactPreviewViews,
   type ArtifactPreviewViewsHost,
 } from "./artifact-preview-views.js";
-import {
-  ArtifactScreenPickerController,
-  formatArtifactDisplaySourceLabels,
-} from "./artifact-screen-picker.js";
-export { formatArtifactDisplaySourceLabels };
+import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
 import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
 import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
 import { dialogMessages } from "./dialogs.messages.js";
@@ -168,8 +162,6 @@ const ERROR_SURFACE_PROBE_TIMEOUT_MS = 250;
 // builds rendering the unreachable surface before the attribute existed.
 const ROUTE_ERROR_SURFACE_PROBE = `Boolean(document.querySelector('[data-route-error-surface], main.unreachable-stage[data-state]:not([data-state="recovered"])'))`;
 const CANVAS = "#f6f6f6";
-const MAX_DISPLAY_MEDIA_SCREENS = 4;
-const MAX_DISPLAY_MEDIA_SOURCES = 8;
 const COMMANDS = new Set<ShellCommand>(["minimize", "maximize", "close"]);
 
 function toInt(value: number): number {
@@ -363,7 +355,6 @@ export class WindowManagerModule implements Module {
     | undefined;
   #microphonePrompt: Promise<boolean> | undefined;
   #cameraPrompt: Promise<boolean> | undefined;
-  #displayMediaPickerActive = false;
   readonly #previews = new PreviewViews({
     window: () => this.#window,
     content: () => this.#content,
@@ -1945,7 +1936,6 @@ export class WindowManagerModule implements Module {
     const frame = request.frame;
     if (
       this.#quitting ||
-      this.#displayMediaPickerActive ||
       !server ||
       !frame ||
       frame.detached ||
@@ -1960,94 +1950,32 @@ export class WindowManagerModule implements Module {
       return;
     }
 
-    this.#displayMediaPickerActive = true;
-    try {
-      let sources: DesktopCapturerSource[];
-      try {
-        sources = await desktopCapturer.getSources({
-          types: ["screen", "window"],
-          thumbnailSize: { width: 0, height: 0 },
-        });
-      } catch (error) {
-        this.#ctx?.log.warn("window.display_media_sources_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        finish({});
-        return;
-      }
-      if (this.#quitting || sources.length === 0) {
-        finish({});
-        return;
-      }
-      const screens = sources
-        .filter((source) => source.id.startsWith("screen:"))
-        .slice(0, MAX_DISPLAY_MEDIA_SCREENS);
-      const windows = sources
-        .filter((source) => !source.id.startsWith("screen:"))
-        .slice(0, Math.max(0, MAX_DISPLAY_MEDIA_SOURCES - screens.length));
-      const candidates = [...screens, ...windows];
-      if (candidates.length === 0) {
-        finish({});
-        return;
-      }
-      const t = this.#language().t;
-      const labels = formatArtifactDisplaySourceLabels(candidates, {
-        screen: (index, name) =>
-          t(dialogMessages.artifactScreenPickerScreenOption, { index, name }),
-        window: (index, name) =>
-          t(dialogMessages.artifactScreenPickerWindowOption, { index, name }),
-        untitled: t(dialogMessages.artifactScreenPickerUntitled),
-      });
-      const cancelId = labels.length;
-      const options: MessageBoxOptions = {
-        type: "question",
-        message: t(dialogMessages.screenSharePickerTitle),
+    const t = this.#language().t;
+    const chosen = await this.#screenPicker
+      .pick("", undefined, {
+        title: t(dialogMessages.screenSharePickerTitle),
         detail: t(dialogMessages.screenSharePickerDetail),
-        buttons: [...labels, t(dialogMessages.cancel)],
-        defaultId: cancelId,
-        cancelId,
-      };
-      const parent = this.#window;
-      const visibleParent =
-        parent && !parent.isDestroyed() && !this.#isWindowHidden(parent)
-          ? parent
-          : undefined;
-      let response: number;
-      try {
-        ({ response } = await (visibleParent
-          ? dialog.showMessageBox(visibleParent, options)
-          : dialog.showMessageBox(options)));
-      } catch (error) {
+      })
+      .catch((error: unknown) => {
         this.#ctx?.log.warn("window.display_media_picker_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
-        finish({});
-        return;
-      }
-      const currentServer = this.#serverUrl();
-      if (
-        this.#quitting ||
-        !currentServer ||
-        !sameOrigin(currentServer, server) ||
-        frame.detached ||
-        !frame.url ||
-        !sameOrigin(frame.url, currentServer)
-      ) {
-        finish({});
-        return;
-      }
-      const chosen =
-        response >= 0 && response < candidates.length
-          ? candidates[response]
-          : undefined;
-      if (!chosen) {
-        finish({});
-        return;
-      }
-      finish({ video: chosen });
-    } finally {
-      this.#displayMediaPickerActive = false;
+        return undefined;
+      });
+    const currentServer = this.#serverUrl();
+    if (
+      !chosen ||
+      this.#quitting ||
+      !currentServer ||
+      !sameOrigin(currentServer, server) ||
+      frame.detached ||
+      !frame.url ||
+      !sameOrigin(frame.url, currentServer)
+    ) {
+      finish({});
+      return;
     }
+    finish({ video: chosen });
   }
 
   #serveApp(request: Request): Response {

@@ -537,4 +537,39 @@ describe("Voice Mode session engine live mode", () => {
     await pendingShare;
     expect(lateStop).toHaveBeenCalledTimes(1);
   });
+
+  it("treats cross-realm NotAllowedError and AbortError picker cancellations silently while rethrowing other capture errors", async () => {
+    const poly = start({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+    await vi.waitFor(() =>
+      expect(poly.session()?.state.status).toBe("listening"),
+    );
+
+    screenShareMock.start.mockRejectedValueOnce({
+      name: "NotAllowedError",
+      message: "Permission denied",
+    });
+    await expect(poly.engine.setScreenSharing(true)).resolves.toBeUndefined();
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    screenShareMock.start.mockRejectedValueOnce({
+      name: "AbortError",
+      message: "User cancelled",
+    });
+    await expect(poly.engine.setScreenSharing(true)).resolves.toBeUndefined();
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    const unreadable = {
+      name: "NotReadableError",
+      message: "Could not start video source",
+    };
+    screenShareMock.start.mockRejectedValueOnce(unreadable);
+    await expect(poly.engine.setScreenSharing(true)).rejects.toBe(unreadable);
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    poly.engine.dispose();
+  });
 });

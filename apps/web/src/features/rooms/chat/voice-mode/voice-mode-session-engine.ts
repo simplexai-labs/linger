@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { errorName } from "../../voice-control/microphone-devices";
 import type { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
 import {
@@ -797,7 +798,8 @@ export function createVoiceModeSessionEngine({
             snapshot();
           }
         }
-        if (error instanceof Error && error.name === "AbortError") return;
+        const name = errorName(error);
+        if (name === "AbortError" || name === "NotAllowedError") return;
         throw error;
       }
       if (seq === screenShareSeq) {

@@ -202,11 +202,12 @@ func TestLoadVoiceMediaIsOnByDefault(t *testing.T) {
 func TestLoadPolyStrataLiveURLValidation(t *testing.T) {
 	for _, valid := range []string{
 		"ws://127.0.0.1:8095/v1/realtime",
-		"ws://localhost:8095",
+		"ws://localhost:8080",
 		"ws://[::1]:8095",
 		"http://127.0.0.1:8095",
-		"wss://voice.internal/v1/realtime",
-		"https://voice.internal:8095/v1/realtime",
+		"wss://127.0.0.1:8080",
+		"https://[::1]:8443",
+		"https://localhost:8443/v1/realtime",
 	} {
 		t.Run("accepts "+valid, func(t *testing.T) {
 			clearTeamHubEnvironment(t)
@@ -222,9 +223,27 @@ func TestLoadPolyStrataLiveURLValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, invalid := range []string{
+	for _, remote := range []string{
 		"ws://192.168.1.20:8095",
 		"http://example.com",
+		"wss://example.com/v1/realtime",
+		"https://example.com",
+	} {
+		t.Run("rejects remote "+remote, func(t *testing.T) {
+			clearTeamHubEnvironment(t)
+			t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+			t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+			t.Setenv("VOICE_POLYSTRATA_LIVE_URL", remote)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() accepted non-loopback VOICE_POLYSTRATA_LIVE_URL %q", remote)
+			}
+			if !strings.Contains(err.Error(), "VOICE_POLYSTRATA_LIVE_URL must target a loopback host (127.0.0.1, localhost, or ::1)") {
+				t.Fatalf("Load() error = %q, want loopback host error", err.Error())
+			}
+		})
+	}
+	for _, invalid := range []string{
 		"ws://user:pass@127.0.0.1:8095",
 		"ws://127.0.0.1:8095?token=x",
 		"ws://127.0.0.1:8095?",

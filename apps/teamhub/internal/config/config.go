@@ -815,16 +815,13 @@ func validatePolystrataLiveURL(raw string) error {
 	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(raw, "?#") {
 		return errors.New("VOICE_POLYSTRATA_LIVE_URL must be an absolute ws, wss, http, or https URL without credentials, query, or fragment")
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	switch scheme {
-	case "ws", "http":
-		host := strings.ToLower(parsed.Hostname())
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			return errors.New("VOICE_POLYSTRATA_LIVE_URL must use wss:// or https:// for non-loopback hosts")
-		}
-	case "wss", "https":
+	switch strings.ToLower(parsed.Scheme) {
+	case "ws", "wss", "http", "https":
 	default:
 		return errors.New("VOICE_POLYSTRATA_LIVE_URL must be an absolute ws, wss, http, or https URL without credentials, query, or fragment")
+	}
+	if !isLoopbackHostname(strings.ToLower(parsed.Hostname())) {
+		return errors.New("VOICE_POLYSTRATA_LIVE_URL must target a loopback host (127.0.0.1, localhost, or ::1)")
 	}
 	return nil
 }

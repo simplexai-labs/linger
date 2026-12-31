@@ -463,6 +463,7 @@ export class ArtifactScreenPickerController {
   async pick(
     filename: string,
     previewId?: string,
+    copy?: { readonly title?: string; readonly detail?: string },
   ): Promise<DesktopCapturerSource | undefined> {
     if (this.#active || !this.#host.canShow()) return undefined;
     const gen = this.#generation;
@@ -494,8 +495,8 @@ export class ArtifactScreenPickerController {
       const strings = this.#host.strings(filename);
       return await openArtifactScreenPickerWindow({
         parent: this.#host.window(),
-        title: strings.title,
-        detail: strings.detail,
+        title: copy?.title ?? strings.title,
+        detail: copy?.detail ?? strings.detail,
         cancelLabel: strings.cancelLabel,
         sources,
         format: strings.format,

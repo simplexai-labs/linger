@@ -23,6 +23,7 @@ const maximumSendBuffer = 1 << 20;
 const maxSeenAudioKeys = 2_048;
 const defaultHandshakeTimeoutMs = 5_000;
 const defaultSessionTimeoutMs = 15_000;
+const defaultBargeInAckTimeoutMs = 3_000;
 const idleSpeechSilenceClearMs = 1_500;
 const listenStateSilenceClearMs = 800;
 const maxHistoryMessages = 20;
@@ -34,6 +35,7 @@ export interface PolystrataLiveOptions {
   readonly setup: LiveSetup | Promise<LiveSetup>;
   readonly handshakeTimeoutMs?: number;
   readonly sessionTimeoutMs?: number;
+  readonly bargeInAckTimeoutMs?: number;
   readonly now?: () => number;
 }
 
@@ -91,6 +93,7 @@ function buildSystemPrompt(setup: LiveSetup): string {
 export class PolystrataLiveSession implements LiveSession {
   readonly #socket: WebSocket;
   readonly #now: () => number;
+  readonly #bargeInAckTimeoutMs: number;
   readonly #queue: LiveEvent[] = [];
   readonly #waiters: Array<() => void> = [];
   readonly #pendingToolCallIds = new Set<string>();
@@ -117,6 +120,7 @@ export class PolystrataLiveSession implements LiveSession {
   #silenceSinceMs?: number;
   #activeUpdateId?: string;
   #awaitingBargeInAck = false;
+  #bargeInAckTimer?: ReturnType<typeof setTimeout>;
   #responseOpen = false;
   #audioStarted = false;
   #sawTurnEos = false;
@@ -129,9 +133,14 @@ export class PolystrataLiveSession implements LiveSession {
   #rejectReady?: (error: LiveSessionError) => void;
   #rejectEarly?: (error: LiveSessionError) => void;
 
-  private constructor(socket: WebSocket, now: () => number) {
+  private constructor(
+    socket: WebSocket,
+    now: () => number,
+    bargeInAckTimeoutMs: number,
+  ) {
     this.#socket = socket;
     this.#now = now;
+    this.#bargeInAckTimeoutMs = bargeInAckTimeoutMs;
     socket.once("open", () => {
       this.#opened = true;
       const resolve = this.#resolveOpen;
@@ -210,6 +219,7 @@ export class PolystrataLiveSession implements LiveSession {
     const session = new PolystrataLiveSession(
       socket,
       options.now ?? (() => Date.now()),
+      options.bargeInAckTimeoutMs ?? defaultBargeInAckTimeoutMs,
     );
     const opened = new Promise<void>((resolve, reject) => {
       session.#resolveOpen = resolve;
@@ -372,6 +382,14 @@ export class PolystrataLiveSession implements LiveSession {
     if (!this.#ended && !this.#awaitingBargeInAck) {
       if (this.#sendJson({ type: "control.barge_in", played_ms: playedMs })) {
         this.#awaitingBargeInAck = true;
+        this.#clearBargeInAckTimer();
+        this.#bargeInAckTimer = setTimeout(() => {
+          if (!this.#ended && this.#awaitingBargeInAck) {
+            this.#bargeInAckTimer = undefined;
+            this.#fail("polystrata_barge_in_timeout", true);
+          }
+        }, this.#bargeInAckTimeoutMs);
+        this.#bargeInAckTimer.unref?.();
       }
     }
     this.#pendingToolCallIds.clear();
@@ -384,8 +402,10 @@ export class PolystrataLiveSession implements LiveSession {
     this.#sawTtsAudioEos = false;
     if (this.#responseOpen) {
       this.#finishResponse(true);
-    } else {
+    } else if (this.#activeUpdateId !== undefined) {
+      const updateId = this.#activeUpdateId;
       this.#activeUpdateId = undefined;
+      this.#push({ type: "response_finished", canceled: true, updateId });
     }
   }
 
@@ -414,8 +434,12 @@ export class PolystrataLiveSession implements LiveSession {
     results: Array<{ callId: string; output: string }>,
     options?: { reply?: boolean },
   ): void {
-    for (const result of results) {
-      this.#pendingToolCallIds.delete(result.callId);
+    const matched = results.filter((result) =>
+      this.#pendingToolCallIds.has(result.callId),
+    );
+    if (matched.length === 0) return;
+    for (const result of matched) {
+      if (!this.#pendingToolCallIds.delete(result.callId)) continue;
       this.#sendJson({
         type: "input.tool_result",
         tool_call_id: result.callId,
@@ -424,7 +448,7 @@ export class PolystrataLiveSession implements LiveSession {
     }
     if (this.#pendingToolCallIds.size > 0) return;
     if (options?.reply === false) {
-      if (this.#responseOpen) this.#finishResponse(false);
+      this.#maybeFinishResponse();
       return;
     }
     this.#sawTurnEos = false;
@@ -463,6 +487,7 @@ export class PolystrataLiveSession implements LiveSession {
   async close(): Promise<void> {
     if (this.#closing || this.#ended) return;
     this.#closing = true;
+    this.#clearBargeInAckTimer();
     if (this.#socket.readyState === WebSocket.OPEN) {
       this.#sendJson({ type: "session.close" });
       this.#socket.close(1000);
@@ -470,6 +495,13 @@ export class PolystrataLiveSession implements LiveSession {
       this.#socket.terminate();
     }
     this.#end();
+  }
+
+  #clearBargeInAckTimer() {
+    if (this.#bargeInAckTimer !== undefined) {
+      clearTimeout(this.#bargeInAckTimer);
+      this.#bargeInAckTimer = undefined;
+    }
   }
 
   #sendJson(payload: object): boolean {
@@ -502,6 +534,7 @@ export class PolystrataLiveSession implements LiveSession {
   }
 
   #fail(code: string, transient: boolean, detail = "") {
+    this.#clearBargeInAckTimer();
     if (this.#ended) return;
     const error = new LiveSessionError(code, transient, detail);
     this.#failure ??= error;
@@ -511,6 +544,7 @@ export class PolystrataLiveSession implements LiveSession {
   }
 
   #end() {
+    this.#clearBargeInAckTimer();
     if (this.#ended) return;
     this.#ended = true;
     this.#wake();
@@ -559,6 +593,7 @@ export class PolystrataLiveSession implements LiveSession {
         type: "transcript_completed",
         itemId,
         text: "(Voice input)",
+        continuationOf: null,
       });
       this.#push({ type: "response_started" });
     }
@@ -703,6 +738,7 @@ export class PolystrataLiveSession implements LiveSession {
       }
       case "barge_in.ack": {
         this.#awaitingBargeInAck = false;
+        this.#clearBargeInAckTimer();
         return;
       }
       case "context.slid":
@@ -811,6 +847,12 @@ export class PolystrataLiveSession implements LiveSession {
         return;
       }
       case "turn.eos": {
+        if (!this.#responseOpen && this.#activeUpdateId !== undefined) {
+          const updateId = this.#activeUpdateId;
+          this.#activeUpdateId = undefined;
+          this.#push({ type: "response_finished", canceled: false, updateId });
+          return;
+        }
         this.#sawTurnEos = true;
         this.#turnEosUnitIndex =
           typeof msg.unit_index === "number" && Number.isFinite(msg.unit_index)
