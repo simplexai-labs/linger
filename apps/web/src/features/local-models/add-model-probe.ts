@@ -6,6 +6,7 @@ import {
   deriveHostMemoryProfile,
   deriveRescueSearchQuery,
   evaluateProbedVariant,
+  filterRunnableQuantVariants,
   isCustomUnsupportedError,
   pickGgufRescueCandidate,
   selectBestQuantVariant,
@@ -84,6 +85,22 @@ export function repoProbeKey(parsed: ParsedAddModelInput): string | null {
   return `${parsed.hub ?? "auto"}:${parsed.repoId}:${parsed.revision ?? ""}:${parsed.fileName ?? ""}`;
 }
 
+function sanitizeProbeVariants(
+  probe: CustomModelProbeResponse,
+): CustomModelProbeResponse {
+  if (probe.repo?.format && probe.repo.format !== "gguf") return probe;
+  const runnable = filterRunnableQuantVariants(probe.quant_variants ?? []);
+  if (runnable.length === (probe.quant_variants?.length ?? 0)) return probe;
+  const keep = (id?: string) =>
+    id && runnable.some((v) => v.id === id) ? id : undefined;
+  return {
+    ...probe,
+    quant_variants: runnable,
+    recommended_variant_id: keep(probe.recommended_variant_id),
+    selected_quant_id: keep(probe.selected_quant_id),
+  };
+}
+
 function isProbeSupportedArchitecture(
   probe: CustomModelProbeResponse,
 ): boolean {
@@ -130,7 +147,7 @@ async function rescueRawRepository(params: {
   );
   if (!candidate) return null;
 
-  const rescuedProbe = await probeLocalComputerCustomModel(
+  const rawRescuedProbe = await probeLocalComputerCustomModel(
     client,
     tenantId,
     computerId,
@@ -142,6 +159,7 @@ async function rescueRawRepository(params: {
   );
   if (signal.aborted) return null;
 
+  const rescuedProbe = sanitizeProbeVariants(rawRescuedProbe);
   const rescuedHost = deriveHostMemoryProfile(view, rescuedProbe.host);
   const rescuedBest = selectBestQuantVariant(
     rescuedProbe.quant_variants ?? [],
@@ -185,7 +203,7 @@ export async function executeCustomModelProbe(params: {
   const scopedToken = options.tokenValue?.trim() || undefined;
 
   try {
-    const response = await probeLocalComputerCustomModel(
+    const rawResponse = await probeLocalComputerCustomModel(
       client,
       tenantId,
       computerId,
@@ -198,6 +216,7 @@ export async function executeCustomModelProbe(params: {
       signal,
     );
     if (signal.aborted) return { kind: "aborted" };
+    const response = sanitizeProbeVariants(rawResponse);
 
     if (response.outcome === "gated") {
       return {

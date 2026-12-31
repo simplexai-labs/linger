@@ -11,10 +11,13 @@ import { cn } from "@/lib/cn";
 import {
   cleanRepoDisplayName,
   evaluateProbedVariant,
+  filterRunnableQuantVariants,
   selectBestQuantVariant,
   sortVariantsSmallestFirst,
+  variantDisplayInfo,
   type HostMemoryProfile,
   type ProbedVariantVerdict,
+  type VariantDisplayInfo,
 } from "./custom-model-fit";
 import { customModelsMessages as cm } from "./custom-models.messages";
 import type {
@@ -53,21 +56,48 @@ export function ProbeGuardrailCard({
 }: ProbeGuardrailCardProps) {
   const t = useT();
   const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
-  const variants = useMemo(
-    () => sortVariantsSmallestFirst(probe.quant_variants ?? []),
-    [probe.quant_variants],
-  );
-  const recommendedVariantId = useMemo(
-    () =>
-      selectBestQuantVariant(probe.quant_variants ?? [], host, {
-        recommendedVariantId: probe.recommended_variant_id,
-      })?.id,
-    [host, probe.quant_variants, probe.recommended_variant_id],
-  );
+  const variants = useMemo(() => {
+    const raw = probe.quant_variants ?? [];
+    return sortVariantsSmallestFirst(
+      probe.repo?.format && probe.repo.format !== "gguf"
+        ? raw
+        : filterRunnableQuantVariants(raw),
+    );
+  }, [probe.quant_variants, probe.repo?.format]);
+  const recommendedVariantId = useMemo(() => {
+    if (variants.length <= 1) return undefined;
+    const best = selectBestQuantVariant(variants, host, {
+      recommendedVariantId: probe.recommended_variant_id,
+    });
+    return best &&
+      evaluateProbedVariant({ host, variant: best }).verdict === "good"
+      ? best.id
+      : undefined;
+  }, [host, probe.recommended_variant_id, variants]);
   const repoId = probe.repo?.repo_id ?? probe.repo_id ?? "";
   const title = cleanRepoDisplayName(probe.repo?.title ?? repoId, repoId);
-  const downloadSize = formatGigabytes(verdict.downloadBytes, t);
-  const isRecommended = selectedVariant.id === recommendedVariantId;
+  const formatSizeMeta = (bytes: number, note?: string) => {
+    const size = formatGigabytes(bytes, t);
+    return note ? `${size} · ${note}` : size;
+  };
+  const formatTooltip = (info: VariantDisplayInfo) => {
+    const notes = [
+      info.extraShards > 0
+        ? t(cm.extraSplitFiles, { count: info.extraShards })
+        : "",
+      info.mmprojName ?? "",
+    ].filter(Boolean);
+    return notes.length > 0
+      ? `${info.primaryPath} (${notes.join(", ")})`
+      : info.primaryPath;
+  };
+  const selectedInfo = variantDisplayInfo(selectedVariant, variants);
+  const selectedSizeMeta = formatSizeMeta(
+    selectedVariant.total_download_bytes,
+    verdict.verdict === "good" && selectedVariant.id === recommendedVariantId
+      ? t(cm.sizeOptionRecommended)
+      : undefined,
+  );
   const hubLabel =
     probe.repo?.hub === "modelscope"
       ? t(cm.hubModelScope)
@@ -153,39 +183,50 @@ export function ProbeGuardrailCard({
 
         {variants.length > 0 ? (
           <div className="border-t border-border/50 pt-3">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">{t(cm.sizeLabel)}</span>
-              {variants.length > 1 ? (
-                <button
-                  aria-expanded={sizeMenuOpen}
-                  className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setSizeMenuOpen((open) => !open)}
-                  type="button"
-                >
-                  <span className="tabular-nums">
-                    {downloadSize}
-                    {isRecommended ? ` · ${t(cm.sizeOptionRecommended)}` : ""}
-                  </span>
-                  <Icon
-                    className={cn(
-                      "text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-                      sizeMenuOpen && "rotate-180",
-                    )}
-                    icon={ArrowDown01Icon}
-                    size={14}
-                  />
-                </button>
-              ) : (
-                <span className="tabular-nums font-medium text-foreground">
-                  {downloadSize}
-                </span>
-              )}
+            <div className="text-xs text-muted-foreground">
+              {t(cm.sizeLabel)}
             </div>
+            {variants.length > 1 ? (
+              <button
+                aria-expanded={sizeMenuOpen}
+                className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setSizeMenuOpen((open) => !open)}
+                title={formatTooltip(selectedInfo)}
+                type="button"
+              >
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  {selectedInfo.title}
+                </span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {selectedSizeMeta}
+                </span>
+                <Icon
+                  className={cn(
+                    "shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+                    sizeMenuOpen && "rotate-180",
+                  )}
+                  icon={ArrowDown01Icon}
+                  size={14}
+                />
+              </button>
+            ) : (
+              <div
+                className="mt-1.5 flex items-center justify-between gap-2 text-xs"
+                title={formatTooltip(selectedInfo)}
+              >
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  {selectedInfo.title}
+                </span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {selectedSizeMeta}
+                </span>
+              </div>
+            )}
 
             {variants.length > 1 ? (
               <AutoHeight open={sizeMenuOpen}>
                 <div
-                  className="mt-2.5 max-h-48 space-y-1 overflow-y-auto rounded-xl bg-muted/35 p-1.5"
+                  className="mt-2 max-h-48 space-y-0.5 overflow-y-auto rounded-xl bg-muted/35 p-1.5"
                   role="listbox"
                 >
                   {variants.map((variant) => {
@@ -194,6 +235,7 @@ export function ProbeGuardrailCard({
                       variant,
                     });
                     const chosen = variant.id === selectedVariant.id;
+                    const optionInfo = variantDisplayInfo(variant, variants);
                     const optionNote =
                       optionVerdict.verdict === "blocked"
                         ? optionVerdict.blockReason === "disk"
@@ -221,17 +263,17 @@ export function ProbeGuardrailCard({
                           setSizeMenuOpen(false);
                         }}
                         role="option"
+                        title={formatTooltip(optionInfo)}
                         type="button"
                       >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="shrink-0 tabular-nums">
-                            {formatGigabytes(variant.total_download_bytes, t)}
-                          </span>
-                          {optionNote ? (
-                            <span className="truncate text-xs text-muted-foreground">
-                              · {optionNote}
-                            </span>
-                          ) : null}
+                        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                          {optionInfo.title}
+                        </span>
+                        <span className="shrink-0 tabular-nums font-normal text-muted-foreground">
+                          {formatSizeMeta(
+                            variant.total_download_bytes,
+                            optionNote,
+                          )}
                         </span>
                         {chosen ? (
                           <Icon

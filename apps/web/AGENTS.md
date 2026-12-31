@@ -455,7 +455,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   community search results (never guessing fit or file size from repo names),
   silent zero-download probing on full URLs or explicit submit/Download clicks
   (cancelled if the user switches tabs), Kit-authoritative fit verdicts with a
-  `Size` selector, a `not_found_or_private` state with an optional token
+  minimal single-line `Version` selector (quant title, total size, hover file
+  tooltip) and auxiliary GGUF filtering, a `not_found_or_private` state with an optional token
   disclosure alongside the on-demand repo-scoped token field for genuinely
   gated repositories, and exact-stem raw non-GGUF auto-rescue.
   `From this computer` auto-scans local model folders (Ollama, LM Studio,

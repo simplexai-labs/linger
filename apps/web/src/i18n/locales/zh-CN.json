@@ -1860,7 +1860,10 @@
     "tabDownload": "下载",
     "tabFromComputer": "从这台电脑",
     "doneAction": "完成",
-    "sizeLabel": "大小",
+    "sizeLabel": "版本",
+    "extraSplitFiles": {
+      "other": "另有 {count} 个分片"
+    },
     "actionCancel": "取消"
   },
   "runtimeStatus": {

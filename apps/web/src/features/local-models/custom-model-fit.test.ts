@@ -7,13 +7,16 @@ import {
   deriveHostMemoryProfile,
   deriveRescueSearchQuery,
   evaluateProbedVariant,
+  filterRunnableQuantVariants,
   formatCompactCount,
+  isAuxiliaryGgufPath,
   isCustomUnsupportedError,
   parseAddModelInput,
   pickGgufRescueCandidate,
   rankSearchResults,
   selectBestQuantVariant,
   sortVariantsSmallestFirst,
+  variantDisplayInfo,
 } from "./custom-model-fit";
 import type {
   CustomModelProbeHost,
@@ -349,6 +352,67 @@ describe("selectBestQuantVariant & evaluateProbedVariant", () => {
       canDownload: false,
       verdict: "blocked",
     });
+  });
+  it("filters auxiliary GGUFs without catching -MTP/-iMatrix/Eagle base weights and builds hover tooltips", () => {
+    const aux =
+      "MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf dflash2/Qwen4-Q4_K_M.gguf dspark-DeepSeek-Q4_K_M.gguf AtomicChat/Qwen4-LoRA.gguf SC117/Qwen4-P3-LoRA-r2-F16.gguf mtp-Qwen4-Q4_K.gguf imatrix-qwen.gguf lora/adapter-q4.gguf eagle/head-q4.gguf eagle3-draft-q4.gguf ggml-vocab-qwen.gguf ngram/Qwen4-ngram-q4.gguf".split(
+        " ",
+      );
+    const main =
+      "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf Qwen3.5-9B-NEO-MAX-MTP-Q4_K_M.gguf Qwen3.8-27B-iMatrix-NVFP4-MTP.gguf Eagle-1-Mini.Q4_K_M.gguf Eagle-7B-Q4_K_M.gguf eagle-3b-preview.Q4_K_M.gguf Llama-3.1-8B-Instruct-LoRA-merged-Q4_K_M.gguf Qwen2.5-7B-LoRA-Q4_K_M.gguf vocab.json adapter_config.json lora/adapter_config.json".split(
+        " ",
+      );
+    expect(aux.every(isAuxiliaryGgufPath)).toBe(true);
+    expect(main.some(isAuxiliaryGgufPath)).toBe(false);
+    const mk = (
+      id: string,
+      path: string,
+      g: number,
+      extra?: Partial<CustomModelQuantVariant>,
+    ) =>
+      makeVariant({
+        files: [{ path, size_bytes: gb(g) }],
+        id,
+        label: id,
+        quant: id,
+        total_download_bytes: gb(g),
+        ...extra,
+      });
+    const a = mk("Q4_K_M", aux[0]!, 1.1);
+    const b = mk("UD-Q4_K_M", main[0]!, 33.6, {
+      mmproj_bytes: gb(0.8),
+      mmproj_file: "mmproj-BF16.gguf",
+      shard_count: 2,
+      sharded: true,
+    });
+    const noFiles = {
+      ...b,
+      files: undefined as never,
+      mmproj_file: undefined,
+      shard_count: 1,
+    };
+    expect(filterRunnableQuantVariants([a, b, noFiles])).toEqual([b, noFiles]);
+    const opt = { matchedFileName: "x", recommendedVariantId: "Q4_K_M" };
+    expect(selectBestQuantVariant([a, b, noFiles], host, opt)).toBe(b);
+    expect(variantDisplayInfo(b, [b])).toEqual({
+      extraShards: 1,
+      mmprojName: "mmproj-BF16.gguf",
+      primaryPath: main[0],
+      title: "UD-Q4_K_M",
+    });
+    expect(variantDisplayInfo(noFiles)).toEqual({
+      extraShards: 0,
+      mmprojName: undefined,
+      primaryPath: "UD-Q4_K_M",
+      title: "UD-Q4_K_M",
+    });
+    const d1 = mk("v1", "a/m.gguf", 4, {
+      label: "Q4_K_M (a)",
+      quant: "Q4_K_M",
+    });
+    const d2 = mk("v2", "b/m.gguf", 4, { label: "Q4_K_M", quant: "Q4_K_M" });
+    expect(variantDisplayInfo(d1, [d1, d2]).title).toBe("Q4_K_M (a)");
+    expect(variantDisplayInfo(d2, [d1, d2]).title).toBe("Q4_K_M · b");
   });
 });
 
