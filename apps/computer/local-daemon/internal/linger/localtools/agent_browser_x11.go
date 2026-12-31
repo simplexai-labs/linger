@@ -219,8 +219,8 @@ func linuxFirefoxCandidates(env []string) []string {
 func pickLinuxAgentBrowser(selector string, env []string) (linuxAgentBrowser, error) {
 	chromePaths, _ := BrowserCandidates("linux", env)
 	browsers := []linuxAgentBrowser{
-		{Key: "linux.chrome", Name: "Chrome/Chromium", Executable: firstFile(chromePaths), Chromium: true},
-		{Key: "linux.firefox", Name: "Firefox", Executable: firstFile(linuxFirefoxCandidates(env)), Chromium: false},
+		{Key: "linux.chrome", Name: "Chrome/Chromium", Executable: FirstBrowserExecutable("linux", chromePaths), Chromium: true},
+		{Key: "linux.firefox", Name: "Firefox", Executable: FirstBrowserExecutable("linux", linuxFirefoxCandidates(env)), Chromium: false},
 	}
 	want := ""
 	switch strings.ToLower(strings.TrimSpace(selector)) {

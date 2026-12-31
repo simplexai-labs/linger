@@ -2649,11 +2649,11 @@ window diff, because Cua already waits for its own read-back after input. The MC
 initialize result carries no usage instructions, because Codex prepends them to
 every tool description and the model's tool listing would be truncated.
 
-On macOS and Windows, whenever Google Chrome is installed and the owner has
+On macOS, Windows and Linux, whenever Google Chrome is installed and the owner has
 neither connected it nor skipped the connection, browser tools ask to connect
-the owner's Chrome through the Playwright Extension. Owners who choose "Skip
+the owner's Chrome through the Linger extension. Owners who choose "Skip
 and remember" (persisted as `computer-tools/browser-connections/<owner>.skip`)
-or Computers without Chrome installed (and Linux) use a dedicated local CDP
+or Computers without Chrome installed use a dedicated local CDP
 profile stored under `computer-tools/browser-profiles/` in the state directory.
 A later successful `configure` clears the skip record automatically. That local
 profile runs in Google Chrome, or on macOS and Windows in Microsoft Edge when
@@ -3073,20 +3073,36 @@ Linger or the extension cancels in-flight handshakes, stops active Playwright
 relays, and detaches extension debugging without closing user-created tabs.
 The official Playwright Extension's token mode (`extension_kind: "playwright"`)
 remains supported in the same private store.
-macOS and Windows support this mode; Linux returns `unsupported`. When Google
+macOS, Windows and Linux support everyday Chrome. When Google
 Chrome is installed and the owner has neither connected it nor chosen "Skip and
 remember", the status is `not_connected` and browser calls wait for the user to
 connect or skip rather than silently falling back to the built-in local CDP
 browser. Completing either Linger extension pairing or Playwright token
 configuration clears any earlier "Skip and remember" marker for that owner. A
 Computer that can connect the everyday browser declares the host capability
-`browser_connection`. A Linux Computer, or one without the local browser tools,
-does not declare it, answers a connection request as unsupported, and does not
-tell Agents to post a connection card.
+`browser_connection`. Without Google Chrome or an online Linger extension, an
+unpaired Computer reports `isolated`. Settings keeps the connection action
+available even after a Brave or Edge extension goes idle. During pairing the
+code and cancel action remain visible if Chrome becomes unavailable. On Linux,
+Chromium, including Snap, remains available for isolated browsing.
+If a paired Linger extension cannot report its browser executable on Linux,
+the Daemon tries non-Snap Chromium as a last resort. This fallback does not
+trigger pairing prompts or change the browser check in `doctor`.
 
-On Linux the managed browser is the first Google Chrome or Chromium found in the
-usual install folders, Snap included, and then on `PATH`. A Snap browser keeps
-its Agent profiles under `~/snap/<name>/common/linger-browser-profiles/`,
+On Linux, browser profiles and Native Messaging manifests use an absolute
+`XDG_CONFIG_HOME`, falling back to `~/.config`. The installer removes group
+write access from an existing `NativeMessagingHosts` directory only when
+the current user and their primary group own it and it has no special
+permission bits or world write access. This tightens `0775` to `0755` and
+`0770` to `0750`. It refuses symlinks and world-writable directories.
+The Linux CLI uninstaller checks both the configured directory and
+`~/.config` for manifests that point to the removed installation. It hands
+them off to a surviving installation or removes them if none remains.
+
+On Linux the managed browser uses the first Google Chrome or Chromium binary
+the user can execute. The Daemon searches standard install folders, including
+Snap, before `PATH`. A Snap browser keeps its Agent profiles under
+`~/snap/<name>/common/linger-browser-profiles/`,
 because confinement denies the hidden state folder. Without `DISPLAY` or
 `WAYLAND_DISPLAY` the browser tools fail with that reason before starting Chrome.
 Before a launch, the Daemon stops a Chrome that an earlier Daemon left on the
@@ -3118,7 +3134,9 @@ then fails with `BROWSER_BUSY`, which Live reports as `browser_busy`. A task
 passes the seat on when it ends and its Playwright child has stopped, even when
 an unrelated part of its cleanup fails. The `computer` tool names are Cua 0.84.1's real names, such as
 `move_cursor`, `press_key`, `launch_app` and `bring_to_front`. `doctor` reports
-Chrome and the extension.
+which Google Chrome profiles have the Linger or Playwright extension. On Linux
+it checks `google-chrome/` under the same configuration directory, reports isolated browsing when only
+Chromium is available, and warns when neither browser is installed.
 
 The release bundle pins Playwright MCP 0.0.86 and QuickJS-WASI 3.6.2.
 CLI and Desktop ship the same engine in `cli/computer-tools/node_modules/quickjs-wasi/`.

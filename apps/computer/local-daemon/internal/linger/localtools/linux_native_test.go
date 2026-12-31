@@ -125,19 +125,157 @@ func TestNativeLinuxParseWindowAndHotkeyArguments(t *testing.T) {
 	}
 }
 
-func TestNativeLinuxKeepsEverydayChromeUnsupported(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux only")
+func TestNativeLinuxEverydayChrome(t *testing.T) {
+	requireLinux(t)
+	home := environmentValue(chromeHome(t), "HOME")
+	config := t.TempDir()
+	extension := filepath.Join(config, "google-chrome", "Profile 1", "Extensions", LingerStoreExtensionID)
+	if err := os.MkdirAll(extension, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	manager, err := New(Options{StateDirectory: t.TempDir()})
+	manager, err := New(Options{StateDirectory: t.TempDir(), Environment: map[string]string{"HOME": home, "PATH": home, "XDG_CONFIG_HOME": config}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manager.journal == nil {
-		t.Fatal("native Linux desktop input has no action journal")
+	t.Cleanup(func() { _ = manager.Close() })
+	manager.browserCandidatesFn = linuxBrowsersOnPath
+	if !manager.ConnectsEverydayBrowser() {
+		t.Fatal("Linux must advertise the browser_connection capability")
 	}
-	if status := manager.browserStatus("", "", nil); status.State != browserUnsupported {
-		t.Fatalf("browser status = %q", status.State)
+	status, err := manager.BrowserConnection(t.Context(), "tenant", "owner", "status", "", "")
+	if err != nil || status.State != browserNotConnected || status.PairingSupported == nil || !*status.PairingSupported ||
+		status.ExtensionInstalled == nil || !*status.ExtensionInstalled {
+		t.Fatalf("browser status = %+v, err = %v", status, err)
+	}
+}
+
+func requireLinux(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+}
+
+func TestLinuxChromiumStaysAvailableForIsolatedBrowsing(t *testing.T) {
+	requireLinux(t)
+	m := newConnectionManager(t)
+	m.env = chromeHome(t)
+	if _, err := m.BrowserConnection(t.Context(), "tenant", "skipped", "skip", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"chromium", "chromium-browser"} {
+		dir := t.TempDir()
+		chrome := filepath.Join(dir, "google-chrome")
+		if err := os.WriteFile(chrome, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		// Snap dispatches on the symlink name passed to its launcher.
+		launcher := filepath.Join(dir, "snap")
+		if err := os.WriteFile(launcher, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(launcher, path); err != nil {
+			t.Fatal(err)
+		}
+		if name == "chromium" {
+			if err := os.WriteFile(filepath.Join(dir, "chromium-browser"), nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.env = []string{"PATH=" + dir}
+		if got := managedBrowserExecutable(m.browserCandidates(false)); got != path {
+			t.Errorf("isolated browser = %q, want %q", got, path)
+		}
+		if got := m.resolveUserChromeExecutable(&browserConnection{ExtensionKind: browserExtensionLinger, BrowserExecutable: chrome}); got != "" {
+			t.Errorf("unusable Chrome selected for pairing: %q", got)
+		}
+		if got := m.resolveUserChromeExecutable(&browserConnection{ExtensionKind: browserExtensionLinger, GrantID: "grant", InstallationID: "install"}); got != "" {
+			t.Errorf("selected Snap for Native Messaging: %q", got)
+		}
+		for _, owner := range []string{"new", "skipped"} {
+			status, err := m.BrowserConnection(t.Context(), "tenant", owner, "status", "", "")
+			if err != nil || status.State != browserIsolated || status.PairingSupported == nil || !*status.PairingSupported {
+				t.Fatalf("%s only, owner %s: status = %+v, err = %v", name, owner, status, err)
+			}
+		}
+	}
+}
+
+func TestLinuxPairedChromiumWithoutReportedExecutable(t *testing.T) {
+	requireLinux(t)
+	m := newConnectionManager(t)
+	dir := t.TempDir()
+	m.env = []string{"PATH=" + dir}
+	paired := &browserConnection{ExtensionKind: browserExtensionLinger, GrantID: "grant", InstallationID: "install"}
+	for _, name := range []string{"chromium-browser", "chromium"} {
+		chromium := filepath.Join(dir, name)
+		if err := os.WriteFile(chromium, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.resolveUserChromeExecutable(paired); got != chromium {
+			t.Errorf("paired browser = %q, want %q", got, chromium)
+		}
+	}
+	stale := *paired
+	stale.BrowserExecutable = filepath.Join(dir, "removed-browser")
+	if got := m.resolveUserChromeExecutable(&stale); got != "" {
+		t.Errorf("switched to %q after the paired browser disappeared", got)
+	}
+	if got := m.resolveUserChromeExecutable(&browserConnection{ExtensionKind: browserExtensionPlaywright}); got != "" {
+		t.Errorf("selected Chromium for Playwright: %q", got)
+	}
+	if m.everydayChrome() {
+		t.Error("Chromium alone should not prompt unpaired users to connect")
+	}
+	chrome := filepath.Join(t.TempDir(), "google-chrome")
+	if err := os.WriteFile(chrome, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.env = []string{"PATH=" + dir + ":" + filepath.Dir(chrome)}
+	if got := m.resolveUserChromeExecutable(paired); got != chrome {
+		t.Errorf("paired browser = %q, want preferred Chrome %q", got, chrome)
+	}
+}
+
+func TestLinuxPairingRemainsAvailableAfterExtensionGoesIdle(t *testing.T) {
+	requireLinux(t)
+	m := newConnectionManager(t)
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{
+		{0, browserNotConnected},
+		{installReportMaxAge + time.Second, browserIsolated},
+	} {
+		m.pairing.installs = map[string]installationReport{"brave": {lastSeen: time.Now().Add(-tc.age)}}
+		status, err := m.BrowserConnection(t.Context(), "tenant", "owner", "status", "", "")
+		if err != nil || status.State != tc.want || status.PairingSupported == nil || !*status.PairingSupported {
+			t.Fatalf("report age %s: status = %+v, err = %v", tc.age, status, err)
+		}
+	}
+}
+
+func TestLinuxBrowserPairingRemainsCancellableWithoutChrome(t *testing.T) {
+	requireLinux(t)
+	m := newConnectionManager(t)
+	m.env = chromeHome(t)
+	started, err := m.BrowserConnection(t.Context(), "tenant", "owner", "start_pairing", "", "")
+	if err != nil || started.Pairing == nil || started.Pairing.Code == "" {
+		t.Fatalf("start pairing: %+v, err = %v", started, err)
+	}
+
+	m.env = nil
+	status, err := m.BrowserConnection(t.Context(), "tenant", "owner", "status", "", "")
+	if err != nil || status.State != browserIsolated || status.PairingSupported == nil || !*status.PairingSupported ||
+		status.Pairing == nil || status.Pairing.State != "pending" || status.Pairing.Code != started.Pairing.Code {
+		t.Fatalf("pending pairing unavailable: %+v, err = %v", status, err)
+	}
+	cancelled, err := m.BrowserConnection(t.Context(), "tenant", "owner", "cancel_pairing", "", "")
+	if err != nil || cancelled.State != browserIsolated || cancelled.Pairing != nil ||
+		cancelled.PairingSupported == nil || !*cancelled.PairingSupported {
+		t.Fatalf("after cancellation: %+v, err = %v", cancelled, err)
 	}
 }
 

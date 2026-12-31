@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
@@ -13,7 +14,7 @@ import (
 // InstallNativeMessagingHost writes Chrome's user-level Native Messaging host
 // manifest for the Linger browser extension. On macOS and Linux it writes into
 // Chrome's default location and any installed Chromium-family browser folders.
-func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
+func InstallNativeMessagingHost(homeDir, executable string, env []string) error {
 	if homeDir == "" || executable == "" {
 		return nil
 	}
@@ -21,7 +22,7 @@ func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
 	if err != nil {
 		return err
 	}
-	targets := nativeMessagingManifestDirs(runtime.GOOS, homeDir)
+	targets := nativeMessagingManifestDirs(runtime.GOOS, homeDir, env)
 	var firstErr error
 	for _, target := range targets {
 		if target.onlyIfParentExists {
@@ -29,7 +30,7 @@ func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
 				continue
 			}
 		}
-		if mkErr := os.MkdirAll(target.dir, 0o750); mkErr != nil {
+		if mkErr := prepareNativeMessagingDir(target.dir); mkErr != nil {
 			if firstErr == nil {
 				firstErr = mkErr
 			}
@@ -43,12 +44,36 @@ func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
 	return firstErr
 }
 
+func prepareNativeMessagingDir(path string) error {
+	if err := os.MkdirAll(path, 0o750); err != nil || runtime.GOOS != "linux" {
+		return err
+	}
+	// Other installers can leave this directory group-writable. Only remove
+	// group write on the same directory we inspected.
+	dir, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	mode := info.Mode()
+	if mode&^os.ModePerm == os.ModeDir && mode.Perm()&0o002 == 0 && mode.Perm()&0o020 != 0 &&
+		ok && uint64(stat.Uid) == uint64(os.Getuid()) && uint64(stat.Gid) == uint64(os.Getgid()) {
+		return dir.Chmod(mode.Perm() &^ 0o020)
+	}
+	return nil
+}
+
 type nativeManifestTarget struct {
 	dir                string
 	onlyIfParentExists bool
 }
 
-func nativeMessagingManifestDirs(goos, homeDir string) []nativeManifestTarget {
+func nativeMessagingManifestDirs(goos, homeDir string, env []string) []nativeManifestTarget {
 	switch goos {
 	case "darwin":
 		appSupport := filepath.Join(homeDir, "Library", "Application Support")
@@ -62,7 +87,7 @@ func nativeMessagingManifestDirs(goos, homeDir string) []nativeManifestTarget {
 			{dir: filepath.Join(appSupport, "Arc", "User Data", "NativeMessagingHosts"), onlyIfParentExists: true},
 		}
 	case "linux":
-		config := filepath.Join(homeDir, ".config")
+		config := linuxConfigHome(homeDir, env)
 		return []nativeManifestTarget{
 			{dir: filepath.Join(config, "google-chrome", "NativeMessagingHosts"), onlyIfParentExists: false},
 			{dir: filepath.Join(config, "chromium", "NativeMessagingHosts"), onlyIfParentExists: true},

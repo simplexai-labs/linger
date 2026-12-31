@@ -2097,32 +2097,7 @@ esac
       { mode: 0o600 },
     );
 
-    const nativeHostDir =
-      process.platform === "darwin"
-        ? path.join(
-            fixture.home,
-            "Library/Application Support/Google/Chrome/NativeMessagingHosts",
-          )
-        : path.join(fixture.home, ".config/google-chrome/NativeMessagingHosts");
-    await mkdir(nativeHostDir, { recursive: true, mode: 0o700 });
-    const manifestPath = path.join(
-      nativeHostDir,
-      "com.heylinger.computer.json",
-    );
-    await writeFile(
-      manifestPath,
-      JSON.stringify(
-        {
-          name: "com.heylinger.computer",
-          path: fixture.dispatcher,
-          type: "stdio",
-          allowed_origins: [],
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
-    );
+    const manifestPaths = await writeNativeHostManifests(fixture);
 
     // 1. Uninstalling one of two CLI environments keeps the shared dispatcher,
     // preserves the surviving CLI registry record, and leaves the manifest intact.
@@ -2132,19 +2107,23 @@ esac
     await expect(stat(otherRecord)).rejects.toThrow();
     await expect(stat(defaultRecord)).resolves.toBeDefined();
     await expect(stat(desktopRecord)).resolves.toBeDefined();
-    expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
-      path: fixture.dispatcher,
-    });
+    for (const manifestPath of manifestPaths) {
+      expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
+        path: fixture.dispatcher,
+      });
+    }
 
     // 2. Uninstalling the final CLI environment removes the dispatcher, prunes
     // its registry record, hands the manifest off to Desktop, and preserves 0600 mode.
     await execFileAsync("bash", [uninstaller], { env: fixture.environment });
     await expect(stat(defaultRecord)).rejects.toThrow();
     await expect(stat(desktopRecord)).resolves.toBeDefined();
-    expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
-      path: desktopBin,
-    });
-    expect((await stat(manifestPath)).mode & 0o777).toBe(0o600);
+    for (const manifestPath of manifestPaths) {
+      expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
+        path: desktopBin,
+      });
+      expect((await stat(manifestPath)).mode & 0o777).toBe(0o600);
+    }
   });
 
   it("uninstalls the executable while preserving data unless purge is explicit", async ({
@@ -2152,6 +2131,7 @@ esac
   }) => {
     const fixture = await installerFixture("1.2.3");
     await runInstaller(fixture);
+    const manifestPaths = await writeNativeHostManifests(fixture);
     const preservedFiles = new Map([
       ["config.json", "{}"],
       ["runner-token", "credential"],
@@ -2166,6 +2146,11 @@ esac
 
     await execFileAsync("bash", [uninstaller], { env: fixture.environment });
 
+    for (const manifestPath of manifestPaths) {
+      await expect(lstat(manifestPath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
     await expect(stat(fixture.launcher)).rejects.toThrow();
     await expect(stat(fixture.dispatcher)).rejects.toThrow();
     expect(
@@ -3184,6 +3169,7 @@ const installerFixture = async (
       environment: {
         ...process.env,
         HOME: home,
+        XDG_CONFIG_HOME: path.join(root, "custom config"),
         LINGER_INSTALL_TEST_HOST_NODE: process.execPath,
         LINGER_INSTALL_TEST_INVOCATIONS: invocations,
         LINGER_INSTALL_TEST_NODE_INVOCATIONS: path.join(
@@ -3196,6 +3182,41 @@ const installerFixture = async (
   } finally {
     recordProfile("fixture", startedAt);
   }
+};
+
+// An upgraded Linux installation can have both a current and a legacy manifest.
+const writeNativeHostManifests = async (
+  fixture: Awaited<ReturnType<typeof installerFixture>>,
+) => {
+  const profiles =
+    process.platform === "darwin"
+      ? [path.join(fixture.home, "Library/Application Support/Google/Chrome")]
+      : [
+          path.join(fixture.environment.XDG_CONFIG_HOME!, "google-chrome"),
+          path.join(fixture.home, ".config/google-chrome"),
+        ];
+  const manifests: string[] = [];
+  for (const profile of profiles) {
+    const dir = path.join(profile, "NativeMessagingHosts");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const manifest = path.join(dir, "com.heylinger.computer.json");
+    await writeFile(
+      manifest,
+      JSON.stringify(
+        {
+          name: "com.heylinger.computer",
+          path: fixture.dispatcher,
+          type: "stdio",
+          allowed_origins: [],
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+    manifests.push(manifest);
+  }
+  return manifests;
 };
 
 const packDirectory = async (directory: string, archive: string) => {

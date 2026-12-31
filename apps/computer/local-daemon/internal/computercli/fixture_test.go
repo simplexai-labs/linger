@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -137,6 +138,13 @@ func newFixture(t *testing.T) *fixture {
 	credential := filepath.Join(root, "runner-token")
 	writeFile(t, credential, "runner-secret")
 	f.writeConfig(nil)
+	// Runtime checks can report their inputs concurrently.
+	var inputsMu sync.Mutex
+	recordInputs := func(request runtimeRequest) {
+		inputsMu.Lock()
+		f.diagnoseInputs = append(f.diagnoseInputs, request.configuredPaths)
+		inputsMu.Unlock()
+	}
 	f.deps = deps{
 		environment: map[string]string{}, goos: "darwin", workingDirectory: root, homeDirectory: f.home, hostName: "Test Mac",
 		stdin: strings.NewReader(""), stdout: &f.stdout, stderr: &f.stderr,
@@ -144,7 +152,7 @@ func newFixture(t *testing.T) *fixture {
 		checkUserSession: func() error { return nil },
 		interruptible:    func(ctx context.Context) (context.Context, context.CancelFunc) { return context.WithCancel(ctx) },
 		checkRuntime: func(_ context.Context, runtimeType string, request runtimeRequest) (runtimeCheck, error) {
-			f.diagnoseInputs = append(f.diagnoseInputs, request.configuredPaths)
+			recordInputs(request)
 			for _, diagnostic := range runtimeFixtures(request.configuredPaths) {
 				if diagnostic.Type == runtimeType {
 					check := runtimeCheck{diagnostic: diagnostic}
@@ -157,7 +165,7 @@ func newFixture(t *testing.T) *fixture {
 			return runtimeCheck{}, errors.New("missing fixture")
 		},
 		diagnoseRuntimes: func(_ context.Context, request runtimeRequest, _ []string) ([]runtimeDiagnostic, error) {
-			f.diagnoseInputs = append(f.diagnoseInputs, request.configuredPaths)
+			recordInputs(request)
 			return runtimeFixtures(request.configuredPaths), nil
 		},
 		newClient: func(string) controlClient { return fakeClient{f: f} },

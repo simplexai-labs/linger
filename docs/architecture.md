@@ -145,7 +145,6 @@ Each input is logged before it runs, so an uncertain input is never sent twice.
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-<sub>On Linux, AT-SPI and xdotool replace Cua, and only the agent's own Chrome
-profile is used. With a Playwright Extension older than 0.5.0, agents take
-turns in one seat of your signed-in Chrome. Page scripts are not offered to
-agents.</sub>
+<sub>On Linux, AT-SPI and xdotool replace Cua. With a Playwright Extension older
+than 0.5.0, agents take turns in one seat of your signed-in Chrome. Page scripts
+are not offered to agents.</sub>

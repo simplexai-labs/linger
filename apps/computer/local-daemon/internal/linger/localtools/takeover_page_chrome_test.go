@@ -76,7 +76,8 @@ func TestTakeoverChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	chrome := chromeExecutable(m.env)
+	candidates, _ := m.browserCandidates(false)
+	chrome := firstFile(candidates)
 	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-background-networking", "--disable-default-apps", "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir="+profile, "about:blank")
 	cmd.Env = m.env
 	if err := cmd.Start(); err != nil {

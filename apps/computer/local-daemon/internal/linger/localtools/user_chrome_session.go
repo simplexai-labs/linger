@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -346,12 +347,14 @@ func (m *Manager) resolveUserChromeExecutable(chrome *browserConnection) string 
 		if execPath := validatedBrowserExecutable(m.reportedBrowserExecutable(chrome.InstallationID)); execPath != "" {
 			return execPath
 		}
-		if execPath := chromeExecutable(m.env); execPath != "" {
-			return execPath
+		candidates, _ := m.browserCandidates(true)
+		executable := FirstExtensionBrowser(runtime.GOOS, candidates)
+		if runtime.GOOS == "linux" && executable == "" && chrome.BrowserExecutable == "" {
+			return linuxPairedChromium(candidates)
 		}
-		return lingerChromiumExecutable(m.env)
+		return executable
 	}
-	return chromeExecutable(m.env)
+	return m.extensionChromeExecutable()
 }
 
 // startUserChromeBrowser connects through the Linger or Playwright Extension

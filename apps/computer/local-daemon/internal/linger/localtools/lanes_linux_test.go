@@ -54,9 +54,6 @@ func TestTwoAgentsStartTheirChromeTogether(t *testing.T) {
 	m := laneManager(t, t.TempDir())
 	m.env = []string{"PATH=" + bin, "DISPLAY=:0", "HOME=" + t.TempDir()}
 	m.options.StateDirectory = t.TempDir()
-	if chromeExecutable(m.env) != chrome {
-		t.Skip("a system Chrome comes before the fixture")
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()

@@ -83,7 +83,7 @@ func (m *Manager) nativeBrowserFor(ctx context.Context, agentID string) (*native
 	m.mu.Unlock()
 	// This is a dedicated Agent profile, never the user's default Chrome
 	// profile. Cua observes the same native window Playwright attaches to.
-	executable := managedBrowserExecutable(m.env)
+	executable := managedBrowserExecutable(m.browserCandidates(false))
 	if executable == "" {
 		return nil, errNoManagedBrowser
 	}

@@ -559,24 +559,33 @@ reconcile_native_messaging_hosts() {
       "$app_support/Arc/User Data/NativeMessagingHosts"
     )
   else
-    local cfg="$HOME/.config"
-    host_dirs=(
-      "$cfg/google-chrome/NativeMessagingHosts"
-      "$cfg/chromium/NativeMessagingHosts"
-      "$cfg/microsoft-edge/NativeMessagingHosts"
-      "$cfg/BraveSoftware/Brave-Browser/NativeMessagingHosts"
-    )
+    # Older installations wrote to ~/.config even with an XDG override.
+    local cfg
+    local config_roots=("$HOME/.config")
+    if [[ "${XDG_CONFIG_HOME:-}" == /* && "$XDG_CONFIG_HOME" != "$HOME/.config" ]]; then
+      config_roots+=("$XDG_CONFIG_HOME")
+    fi
+    for cfg in "${config_roots[@]}"; do
+      host_dirs+=(
+        "$cfg/google-chrome/NativeMessagingHosts"
+        "$cfg/chromium/NativeMessagingHosts"
+        "$cfg/microsoft-edge/NativeMessagingHosts"
+        "$cfg/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+      )
+    done
   fi
   local dir manifest current_path
   for dir in "${host_dirs[@]}"; do
     manifest="$dir/$manifest_name"
-    [[ -f "$manifest" && ! -L "$manifest" ]] || continue
+    [[ -d "$dir" && -O "$dir" && ! -L "$dir" ]] || continue
+    [[ -f "$manifest" && -O "$manifest" && ! -L "$manifest" ]] || continue
     current_path="$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
     if [[ "$current_path" == "$launcher" || "$current_path" == "$data_root/"* ]] || { (( removed_dispatcher == 1 )) && [[ "$current_path" == "$dispatcher" ]]; }; then
       if [[ -n "$surviving" ]]; then
         local escaped_surviving
         escaped_surviving="$(printf '%s' "$surviving" | sed 's/[&|\\]/\\&/g')"
-        local tmp_manifest="${manifest}.tmp.$$"
+        local tmp_manifest
+        tmp_manifest="$(mktemp "${manifest}.tmp.XXXXXX")" || continue
         if sed "s|\"path\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"path\": \"$escaped_surviving\"|" "$manifest" > "$tmp_manifest"; then
           chmod 0600 "$tmp_manifest"
           mv -f "$tmp_manifest" "$manifest"

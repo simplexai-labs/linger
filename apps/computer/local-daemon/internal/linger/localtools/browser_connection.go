@@ -111,7 +111,7 @@ func (e *BrowserCommandError) Error() string     { return e.Code + ": " + e.Mess
 func (e *BrowserCommandError) ErrorCode() string { return e.Code }
 
 // ConnectsEverydayBrowser reports whether this Computer can attach the
-// user's everyday Chrome. Linux cannot, so it does not declare the capability.
+// user's everyday Chrome.
 func (m *Manager) ConnectsEverydayBrowser() bool { return m.userChromeSupported() }
 
 func (m *Manager) userChromeSupported() bool {
@@ -122,7 +122,7 @@ func (m *Manager) userChromeSupported() bool {
 // desktop (or a Linger browser extension is already online over Native
 // Messaging) and can be connected through the Linger or Playwright Extension.
 func (m *Manager) everydayChrome() bool {
-	return m.userChromeSupported() && (chromeExecutable(m.env) != "" || m.hasOnlineLingerExtension())
+	return m.userChromeSupported() && (m.extensionChromeExecutable() != "" || m.hasOnlineLingerExtension())
 }
 
 // everydayChromeForOwner reports whether browser calls for this owner should
@@ -353,7 +353,7 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		m.browserMu.Unlock()
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_BROWSER_TOKEN", "paste the token shown by the Playwright Extension", false}
 	}
-	chrome, err := findUserChrome(m.env, profile)
+	chrome, err := m.findUserChromeForExtension(profile, playwrightExtensionID)
 	if err != nil {
 		m.browserMu.Unlock()
 		return BrowserStatus{}, err

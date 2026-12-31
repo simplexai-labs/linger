@@ -242,23 +242,9 @@ func probeGatewayNetwork(ctx context.Context, encoded string) doctorCheck {
 // playwrightExtensionID identifies the Playwright Extension in Chrome profiles.
 const playwrightExtensionID = "mmlmfjhmonkocbjadbfplnigmagldckm"
 
-// inspectBrowserMode reports whether Chrome and the Playwright Extension are
-// present; the browser connection itself lives in the Daemon's private store.
+// inspectBrowserMode checks local installations. The connection itself lives
+// in the Daemon's private store.
 func inspectBrowserMode(homeDirectory string, environment map[string]string, goos string) doctorCheck {
-	check := func(status, detail string) doctorCheck {
-		return doctorCheck{Name: "browser", Category: categoryConfiguration, Status: status, Detail: detail}
-	}
-	userData := ""
-	switch goos {
-	case "darwin":
-		userData = filepath.Join(homeDirectory, "Library", "Application Support", "Google", "Chrome")
-	case "windows":
-		if local := environmentValue(environment, "LOCALAPPDATA"); local != "" {
-			userData = filepath.Join(local, "Google", "Chrome", "User Data")
-		}
-	default:
-		return check("pass", "Browser tools use the Chrome inside each Agent desktop on this Computer")
-	}
 	env := []string{"HOME=" + homeDirectory}
 	for name, value := range environment {
 		if !strings.EqualFold(name, "HOME") {
@@ -266,11 +252,30 @@ func inspectBrowserMode(homeDirectory string, environment map[string]string, goo
 		}
 	}
 	executables, edgeExecutables := localtools.BrowserCandidates(goos, env)
-	if !anyFile(executables) {
-		if anyFile(edgeExecutables) {
-			return check("pass", "Google Chrome is not installed; Agents use a dedicated Microsoft Edge profile without your sign-ins. Install Google Chrome to connect your everyday browser")
+	return inspectBrowserCandidates(goos, localtools.ChromeUserDataDirectory(goos, env), executables, edgeExecutables)
+}
+
+func inspectBrowserCandidates(goos, userData string, executables, edgeExecutables []string) doctorCheck {
+	check := func(status, detail string) doctorCheck {
+		return doctorCheck{Name: "browser", Category: categoryConfiguration, Status: status, Detail: detail}
+	}
+	switch goos {
+	case "linux":
+		if localtools.FirstExtensionBrowser(goos, executables) == "" {
+			if localtools.FirstBrowserExecutable(goos, executables) != "" {
+				return check("pass", "Agents use an isolated Chromium profile without your sign-ins. Install Google Chrome to connect your everyday browser")
+			}
+			return check("warn", "Neither Google Chrome nor Chromium is installed. Install either to use browser tools")
 		}
-		return check("warn", "Neither Google Chrome nor Microsoft Edge is installed, so browser tools are unavailable; desktop and file tools are unaffected")
+	case "darwin", "windows":
+		if localtools.FirstBrowserExecutable(goos, executables) == "" {
+			if localtools.FirstBrowserExecutable(goos, edgeExecutables) != "" {
+				return check("pass", "Google Chrome is not installed; Agents use a dedicated Microsoft Edge profile without your sign-ins. Install Google Chrome to connect your everyday browser")
+			}
+			return check("warn", "Neither Google Chrome nor Microsoft Edge is installed, so browser tools are unavailable; desktop and file tools are unaffected")
+		}
+	default:
+		return check("pass", "Browser tools use the Chrome inside each Agent desktop on this Computer")
 	}
 	for _, extensionID := range localtools.LingerExtensionIDs() {
 		if profiles := profilesWithExtension(userData, extensionID); len(profiles) > 0 {
@@ -280,16 +285,7 @@ func inspectBrowserMode(homeDirectory string, environment map[string]string, goo
 	if profiles := profilesWithExtension(userData, playwrightExtensionID); len(profiles) > 0 {
 		return check("pass", "Google Chrome found; the Playwright Extension is installed in "+strings.Join(profiles, ", ")+". Connect your everyday Chrome from a Room chat with Connect my browser")
 	}
-	return check("pass", "Google Chrome found; Agents use a dedicated Chrome profile without your sign-ins. To reuse your signed-in Chrome, choose Connect my browser in a Room chat")
-}
-
-func anyFile(paths []string) bool {
-	for _, path := range paths {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
+	return check("pass", "Google Chrome found. No Linger or Playwright extension detected. Choose Connect my browser in a Room chat to use your sign-ins, or skip to use an isolated profile")
 }
 
 func profilesWithExtension(root, extensionID string) []string {
@@ -308,15 +304,6 @@ func profilesWithExtension(root, extensionID string) []string {
 	}
 	sort.Strings(found)
 	return found
-}
-
-func environmentValue(environment map[string]string, name string) string {
-	for key, value := range environment {
-		if strings.EqualFold(key, name) {
-			return value
-		}
-	}
-	return ""
 }
 
 func withVariable(environment map[string]string, key, value string) map[string]string {

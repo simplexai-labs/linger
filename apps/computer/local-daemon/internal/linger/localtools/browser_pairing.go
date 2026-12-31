@@ -353,7 +353,7 @@ func (m *Manager) startBrowserPairing(tenantID, ownerActorID, requestedProfile s
 	if !pushed {
 		// Fallback when no extension service worker is currently subscribed:
 		// open pair.html in Chrome if the Linger extension is already installed.
-		if chrome, extID, findErr := findUserChromeForLinger(m.env, requestedProfile); findErr == nil {
+		if chrome, extID, findErr := m.findUserChromeForLinger(requestedProfile); findErr == nil {
 			pairURL := fmt.Sprintf("chrome-extension://%s/pair.html?request=%s", extID, url.QueryEscape(pairing.RequestID))
 			go launchChromeURL(chrome.executable, chrome.profile, pairURL)
 		}
@@ -507,7 +507,7 @@ func (m *Manager) hasLingerExtensionInstalled(profile string) bool {
 	if m.hasOnlineLingerExtension() {
 		return true
 	}
-	_, _, err := findUserChromeForLinger(m.env, profile)
+	_, _, err := m.findUserChromeForLinger(profile)
 	return err == nil
 }
 
@@ -924,12 +924,12 @@ func (m *Manager) handleBridgeApprovePairing(w http.ResponseWriter, r *http.Requ
 	profile := pairing.Profile
 	if profile == "" {
 		if approvedExtensionID != "" {
-			if found, err := findUserChromeForExtension(m.env, "", approvedExtensionID); err == nil {
+			if found, err := m.findUserChromeForExtension("", approvedExtensionID); err == nil {
 				profile = found.profile
 			}
 		}
 		if profile == "" {
-			if found, detectedID, err := findUserChromeForLinger(m.env, ""); err == nil {
+			if found, detectedID, err := m.findUserChromeForLinger(""); err == nil {
 				profile = found.profile
 				if approvedExtensionID == "" {
 					approvedExtensionID = detectedID

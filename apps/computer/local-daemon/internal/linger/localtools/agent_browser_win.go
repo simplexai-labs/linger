@@ -111,7 +111,7 @@ func windowsBrowserCandidates(env []string, defaultProgID string) []windowsAgent
 	chrome := windowsAgentBrowser{
 		Key:        "windows.chrome",
 		Name:       "Chrome",
-		Executable: firstFile(chromePaths),
+		Executable: FirstBrowserExecutable("windows", chromePaths),
 		UserData:   filepath.Join(localAppData, "Google", "Chrome", "User Data"),
 		Chromium:   true,
 		AppTokens:  []string{"chrome", "google chrome"},
@@ -119,7 +119,7 @@ func windowsBrowserCandidates(env []string, defaultProgID string) []windowsAgent
 	edge := windowsAgentBrowser{
 		Key:        "windows.edge",
 		Name:       "Edge",
-		Executable: firstFile(edgePaths),
+		Executable: FirstBrowserExecutable("windows", edgePaths),
 		UserData:   filepath.Join(localAppData, "Microsoft", "Edge", "User Data"),
 		Chromium:   true,
 		AppTokens:  []string{"msedge", "edge", "microsoft edge"},
@@ -127,7 +127,7 @@ func windowsBrowserCandidates(env []string, defaultProgID string) []windowsAgent
 	firefox := windowsAgentBrowser{
 		Key:        "windows.firefox",
 		Name:       "Firefox",
-		Executable: firstFile(windowsFirefoxCandidates(env)),
+		Executable: FirstBrowserExecutable("windows", windowsFirefoxCandidates(env)),
 		Chromium:   false,
 		AppTokens:  []string{"firefox", "mozilla firefox"},
 	}
