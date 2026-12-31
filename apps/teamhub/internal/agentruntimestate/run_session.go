@@ -85,6 +85,18 @@ func (s *Service) ClaimLocalRun(ctx context.Context, input ClaimLocalRunInput) (
 			if err != nil {
 				return ClaimLocalRunResult{}, err
 			}
+			if strings.HasPrefix(queued.RunID, continuationPrefix) {
+				valid, err := queries.CanClaimCodexContinuation(ctx, queued.RunID)
+				if err != nil {
+					return ClaimLocalRunResult{}, err
+				}
+				if !valid {
+					if err := cancelQueuedRun(ctx, queries, queued.RunID); err != nil {
+						return ClaimLocalRunResult{}, err
+					}
+					continue
+				}
+			}
 			if owner.ContextKind == "meta" {
 				canceled, err := runHasCanceledRoomMessages(ctx, tx, queued.RunID, owner.AgentActorID)
 				if err != nil {
@@ -394,6 +406,16 @@ func (s *Service) FinishLocalRun(ctx context.Context, input FinishLocalRunInput)
 				return FinishLocalRunResult{}, err
 			}
 			session = &checkpointed
+		}
+		if stop.failure != nil && stop.failure.Code == "quota_exhausted" {
+			// A rejected checkpoint must not resume a prior turn's session.
+			pause := store.PauseCodexRunParams{RunID: input.RunID}
+			if session != nil {
+				pause.SessionRevision = session.Revision
+			}
+			if err := queries.PauseCodexRun(ctx, pause); err != nil {
+				return FinishLocalRunResult{}, err
+			}
 		}
 		finished, err := queries.GetAgentLocalRun(ctx, store.GetAgentLocalRunParams{ContextKey: input.ContextKey, RunID: input.RunID})
 		if err != nil {

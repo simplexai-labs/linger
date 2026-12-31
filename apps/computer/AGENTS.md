@@ -543,6 +543,10 @@
 
 ## Runtime And Safety
 
+- Only a structured [Codex subscription limit](../../docs/codex-recovery.md)
+  can pause a turn for quota. The stock CLI has no cross-account continuation
+  capability. Never transport credentials or retry a prompt to switch accounts.
+
 - Antigravity checks skip credential preparation when the discovery budget
   has expired. Auth-only checks stop after opening an authenticated ACP
   session. Catalog discovery can retry once in the same process and accepts

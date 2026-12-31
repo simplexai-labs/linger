@@ -315,12 +315,10 @@ func operationIdentity(command protocol.Command) OperationIdentity {
 	return identity
 }
 
-// downgradeUnsupportedFailureCode rewrites newly added failure codes
-// ("byok_authentication_failed") to their backward-compatible fallback
-// ("authentication_required") on operation.failed events when delivering or
-// replaying to an Agent Service whose welcome omitted the matching feature flag.
-func downgradeUnsupportedFailureCode(event protocol.Event, allowByokAuthFailed bool) protocol.Event {
-	if allowByokAuthFailed || event.Type != protocol.EventOperationFailed || len(event.Payload) == 0 {
+// downgradeUnsupportedFailureCode adapts live and replayed failures to the
+// features negotiated by the current connection, leaving the journal intact.
+func downgradeUnsupportedFailureCode(event protocol.Event, allowByokAuthFailed, allowCodexRecovery bool) protocol.Event {
+	if (allowByokAuthFailed && allowCodexRecovery) || event.Type != protocol.EventOperationFailed || len(event.Payload) == 0 {
 		return event
 	}
 	var top map[string]json.RawMessage
@@ -336,10 +334,20 @@ func downgradeUnsupportedFailureCode(event protocol.Event, allowByokAuthFailed b
 		return event
 	}
 	var code string
-	if json.Unmarshal(failure["code"], &code) != nil || code != "byok_authentication_failed" {
+	if json.Unmarshal(failure["code"], &code) != nil {
 		return event
 	}
-	failure["code"] = json.RawMessage(`"authentication_required"`)
+	switch {
+	case code == "byok_authentication_failed" && !allowByokAuthFailed:
+		failure["code"] = json.RawMessage(`"authentication_required"`)
+	case code == "quota_exhausted" && !allowCodexRecovery:
+		failure["code"] = json.RawMessage(`"rate_limited"`)
+		delete(failure, "recovery")
+	case code == "unknown" && !allowCodexRecovery:
+		failure["code"] = json.RawMessage(`"execution_failed"`)
+	default:
+		return event
+	}
 	encodedFailure, err := json.Marshal(failure)
 	if err != nil {
 		return event
@@ -359,7 +367,7 @@ func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, inc
 	}
 	if result.Status != "completed" {
 		failure := provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics)
-		if includeDetail {
+		if includeDetail && failure.Recovery == nil {
 			failure.Detail = provider.FormatFailureDetail(result.PublicDetail, result.Diagnostics)
 		}
 		payload := map[string]any{"code": "RUNTIME_EXECUTION_FAILED", "message": "Runtime execution failed", "retryable": false, "failure": failure}

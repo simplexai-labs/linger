@@ -300,6 +300,11 @@ request. The Live route must not retry it again, with or without tools.
   permanent teardowns also abort unused preparation activations stickily, while
   `suspendContext` uses non-sticky `abortUnusedPreparationActivation` so a later
   `resumeContext` on the same executor succeeds.
+- `codex_quota_recovery` negotiates structured subscription pauses. The
+  executor preserves provider timing and tool safety, omits raw detail, and
+  retries only the terminal write with a legacy classification on HTTP 400.
+  A `recovery-run-` continuation requires an existing session and must not
+  take the fresh-session recovery path.
 - `local_model_unavailable`, `model_gateway_unavailable`,
   `byok_authentication_failed`, and `runtime_failure_detail` in
   `runner.welcome`'s `service_features` go to every Computer that receives the

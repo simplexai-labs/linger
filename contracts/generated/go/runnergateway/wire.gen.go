@@ -5443,12 +5443,31 @@ func (OperationCompleted) RequiredFields() []string {
 	return []string{"protocol_version", "host_access", "execution_context_key", "runtime_instance_id", "context_view_ref", "tenant_id", "registration_id", "assignment_revision", "runner_id", "agent_id", "operation_id", "connection_epoch", "runner_revision", "generation", "execution_lease_id", "workspace_grant_id", "runtime_type", "type", "seq", "result"}
 }
 
+// RuntimeExecutionFailureRecovery mirrors the RuntimeExecutionFailureRecovery schema shape.
+type RuntimeExecutionFailureRecovery struct {
+	ResetAt           string  `json:"reset_at,omitempty"`
+	RetryAfterSeconds *uint64 `json:"retry_after_seconds,omitempty"`
+	CompletedTools    uint64  `json:"completed_tools"`
+	Safety            string  `json:"safety"`
+	RecoveryGuidance  string  `json:"recovery_guidance"`
+	AccountSwitch     string  `json:"account_switch"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RuntimeExecutionFailureRecovery.
+func (RuntimeExecutionFailureRecovery) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a RuntimeExecutionFailureRecovery must carry.
+func (RuntimeExecutionFailureRecovery) RequiredFields() []string {
+	return []string{"completed_tools", "safety", "recovery_guidance", "account_switch"}
+}
+
 // RuntimeExecutionFailure mirrors the RuntimeExecutionFailure schema shape.
 type RuntimeExecutionFailure struct {
-	Code           string `json:"code"`
-	RuntimeType    string `json:"runtime_type"`
-	RuntimeVersion string `json:"runtime_version,omitempty"`
-	Detail         string `json:"detail,omitempty"`
+	Code           string                           `json:"code"`
+	Recovery       *RuntimeExecutionFailureRecovery `json:"recovery,omitempty"`
+	RuntimeType    string                           `json:"runtime_type"`
+	RuntimeVersion string                           `json:"runtime_version,omitempty"`
+	Detail         string                           `json:"detail,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RuntimeExecutionFailure.

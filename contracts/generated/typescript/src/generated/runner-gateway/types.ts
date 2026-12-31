@@ -56,6 +56,7 @@ export type ServiceFeature =
   | "local_model_unavailable"
   | "model_gateway_unavailable"
   | "byok_authentication_failed"
+  | "codex_quota_recovery"
   | "local_models_external_holders"
   | "runtime_failure_detail"
   | "operation_background_wait"
@@ -6097,6 +6098,8 @@ export interface RuntimeExecutionFailure {
     | "byok_authentication_failed"
     | "network_error"
     | "rate_limited"
+    | "quota_exhausted"
+    | "unknown"
     | "model_unavailable"
     | "model_not_offered"
     | "local_model_unavailable"
@@ -6105,6 +6108,14 @@ export interface RuntimeExecutionFailure {
     | "model_service_error"
     | "timeout"
     | "execution_failed";
+  recovery?: {
+    reset_at?: string;
+    retry_after_seconds?: number;
+    completed_tools: number;
+    safety: "review_required" | "execution_outcome_unknown";
+    recovery_guidance: "check_codex_login";
+    account_switch: "unsupported";
+  };
   runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   runtime_version?: string;
   detail?: string;

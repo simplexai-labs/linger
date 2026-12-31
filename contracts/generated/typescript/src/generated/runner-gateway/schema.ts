@@ -341,6 +341,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
+        "codex_quota_recovery",
         "local_models_external_holders",
         "runtime_failure_detail",
         "operation_background_wait",
@@ -11048,6 +11049,8 @@ export const runnerGatewayEnvelopeSchema = {
             "byok_authentication_failed",
             "network_error",
             "rate_limited",
+            "quota_exhausted",
+            "unknown",
             "model_unavailable",
             "model_not_offered",
             "local_model_unavailable",
@@ -11057,6 +11060,40 @@ export const runnerGatewayEnvelopeSchema = {
             "timeout",
             "execution_failed",
           ],
+        },
+        recovery: {
+          type: "object",
+          additionalProperties: false,
+          required: [
+            "completed_tools",
+            "safety",
+            "recovery_guidance",
+            "account_switch",
+          ],
+          properties: {
+            reset_at: {
+              type: "string",
+              format: "date-time",
+            },
+            retry_after_seconds: {
+              type: "integer",
+              minimum: 0,
+              maximum: 2147483647,
+            },
+            completed_tools: {
+              type: "integer",
+              minimum: 0,
+            },
+            safety: {
+              enum: ["review_required", "execution_outcome_unknown"],
+            },
+            recovery_guidance: {
+              enum: ["check_codex_login"],
+            },
+            account_switch: {
+              enum: ["unsupported"],
+            },
+          },
         },
         runtime_type: {
           enum: ["codex", "claude", "pi", "antigravity", "acp"],
