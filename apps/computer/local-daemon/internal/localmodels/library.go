@@ -495,6 +495,10 @@ func (l *Library) stopState() (stopping bool, stopGen uint64) {
 	return l.closed || l.stoppingCount > 0, l.stopGen
 }
 
+func (l *Library) isStopGenStaleLocked(expectedStopGen *uint64) bool {
+	return l.closed || l.ctx.Err() != nil || l.stoppingCount > 0 || (expectedStopGen != nil && l.stopGen != *expectedStopGen)
+}
+
 func (l *Library) currentTool() *Tool {
 	if l == nil {
 		return nil
@@ -1338,7 +1342,7 @@ func (l *Library) finishRefreshLocked(
 	var effectiveSpecs []DirectPiModelSpec
 	var refreshGen uint64
 	if snapshot.Available {
-		l.reconcileProbes(ctx, &snapshot, parsedSpecs)
+		l.reconcileProbes(ctx, &snapshot, parsedSpecs, startStopGen)
 		if ctx.Err() != nil {
 			return snapshot
 		}
@@ -1478,7 +1482,7 @@ func (l *Library) finishRefreshLocked(
 	if catalogChanged {
 		l.catalogChanged()
 	}
-	l.reconcile(committed)
+	l.reconcileIfUnstopped(committed, &startStopGen)
 	return committed
 }
 
@@ -1924,7 +1928,7 @@ func (l *Library) commitIfUnstopped(snapshot wire.LocalModelsSnapshot, postSettl
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
-	if startStopGen != nil && (l.stoppingCount > 0 || l.stopGen != *startStopGen) {
+	if startStopGen != nil && l.isStopGenStaleLocked(startStopGen) {
 		current := l.currentSnapshotLocked()
 		l.mu.Unlock()
 		return current
@@ -2593,7 +2597,7 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 		return
 	}
 	readKitEvents(l, follow, parseEvent, func(events <-chan libraryEvent, ended <-chan jobTailResult) {
-		l.superviseJob(action, events, ended, answer, refreshOnRefusal)
+		l.superviseJobWithStopGen(action, events, ended, answer, refreshOnRefusal, gen)
 	})
 }
 
@@ -2652,13 +2656,18 @@ func (l *Library) tailLegacy(action Action, path string, exited <-chan int, cons
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
 func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool) {
+	_, startStopGen := l.stopState()
+	l.superviseJobWithStopGen(action, events, ended, answer, refreshOnRefusal, startStopGen)
+}
+
+func (l *Library) superviseJobWithStopGen(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool, startStopGen uint64) {
 	active := &job{action: action}
 	answered := false
 	accepted := false
 	jobModelID := action.Model
 	registeredJobID := ""
 	registerJobLocked := func(id string) {
-		if id == "" || registeredJobID != "" || l.closed || l.ctx.Err() != nil {
+		if id == "" || registeredJobID != "" || l.isStopGenStaleLocked(&startStopGen) {
 			return
 		}
 		if existing, exists := l.jobs[id]; exists && existing != active {
@@ -2732,11 +2741,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 					// Publish downloading right away so refreshes do not see the
 					// stale absent state while library status runs. Loads wait for
 					// phaseStarted so pool reservations and unloads appear atomically.
-					l.progress(event)
+					l.applyProgressEventIfUnstopped(event, false, &startStopGen)
 				}
-				l.phaseStarted(event)
+				l.phaseStartedWithStopGen(event, startStopGen)
 			} else {
-				l.progress(event)
+				l.applyProgressEventIfUnstopped(event, false, &startStopGen)
 			}
 		case "result":
 			reply(nil)
@@ -2854,9 +2863,16 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 // with backoff until a read succeeds: the job may stay in this phase for
 // minutes, so recovery must not wait for its next phase.
 func (l *Library) phaseStarted(event libraryEvent) {
-	l.refreshMu.Lock()
 	stopping, startStopGen := l.stopState()
 	if stopping {
+		return
+	}
+	l.phaseStartedWithStopGen(event, startStopGen)
+}
+
+func (l *Library) phaseStartedWithStopGen(event libraryEvent, startStopGen uint64) {
+	l.refreshMu.Lock()
+	if stopping, stopGenNow := l.stopState(); stopping || stopGenNow != startStopGen {
 		l.refreshMu.Unlock()
 		return
 	}
@@ -2873,21 +2889,21 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	}
 	if !snapshot.Available {
 		l.refreshMu.Unlock()
-		l.applyProgressEvent(event, event.Phase == "load")
-		l.reconcile(snapshot)
+		l.applyProgressEventIfUnstopped(event, event.Phase == "load", &startStopGen)
+		l.reconcileIfUnstopped(snapshot, &startStopGen)
 		return
 	}
 	if event.Phase == "load" || event.Phase == "warm" {
 		applyProgress(&snapshot, event)
 	}
-	l.reconcileProbes(l.ctx, &snapshot, parsedSpecs)
+	l.reconcileProbes(l.ctx, &snapshot, parsedSpecs, startStopGen)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
 	}
 	l.publishMu.Lock()
 	l.mu.Lock()
-	if l.ctx.Err() != nil || l.stoppingCount > 0 || l.stopGen != startStopGen {
+	if l.isStopGenStaleLocked(&startStopGen) {
 		l.mu.Unlock()
 		l.publishMu.Unlock()
 		l.refreshMu.Unlock()
@@ -2920,18 +2936,14 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	}
 }
 
-// progress applies a progress line to the current snapshot and publishes
-// it, at most once per progress interval; the last line of a burst is
-// published when the interval ends.
-func (l *Library) progress(event libraryEvent) {
-	l.applyProgressEvent(event, false)
-}
-
-func (l *Library) applyProgressEvent(event libraryEvent, immediate bool) {
+func (l *Library) applyProgressEventIfUnstopped(event libraryEvent, immediate bool, expectedStopGen *uint64) {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isStopGenStaleLocked(expectedStopGen) {
+		return
+	}
 	if l.current == nil || !applyProgressWithTracker(l.current, event, l.downloadTracker, l.now()) {
 		return
 	}
@@ -3099,10 +3111,10 @@ func cloneSnapshot(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
 // PIDs are alive (publishing throttled updates with zero Python forks) and runs
 // an authoritative Refresh once a job finishes, disappears, exits, or cannot be
 // read from disk, or when the last read failed (retrying with backoff).
-func (l *Library) reconcile(snapshot wire.LocalModelsSnapshot) {
+func (l *Library) reconcileIfUnstopped(snapshot wire.LocalModelsSnapshot, expectedStopGen *uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.polling || !l.needsRereadLocked(snapshot) {
+	if l.isStopGenStaleLocked(expectedStopGen) || l.polling || !l.needsRereadLocked(snapshot) {
 		return
 	}
 	l.polling = true
