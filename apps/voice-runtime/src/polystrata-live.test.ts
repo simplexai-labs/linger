@@ -1905,4 +1905,429 @@ describe("PolystrataLiveSession", () => {
     await session.close();
     await collector.waitDone();
   });
+
+  it("ignores trailing Round 1 completion frames when fast sendToolResults({ reply: true }) precedes Round 1 turn.eos", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Round 1 emits opening text and a fast tool call on Unit 1.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Let me check.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "fast-1",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    await collector.waitForCount(4);
+
+    // Client resolves the fast tool immediately before Round 1 turn.eos arrives.
+    session.sendToolResults([{ callId: "fast-1", output: '{"ok":true}' }], {
+      reply: true,
+    });
+    await server.waitForFrames(3);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "fast-1",
+      content: '{"ok":true}',
+    });
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+
+    // Trailing Round 1 completion/audio/state frames arrive after sendToolResults.
+    // Filler 0x11 PCM still streams smoothly, while completion signals are ignored.
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [111, -111]));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 1,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+
+    // Round 2 begins on Unit 2 and must stay inside the same turn.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: " You are free today.",
+      }),
+    );
+    await collector.waitForCount(7);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(0);
+    expect(
+      collector.events.filter((event) => event.type === "transcript_completed"),
+    ).toHaveLength(1);
+
+    // Round 2 finishes on Unit 2 and emits exactly one response_finished after Unit 2 audio lands.
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [222, -222]));
+    await collector.waitForCount(10);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Let me check.", update: false },
+      {
+        type: "function_calls",
+        calls: [{ callId: "fast-1", name: "list_calendar", arguments: "{}" }],
+        update: false,
+      },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([111, -111]) },
+      { type: "text_delta", text: " You are free today.", update: false },
+      { type: "audio_delta", pcm: new Int16Array([222, -222]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("prevents delayed Round 1 tts.audio(eos: true) after sendToolResults from cutting off Round 2 async audio", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Round 1 finishes text + tool.call + turn.eos before sendToolResults,
+    // while its async Token2Wav audio is still queued.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Checking now.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "async-tts-1",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 1,
+        action: "speak",
+        acoustic_queued: true,
+      }),
+    );
+    await collector.waitForCount(4);
+
+    session.sendToolResults(
+      [{ callId: "async-tts-1", output: '{"events":["sync"]}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(3);
+
+    // Round 1's async tts.audio(eos: true) + 0x11 arrive AFTER sendToolResults.
+    // This must NOT poison Round 2's sawTtsAudioEos flag.
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [101, -101]));
+
+    // Round 2 emits text + turn.eos BEFORE its own final 0x11 audio lands.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: " You have sync today.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: false,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [201, -201]));
+
+    // Wait for Round 2's first audio chunk after turn.eos(2): response must still be open.
+    await collector.waitForCount(8);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(0);
+    expect(
+      collector.events.filter((event) => event.type === "transcript_completed"),
+    ).toHaveLength(1);
+
+    // Now Round 2's final tts.audio(eos: true) + 0x11 land and finish the turn cleanly.
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 1,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 1, [202, -202]));
+    await collector.waitForCount(11);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Checking now.", update: false },
+      {
+        type: "function_calls",
+        calls: [
+          { callId: "async-tts-1", name: "list_calendar", arguments: "{}" },
+        ],
+        update: false,
+      },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([101, -101]) },
+      { type: "text_delta", text: " You have sync today.", update: false },
+      { type: "audio_delta", pcm: new Int16Array([201, -201]) },
+      { type: "audio_delta", pcm: new Int16Array([202, -202]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("advances toolReplyFloorUnitIndex across chained fast tool rounds without closing prematurely", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Round 1 (Unit 1): fast tool call 1.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Step one.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "chain-1",
+        name: "list_calendar",
+        arguments: { step: 1 },
+      }),
+    );
+    await collector.waitForCount(4);
+
+    session.sendToolResults([{ callId: "chain-1", output: '{"step":1}' }], {
+      reply: true,
+    });
+    await server.waitForFrames(3);
+
+    // Trailing Unit 1 frames arrive after first commit.
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [11, -11]));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 1,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+
+    // Round 2 (Unit 2): chained fast tool call 2.
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 2,
+        tool_call_id: "chain-2",
+        name: "list_calendar",
+        arguments: { step: 2 },
+      }),
+    );
+    await collector.waitForCount(7);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(0);
+
+    session.sendToolResults([{ callId: "chain-2", output: '{"step":2}' }], {
+      reply: true,
+    });
+    await server.waitForFrames(5);
+
+    // Trailing Unit 2 frames arrive after second commit and must also be ignored.
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [22, -22]));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 2,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+
+    // Round 3 (Unit 3): final spoken answer.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 3,
+        channel: "speak",
+        text: " All done.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 3 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 3,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(3, 0, [33, -33]));
+    await collector.waitForCount(12);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Step one.", update: false },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "chain-1",
+            name: "list_calendar",
+            arguments: '{"step":1}',
+          },
+        ],
+        update: false,
+      },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([11, -11]) },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "chain-2",
+            name: "list_calendar",
+            arguments: '{"step":2}',
+          },
+        ],
+        update: false,
+      },
+      { type: "audio_delta", pcm: new Int16Array([22, -22]) },
+      { type: "text_delta", text: " All done.", update: false },
+      { type: "audio_delta", pcm: new Int16Array([33, -33]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
 });

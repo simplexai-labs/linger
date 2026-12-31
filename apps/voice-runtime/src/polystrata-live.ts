@@ -39,6 +39,12 @@ export interface PolystrataLiveOptions {
   readonly now?: () => number;
 }
 
+function parseUnitIndex(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function toBuffer(raw: WebSocket.RawData): Buffer {
   if (Buffer.isBuffer(raw)) return raw;
   if (Array.isArray(raw)) return Buffer.concat(raw);
@@ -127,6 +133,8 @@ export class PolystrataLiveSession implements LiveSession {
   #turnEosUnitIndex?: number;
   #postEosListenUnits = 0;
   #sawTtsAudioEos = false;
+  #responseMaxUnitIndex?: number;
+  #toolReplyFloorUnitIndex?: number;
   #resolveOpen?: () => void;
   #rejectOpen?: (error: LiveSessionError) => void;
   #resolveReady?: () => void;
@@ -400,6 +408,8 @@ export class PolystrataLiveSession implements LiveSession {
     this.#turnEosUnitIndex = undefined;
     this.#postEosListenUnits = 0;
     this.#sawTtsAudioEos = false;
+    this.#responseMaxUnitIndex = undefined;
+    this.#toolReplyFloorUnitIndex = undefined;
     if (this.#responseOpen) {
       this.#finishResponse(true);
     } else if (this.#activeUpdateId !== undefined) {
@@ -450,6 +460,12 @@ export class PolystrataLiveSession implements LiveSession {
     if (options?.reply === false) {
       this.#maybeFinishResponse();
       return;
+    }
+    if (this.#responseMaxUnitIndex !== undefined) {
+      this.#toolReplyFloorUnitIndex =
+        this.#toolReplyFloorUnitIndex === undefined
+          ? this.#responseMaxUnitIndex
+          : Math.max(this.#toolReplyFloorUnitIndex, this.#responseMaxUnitIndex);
     }
     this.#sawTurnEos = false;
     this.#turnEosUnitIndex = undefined;
@@ -603,6 +619,8 @@ export class PolystrataLiveSession implements LiveSession {
     this.#turnEosUnitIndex = undefined;
     this.#postEosListenUnits = 0;
     this.#sawTtsAudioEos = false;
+    this.#responseMaxUnitIndex = undefined;
+    this.#toolReplyFloorUnitIndex = undefined;
     return isUpdate;
   }
 
@@ -613,11 +631,36 @@ export class PolystrataLiveSession implements LiveSession {
     this.#turnEosUnitIndex = undefined;
     this.#postEosListenUnits = 0;
     this.#sawTtsAudioEos = false;
+    this.#responseMaxUnitIndex = undefined;
+    this.#toolReplyFloorUnitIndex = undefined;
     this.#pendingAcousticUnits.clear();
     this.#completedAcousticUnits.clear();
     this.#pendingAudioKeys.clear();
     this.#activeUpdateId = undefined;
     this.#seenAudioKeys.clear();
+  }
+
+  #noteUnitIndex(unitIndex: number | undefined) {
+    if (
+      unitIndex === undefined ||
+      !Number.isFinite(unitIndex) ||
+      unitIndex < 0
+    ) {
+      return;
+    }
+    this.#responseMaxUnitIndex =
+      this.#responseMaxUnitIndex === undefined
+        ? unitIndex
+        : Math.max(this.#responseMaxUnitIndex, unitIndex);
+  }
+
+  #isStaleToolRoundUnit(unitIndex: number | undefined): boolean {
+    return (
+      unitIndex !== undefined &&
+      unitIndex >= 0 &&
+      this.#toolReplyFloorUnitIndex !== undefined &&
+      unitIndex <= this.#toolReplyFloorUnitIndex
+    );
   }
 
   #clearAcousticUnitsThrough(unitIndex: number) {
@@ -708,6 +751,8 @@ export class PolystrataLiveSession implements LiveSession {
       }
       this.#push({ type: "audio_delta", pcm });
     }
+    if (this.#isStaleToolRoundUnit(unitIndex)) return;
+    if (this.#responseOpen) this.#noteUnitIndex(unitIndex);
     this.#recordAudioKey(key);
     const entry = this.#pendingAudioKeys.get(key);
     if (entry !== undefined) {
@@ -786,6 +831,7 @@ export class PolystrataLiveSession implements LiveSession {
         const text = typeof msg.text === "string" ? msg.text : "";
         if (!text) return;
         const isUpdate = this.#ensureResponseStarted();
+        this.#noteUnitIndex(parseUnitIndex(msg.unit_index));
         this.#push({ type: "text_delta", text, update: isUpdate });
         return;
       }
@@ -806,6 +852,7 @@ export class PolystrataLiveSession implements LiveSession {
             : JSON.stringify(msg.arguments ?? {});
         const call: LiveFunctionCall = { callId, name, arguments: args };
         const isUpdate = this.#ensureResponseStarted();
+        this.#noteUnitIndex(parseUnitIndex(msg.unit_index));
         this.#pendingToolCallIds.add(callId);
         this.#push({
           type: "function_calls",
@@ -817,10 +864,10 @@ export class PolystrataLiveSession implements LiveSession {
       case "tts.codes":
         return;
       case "tts.audio": {
-        const unitIndex =
-          typeof msg.unit_index === "number" && Number.isFinite(msg.unit_index)
-            ? msg.unit_index
-            : -1;
+        const rawUnitIndex = parseUnitIndex(msg.unit_index);
+        if (this.#isStaleToolRoundUnit(rawUnitIndex)) return;
+        if (this.#responseOpen) this.#noteUnitIndex(rawUnitIndex);
+        const unitIndex = rawUnitIndex ?? -1;
         const seq =
           typeof msg.seq === "number" && Number.isFinite(msg.seq)
             ? msg.seq
@@ -847,26 +894,25 @@ export class PolystrataLiveSession implements LiveSession {
         return;
       }
       case "turn.eos": {
+        const unitIndex = parseUnitIndex(msg.unit_index);
+        if (this.#isStaleToolRoundUnit(unitIndex)) return;
         if (!this.#responseOpen && this.#activeUpdateId !== undefined) {
           const updateId = this.#activeUpdateId;
           this.#activeUpdateId = undefined;
           this.#push({ type: "response_finished", canceled: false, updateId });
           return;
         }
+        if (this.#responseOpen) this.#noteUnitIndex(unitIndex);
         this.#sawTurnEos = true;
-        this.#turnEosUnitIndex =
-          typeof msg.unit_index === "number" && Number.isFinite(msg.unit_index)
-            ? msg.unit_index
-            : undefined;
+        this.#turnEosUnitIndex = unitIndex;
         this.#postEosListenUnits = 0;
         this.#maybeFinishResponse();
         return;
       }
       case "unit.state": {
-        const unitIndex =
-          typeof msg.unit_index === "number" && Number.isFinite(msg.unit_index)
-            ? msg.unit_index
-            : undefined;
+        const unitIndex = parseUnitIndex(msg.unit_index);
+        if (this.#isStaleToolRoundUnit(unitIndex)) return;
+        if (this.#responseOpen) this.#noteUnitIndex(unitIndex);
         const action = typeof msg.action === "string" ? msg.action : undefined;
         const acousticQueued =
           msg.acoustic_queued === true ||
