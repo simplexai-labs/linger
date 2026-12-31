@@ -44,6 +44,8 @@ interface ModelBrandAsset {
   readonly src: string;
 }
 
+const metaBrand: ModelBrandAsset = { id: "meta", src: metaLogo };
+
 const familyBrands: Partial<
   Record<NonNullable<LocalModel["family"]>, ModelBrandAsset>
 > = {
@@ -53,7 +55,7 @@ const familyBrands: Partial<
   glm: { id: "glm", src: glmLogo },
   grok: { id: "grok", src: grokLogo },
   kimi: { fullBleed: true, id: "kimi", src: kimiLogo },
-  llama: { id: "meta", src: metaLogo },
+  llama: metaBrand,
   mistral: { id: "mistral", src: mistralLogo },
   openai: { id: "openai", src: openaiLogo },
   phi: { id: "phi", src: phiLogo },
@@ -78,6 +80,8 @@ const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
   inclusionai: { fullBleed: true, id: "inclusionai", src: inclusionAiLogo },
   liquidai: { id: "liquidai", invertInDark: true, src: liquidAiLogo },
   loyalai: loyalAiBrand,
+  "meta-llama": metaBrand,
+  "meta-models": metaBrand,
   nanbeige: { fullBleed: true, id: "nanbeige", src: nanbeigeLogo },
   nvidia: { id: "nvidia", src: nvidiaLogo },
   openbmb: { id: "openbmb", src: openbmbLogo },
@@ -98,7 +102,14 @@ const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ling-", sourceOrgBrands.inclusionai!],
   ["minicpm", sourceOrgBrands.openbmb!],
   ["nanbeige", sourceOrgBrands.nanbeige!],
-  ["nemotron-", sourceOrgBrands.nvidia!],
+  ["nemotron", sourceOrgBrands.nvidia!],
+  ["dory2", sourceOrgBrands.nvidia!],
+  ["dory-2", sourceOrgBrands.nvidia!],
+  ["dory 2", sourceOrgBrands.nvidia!],
+  ["nvidia-", sourceOrgBrands.nvidia!],
+  ["muse-glimmer", metaBrand],
+  ["muse_glimmer", metaBrand],
+  ["muse glimmer", metaBrand],
   ["lfm", sourceOrgBrands.liquidai!],
   ["ternary-bonsai-", sourceOrgBrands["prism-ml"]!],
   ["underdog-", loyalAiBrand],
@@ -182,7 +193,7 @@ function resolveModelBrandByQuery(
       }
     }
   }
-  if (family && family !== "other") {
+  if (family && family !== "other" && Object.hasOwn(familyBrands, family)) {
     return familyBrands[family];
   }
   const org = huggingFaceOrgSlug(sourceUrl);

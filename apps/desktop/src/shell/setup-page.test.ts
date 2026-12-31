@@ -3192,6 +3192,24 @@ describe("setup page model picker", () => {
             other("minicpm5-15b-a2.5b:Q4_K_M", { sourceOrg: "bartowski" }),
             other("ternary-bonsai-2.5-27b:PTQ1_0", { family: "qwen" }),
             other("future-9b:Q4_K_M", { sourceOrg: "nvidia" }),
+            other("muse-glimmer-1.5-30b:UD-Q4_K_XL", { sourceOrg: "unsloth" }),
+            other("muse-glimmer-1.5-30b-ora-3.1bpw:Ora-3.1bpw", {
+              family: "qwen",
+              sourceOrg: "oracomputing",
+            }),
+            other("nemotron-labs-dory2-4b-q8-poly:Q8_0", {
+              family: "qwen",
+              sourceOrg: "nvidia",
+            }),
+            other("dory2-4b:Q8_0"),
+            other("future-meta-8b:Q4_K_M", {
+              family: "muse",
+              sourceOrg: "meta-models",
+            }),
+            other("future-dory-4b:Q8_0", {
+              family: "dory2",
+              sourceOrg: "nvidia",
+            }),
           ],
         }),
         platform: "darwin" as const,
@@ -3217,6 +3235,12 @@ describe("setup page model picker", () => {
       // A fine-tune keeps its publisher's mark over its base model's family.
       "prismml",
       "nvidia",
+      "meta",
+      "meta",
+      "nvidia",
+      "nvidia",
+      "meta",
+      "nvidia",
     ]);
     expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
       "true",
@@ -3225,6 +3249,12 @@ describe("setup page model picker", () => {
       "false",
       "true",
       "true",
+      "false",
+      "false",
+      "false",
+      "false",
+      "false",
+      "false",
       "false",
       "false",
       "false",

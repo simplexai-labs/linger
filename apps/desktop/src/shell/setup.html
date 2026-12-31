@@ -5143,6 +5143,7 @@
       // at model-logo/<file> (src/main/model-logos.ts). A full-bleed logo
       // fills its tile; the rest sit small on a neutral one.
       const logo = (id, file, fullBleed = false) => ({ id, file, fullBleed });
+      const META_LOGO = logo("meta", "meta.svg");
       const FAMILY_LOGOS = {
         claude: logo("claude", "claude.svg"),
         deepseek: logo("deepseek", "deepseek.svg"),
@@ -5150,7 +5151,7 @@
         glm: logo("glm", "glm.svg"),
         grok: logo("grok", "grok.svg"),
         kimi: logo("kimi", "kimi.svg", true),
-        llama: logo("meta", "meta.svg"),
+        llama: META_LOGO,
         mistral: logo("mistral", "mistral.svg"),
         openai: logo("openai", "openai.svg"),
         phi: logo("phi", "phi.svg"),
@@ -5167,6 +5168,8 @@
         inclusionai: logo("inclusionai", "inclusionai.png", true),
         liquidai: logo("liquidai", "liquidai.webp"),
         loyalai: LOYAL_AI_LOGO,
+        "meta-llama": META_LOGO,
+        "meta-models": META_LOGO,
         nanbeige: logo("nanbeige", "nanbeige.webp", true),
         nvidia: logo("nvidia", "nvidia.webp"),
         openbmb: logo("openbmb", "openbmb.webp"),
@@ -5182,7 +5185,12 @@
         ["ling-", PUBLISHER_LOGOS.inclusionai],
         ["minicpm", PUBLISHER_LOGOS.openbmb],
         ["nanbeige", PUBLISHER_LOGOS.nanbeige],
-        ["nemotron-", PUBLISHER_LOGOS.nvidia],
+        ["nemotron", PUBLISHER_LOGOS.nvidia],
+        ["dory2", PUBLISHER_LOGOS.nvidia],
+        ["dory-2", PUBLISHER_LOGOS.nvidia],
+        ["nvidia-", PUBLISHER_LOGOS.nvidia],
+        ["muse-glimmer", META_LOGO],
+        ["muse_glimmer", META_LOGO],
         ["lfm", PUBLISHER_LOGOS.liquidai],
         ["ternary-bonsai-", PUBLISHER_LOGOS["prism-ml"]],
         ["underdog-", LOYAL_AI_LOGO],
@@ -5200,10 +5208,12 @@
           .toLowerCase();
         const byId = ID_PREFIX_LOGOS.find(([prefix]) => id.startsWith(prefix));
         if (byId) return byId[1];
-        if (option.family && option.family !== "other") {
-          return Object.hasOwn(FAMILY_LOGOS, option.family)
-            ? FAMILY_LOGOS[option.family]
-            : undefined;
+        if (
+          option.family &&
+          option.family !== "other" &&
+          Object.hasOwn(FAMILY_LOGOS, option.family)
+        ) {
+          return FAMILY_LOGOS[option.family];
         }
         if (
           option.sourceOrg &&

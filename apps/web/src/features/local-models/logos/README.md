@@ -20,8 +20,12 @@ the tile.
 - `liquidai.webp`: [Liquid AI](https://huggingface.co/LiquidAI), publisher of LFM.
 - `loyalai.webp`: [Loyal.ai](https://huggingface.co/LoyalAI), which holds
   ConwayResearch's Underdog-Saluki repositories.
+- `meta.svg`: [Meta](https://huggingface.co/meta-models) (and
+  [Meta Llama](https://huggingface.co/meta-llama)), publisher of Llama and Muse
+  Glimmer.
 - `nanbeige.webp`: [Nanbeige](https://huggingface.co/Nanbeige), publisher of Nanbeige.
-- `nvidia.webp`: [NVIDIA](https://huggingface.co/nvidia), publisher of Nemotron.
+- `nvidia.webp`: [NVIDIA](https://huggingface.co/nvidia), publisher of Nemotron
+  and Nemotron Labs Dory 2.0.
 - `openbmb.webp`: [OpenBMB](https://huggingface.co/openbmb), publisher of MiniCPM.
 - `prismml.webp`: [PrismML](https://huggingface.co/prism-ml), publisher of Ternary Bonsai.
 - `ukisai.webp`: [ukisai](https://huggingface.co/ukisai), publisher of Swift-Qwen.
