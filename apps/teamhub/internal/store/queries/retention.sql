@@ -75,3 +75,11 @@ WHERE (capture_session_id, event_id) IN (
   JOIN voice_transcript_uncertainties uncertainty ON uncertainty.capture_session_id=capture.id
   WHERE capture.status IN ('finalized','failed') AND capture.updated_at<now()-interval '7 days'
   LIMIT sqlc.arg(row_limit)::int);
+
+-- name: DeleteExpiredEphemeralSecrets :execrows
+-- Burned or expired ephemeral secrets carry no business history and are purged
+-- once consumed or past their TTL.
+DELETE FROM ephemeral_secrets WHERE id IN (
+  SELECT id FROM ephemeral_secrets
+  WHERE consumed_at IS NOT NULL OR expires_at < now()
+  LIMIT sqlc.arg(row_limit)::int);

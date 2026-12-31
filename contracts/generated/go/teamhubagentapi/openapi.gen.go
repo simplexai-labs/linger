@@ -782,6 +782,21 @@ func (e AgentRoutineWeekday) Valid() bool {
 	}
 }
 
+// Defines values for AgentSecretRequestCreateResponseStatus.
+const (
+	AgentSecretRequestCreateResponseStatusPending AgentSecretRequestCreateResponseStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the AgentSecretRequestCreateResponseStatus enum.
+func (e AgentSecretRequestCreateResponseStatus) Valid() bool {
+	switch e {
+	case AgentSecretRequestCreateResponseStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentSendDirectMessageRequestHandoffState.
 const (
 	AgentSendDirectMessageRequestHandoffStateCompleted      AgentSendDirectMessageRequestHandoffState = "completed"
@@ -3025,6 +3040,54 @@ type AgentSearchAppToolsResponse struct {
 	Tools []AgentConnectedAppTool `json:"tools"`
 }
 
+// AgentSecretRedeemResponse One-time decrypted secret returned exclusively to the requesting Agent (and originating Task when applicable). The stored ciphertext is burned atomically on read.
+type AgentSecretRedeemResponse struct {
+	// DecisionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	DecisionId Id `json:"decision_id"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expires_at"`
+	Secret    string    `json:"secret"`
+
+	// SecretId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SecretId Id `json:"secret_id"`
+}
+
+// AgentSecretRequestCreateRequest Request a burn-on-read secret from the Agent's sponsor via a secret_input decision card in the active Room (or a Thread of it, or the sponsor's confirmation Room when running in a delegated Task).
+type AgentSecretRequestCreateRequest struct {
+	FieldLabel string `json:"field_label"`
+
+	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
+	InvocationId AgentInvocationId `json:"invocation_id"`
+	Placeholder  *string           `json:"placeholder,omitempty"`
+	Purpose      string            `json:"purpose"`
+	Target       *string           `json:"target,omitempty"`
+
+	// ThreadId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ThreadId   *Id    `json:"thread_id,omitempty"`
+	Title      string `json:"title"`
+	TtlSeconds *int   `json:"ttl_seconds,omitempty"`
+}
+
+// AgentSecretRequestCreateResponse defines model for AgentSecretRequestCreateResponse.
+type AgentSecretRequestCreateResponse struct {
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expires_at"`
+
+	// InteractionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	InteractionId Id `json:"interaction_id"`
+
+	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageId Id `json:"message_id"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id                                     `json:"room_id"`
+	Status AgentSecretRequestCreateResponseStatus `json:"status"`
+}
+
+// AgentSecretRequestCreateResponseStatus defines model for AgentSecretRequestCreateResponse.Status.
+type AgentSecretRequestCreateResponseStatus string
+
 // AgentSendDirectMessageRequest Infrastructure-owned invocation identity and Runtime Manifest attestation plus the ordered private messages to send to the current Agent's Human sponsor.
 type AgentSendDirectMessageRequest struct {
 	// HandoffId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -4365,6 +4428,9 @@ type ListAgentRoutinesJSONRequestBody = AgentRoutineCommandRequest
 
 // RunAgentRoutineJSONRequestBody defines body for RunAgentRoutine for application/json ContentType.
 type RunAgentRoutineJSONRequestBody = AgentRoutineIdRequest
+
+// CreateAgentSecretRequestJSONRequestBody defines body for CreateAgentSecretRequest for application/json ContentType.
+type CreateAgentSecretRequestJSONRequestBody = AgentSecretRequestCreateRequest
 
 // CreateAgentTaskJSONRequestBody defines body for CreateAgentTask for application/json ContentType.
 type CreateAgentTaskJSONRequestBody = AgentCreateTaskRequest

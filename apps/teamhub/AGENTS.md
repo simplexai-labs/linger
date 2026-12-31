@@ -925,6 +925,21 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}`
   (`internal/app/handlers_local_computer_app_grants.go`,
   `internal/typedcard/local_computer_app_grants.go`).
+- Burn-on-read `secret_input` decision cards (`internal/typedcard/decision_secret_input.go`,
+  `internal/app/handlers_secret_input.go`, `migrations/00945_secret_input_decisions.sql`):
+  Agents in either a Room or an AlterEgo Task context create pending cards via
+  `POST /api/agent/v1/secret-requests`. The Sponsor submits the secret
+  out-of-band via `POST /v0/decisions/{decisionId}/secret` (`Cache-Control: no-store`,
+  allowlisted in `internal/mobilegateway/allowlist.go`); plaintext is never
+  written to `decisions.answer`, `decisions.result`, messages, or push previews.
+  TeamHub seals the value with AES-256-GCM (`secretbox`) in `ephemeral_secrets`
+  using `TEAMHUB_SECRET_ENCRYPTION_KEY`, falling back to a dedicated HKDF-SHA256
+  key derived from `LINGER_SECRET_SEED` (`teamhub-ephemeral-secret-v1`,
+  `internal/config/service_credentials.go`), and returns `503` if neither is
+  configured. `POST /api/agent/v1/secrets/{secretId}/redeem` atomically clears
+  `ciphertext` and sets `consumed_at` in a single `FOR UPDATE` CTE scoped to
+  tenant, agent actor, and optional AlterEgo Task ID. Expired and consumed rows
+  are purged by `retention.Core` (`DeleteExpiredEphemeralSecrets`).
 - Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
   enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
   known reads (`readTools`, Composio `readOnlyHint` without destructive

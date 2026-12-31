@@ -59,6 +59,11 @@ func applyDerivedCredentials(cfg *Config) error {
 		return err
 	}
 	cfg.Mobile.StaticKeySecret = mobileKey
+	ephemeralKey, err := hkdf.Key(sha256.New, []byte(seed), []byte(serviceCredentialSalt), "teamhub-ephemeral-secret-v1", 32)
+	if err != nil {
+		return err
+	}
+	cfg.EphemeralSecretKey = base64.StdEncoding.EncodeToString(ephemeralKey)
 	if seed == developmentSecretSeed {
 		if !isLoopbackOrigin(cfg.PublicWebURL) {
 			return errors.New("LINGER_SECRET_SEED is the public development seed; set a private seed when WEB_PUBLIC_ORIGIN is not localhost")

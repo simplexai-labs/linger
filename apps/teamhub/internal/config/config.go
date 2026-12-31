@@ -63,7 +63,11 @@ type Config struct {
 	RunnerGatewayURL string
 	// RunnerSigningKey signs the Runner Gateway credential that enrollment
 	// issues; Agent Service derives the same key to verify it.
-	RunnerSigningKey    string
+	RunnerSigningKey string
+	// EphemeralSecretKey is a 32-byte standard-base64 AES-256-GCM key derived
+	// from LINGER_SECRET_SEED as fallback for burn-on-read ephemeral secrets
+	// when TEAMHUB_SECRET_ENCRYPTION_KEY is unset.
+	EphemeralSecretKey  string
 	TrustedProxies      []string
 	CORSAllowedOrigins  []string
 	ArtifactStorageRoot string

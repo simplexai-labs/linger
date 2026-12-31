@@ -1337,6 +1337,79 @@ components:
           type: string
           enum: [pending]
           x-enum-varnames: [AgentAskUserResponseStatusPending]
+    AgentSecretRequestCreateRequest:
+      type: object
+      description: >-
+        Request a burn-on-read secret from the Agent's sponsor via a secret_input
+        decision card in the active Room (or a Thread of it, or the sponsor's
+        confirmation Room when running in a delegated Task).
+      additionalProperties: false
+      required: [invocation_id, title, purpose, field_label]
+      properties:
+        invocation_id:
+          $ref: "#/components/schemas/AgentInvocationId"
+        thread_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        field_label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        target:
+          type: string
+          minLength: 1
+          maxLength: 240
+        placeholder:
+          type: string
+          minLength: 1
+          maxLength: 120
+        ttl_seconds:
+          type: integer
+          minimum: 60
+          maximum: 1800
+    AgentSecretRequestCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [interaction_id, message_id, room_id, status, expires_at]
+      properties:
+        interaction_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        message_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        status:
+          type: string
+          enum: [pending]
+          x-enum-varnames: [AgentSecretRequestCreateResponseStatusPending]
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    AgentSecretRedeemResponse:
+      type: object
+      description: >-
+        One-time decrypted secret returned exclusively to the requesting Agent
+        (and originating Task when applicable). The stored ciphertext is burned
+        atomically on read.
+      additionalProperties: false
+      required: [secret_id, decision_id, secret, expires_at]
+      properties:
+        secret_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        decision_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 16384
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
     AgentCreateTeamMdRequest:
       type: object
       description: >-

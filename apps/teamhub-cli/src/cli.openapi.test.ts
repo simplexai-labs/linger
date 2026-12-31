@@ -66,7 +66,9 @@ function checkCategory(
   if (definition.fileRoute) return "file";
   if (["send_message", "send_message_card"].includes(definition.toolName))
     return "multipart";
-  return definition.execute || definition.toolName === "create_task"
+  return definition.execute ||
+    definition.executeRaw ||
+    definition.toolName === "create_task"
     ? "execute"
     : "route";
 }
@@ -590,6 +592,21 @@ async function respond(request: Request): Promise<Response> {
       message_id: "message_card",
       interaction_id: "interaction_one",
     });
+  if (endpoint.endsWith("/secret-requests"))
+    return Response.json({
+      interaction_id: "decision_secret_one",
+      message_id: "message_card",
+      room_id: "room_one",
+      status: "pending",
+      expires_at: "2026-10-10T00:15:00Z",
+    });
+  if (endpoint.endsWith("/secrets/secret_one/redeem"))
+    return Response.json({
+      secret_id: "secret_one",
+      decision_id: "decision_secret_one",
+      secret: "sk-contract-example-secret",
+      expires_at: "2026-10-10T00:15:00Z",
+    });
   throw new Error(`Missing response fixture: ${request.method} ${endpoint}`);
 }
 
@@ -655,7 +672,12 @@ async function fixture(
     errors,
     stderr,
     async run(args: string[]) {
-      const exit = await runCli([...args, "--json"], dependencies);
+      const dash = args.indexOf("--");
+      const argv =
+        dash === -1
+          ? [...args, "--json"]
+          : [...args.slice(0, dash), "--json", ...args.slice(dash)];
+      const exit = await runCli(argv, dependencies);
       expect(errors, errors.join("\n")).toEqual([]);
       expect(exit, stderr.join("\n")).toBe(0);
     },

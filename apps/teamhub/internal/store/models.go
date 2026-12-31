@@ -767,6 +767,19 @@ type DocumentWikiUnsettledSource struct {
 	Tries             int16  `json:"tries"`
 }
 
+type EphemeralSecret struct {
+	ID             string             `json:"id"`
+	DecisionID     string             `json:"decision_id"`
+	TenantID       string             `json:"tenant_id"`
+	RoomID         string             `json:"room_id"`
+	AgentActorID   string             `json:"agent_actor_id"`
+	AlterEgoTaskID pgtype.Text        `json:"alter_ego_task_id"`
+	Ciphertext     []byte             `json:"ciphertext"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	ConsumedAt     pgtype.Timestamptz `json:"consumed_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type ExternalConnection struct {
 	ID                              string             `json:"id"`
 	AccountID                       string             `json:"account_id"`

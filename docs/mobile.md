@@ -233,7 +233,11 @@ external IM channel management (`GET /v0/channels`, `PATCH`/`DELETE`
 A phone answers every decision card kind. Two can only be declined there,
 because what they ask happens on the computer itself: `browser_connection`
 (connecting that computer's Chrome) and `computer_permission` (granting a
-macOS permission on that Mac). A `connection_auth` card, and the Connect step
+macOS permission on that Mac). A `secret_input` card submits its masked secret
+out-of-band through `POST /v0/decisions/{decisionId}/secret` (over the Noise
+E2EE session, with `Cache-Control: no-store`); TeamHub seals it at rest with
+burn-on-read semantics and never persists the value in `decisions.answer` or
+Room messages, while declining uses `POST /v0/decisions/{decisionId}`. A `connection_auth` card, and the Connect step
 of an AnotherMe apps card, open the app's OAuth page in the phone's browser.
 When `WEB_PUBLIC_ORIGIN` is a loopback address, TeamHub omits `callback_url`
 for phone sessions so Composio renders its own completion page instead of

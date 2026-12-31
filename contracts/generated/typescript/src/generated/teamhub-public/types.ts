@@ -2108,6 +2108,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/decisions/{decisionId}/secret": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        decisionId: components["parameters"]["DecisionId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Submit an out-of-band secret for a pending secret_input decision card.
+     * @description Only the card's decision owner may submit a secret. The secret value is sealed at rest in ephemeral_secrets with a short TTL and burn-on-read semantics; it is never persisted in decisions.answer, decisions.result, or Room messages, and is never echoed or logged. Returns 409 if already answered or expected_version conflicts, 410 if expired, and 503 if secret encryption storage is unavailable.
+     */
+    post: operations["submitDecisionSecret"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/decisions/{decisionId}/screenshot": {
     parameters: {
       query?: never;
@@ -8540,7 +8562,8 @@ export interface components {
       | "computer_permission"
       | "search_key"
       | "web_site_auth"
-      | "browser_takeover";
+      | "browser_takeover"
+      | "secret_input";
     /**
      * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
@@ -8580,6 +8603,7 @@ export interface components {
         | "approve"
         | "deny"
         | "submit"
+        | "submitted"
         | "connected"
         | "skipped"
         | "done"
@@ -8806,6 +8830,15 @@ export interface components {
       can_takeover: boolean;
       has_cover: boolean;
     };
+    /** @description The view of a secret_input decision: safe metadata describing the secret the Agent needs. The submitted secret value never enters this view, decisions.answer, or Room messages. */
+    SecretInputDecisionView: {
+      title: string;
+      purpose: string;
+      field_label: string;
+      target?: string;
+      placeholder?: string;
+      expires_at?: components["schemas"]["Timestamp"];
+    };
     /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup. */
     DecisionRequestedMessageCard: {
       /** @constant */
@@ -8846,6 +8879,7 @@ export interface components {
       search_key?: components["schemas"]["SearchKeyDecisionView"];
       web_site_auth?: components["schemas"]["WebSiteAuthDecisionView"];
       browser_takeover?: components["schemas"]["BrowserTakeoverDecisionView"];
+      secret_input?: components["schemas"]["SecretInputDecisionView"];
     };
     /** @description The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room. */
     AgentCreatedNotice: {
@@ -9466,6 +9500,12 @@ export interface components {
     };
     BrowserConnectionErrorResponse: {
       error: components["schemas"]["BrowserConnectionError"];
+    };
+    /** @description Out-of-band secret value submitted for a pending secret_input decision card. Sealed at rest in ephemeral_secrets and never echoed, logged, or stored in decisions.answer or Room messages. */
+    SubmitDecisionSecretRequest: {
+      /** Format: int64 */
+      expected_version?: number;
+      secret: string;
     };
     /** @enum {string} */
     RoomEventType:
@@ -15996,6 +16036,39 @@ export interface operations {
       409: components["responses"]["Conflict"];
       502: components["responses"]["BrowserConnectionBadGateway"];
       503: components["responses"]["BrowserConnectionServiceUnavailable"];
+    };
+  };
+  submitDecisionSecret: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        decisionId: components["parameters"]["DecisionId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SubmitDecisionSecretRequest"];
+      };
+    };
+    responses: {
+      /** @description Current Message with the authoritative answered secret_input card projection. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Message"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   getDecisionScreenshot: {

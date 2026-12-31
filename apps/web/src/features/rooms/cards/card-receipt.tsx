@@ -5,6 +5,7 @@ import {
   Cursor01Icon,
   Globe02Icon,
   GridViewIcon,
+  Key01Icon,
   Link01Icon,
   Note01Icon,
   Search01Icon,
@@ -272,6 +273,15 @@ function buildCardReceiptSummary(
         iconVariant,
         primary: t(m.receiptConfigured, { name: "Composio" }),
       };
+    case "secret_input":
+      return {
+        badgeKind: "check",
+        badgeTone: "success",
+        icon,
+        iconVariant,
+        primary: t(m.receiptSecretSubmitted, { title }),
+        secondary: t(m.secretSubmitted),
+      };
     case "question": {
       const questions = card.question?.questions ?? [];
       const first = questions[0]
@@ -440,6 +450,9 @@ function receiptSubject(card: DecisionMessageCard, t: Translate): string {
   if (card.kind === "provider_key") {
     return "Composio";
   }
+  if (card.kind === "secret_input") {
+    return card.secret_input?.title?.trim() || decisionCardHeading(card, t);
+  }
   return decisionCardHeading(card, t);
 }
 
@@ -533,6 +546,11 @@ function receiptIcon(card: DecisionMessageCard): {
     case "web_site_auth":
       return {
         icon: <Icon icon={Globe02Icon} size={14} />,
+        iconVariant: "system",
+      };
+    case "secret_input":
+      return {
+        icon: <Icon icon={Key01Icon} size={14} />,
         iconVariant: "system",
       };
     case "question":

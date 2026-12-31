@@ -65,6 +65,18 @@ func TestAllowedExternalConnectionDisconnects(t *testing.T) {
 	}
 }
 
+func TestAllowedDecisionSecretSubmission(t *testing.T) {
+	if !allowed("POST", "/v0/decisions/decision_1/secret") {
+		t.Fatal("POST /v0/decisions/:decisionId/secret should be allowed on mobile")
+	}
+	if allowed("GET", "/v0/decisions/decision_1/secret") {
+		t.Fatal("GET /v0/decisions/:decisionId/secret must not be allowed on mobile")
+	}
+	if allowed("POST", "/api/agent/v1/secrets/secret_1/redeem") {
+		t.Fatal("agent secret redeem route must never be allowed on mobile")
+	}
+}
+
 func TestAllowedIMChannels(t *testing.T) {
 	for _, tc := range []struct {
 		method string

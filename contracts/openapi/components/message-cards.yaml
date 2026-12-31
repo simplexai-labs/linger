@@ -542,6 +542,54 @@ components:
           format: uri
           minLength: 1
           maxLength: 2048
+    SecretInputDecisionView:
+      type: object
+      additionalProperties: false
+      description: >-
+        The view of a secret_input decision: safe metadata describing the
+        secret the Agent needs. The submitted secret value never enters this
+        view, decisions.answer, or Room messages.
+      required: [title, purpose, field_label]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        field_label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        target:
+          type: string
+          minLength: 1
+          maxLength: 240
+        placeholder:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    SubmitDecisionSecretRequest:
+      type: object
+      additionalProperties: false
+      required: [secret]
+      description: >-
+        Out-of-band secret value submitted for a pending secret_input decision
+        card. Sealed at rest in ephemeral_secrets and never echoed, logged, or
+        stored in decisions.answer or Room messages.
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 16384
     BrowserConnectionDecisionView:
       type: object
       additionalProperties: false
@@ -655,6 +703,7 @@ components:
           search_key,
           web_site_auth,
           browser_takeover,
+          secret_input,
         ]
       x-enum-varnames:
         [
@@ -673,6 +722,7 @@ components:
           DecisionKindSearchKey,
           DecisionKindWebSiteAuth,
           DecisionKindBrowserTakeover,
+          DecisionKindSecretInput,
         ]
       description: >-
         profile_setup_apps, profile_setup_web_search, and profile_setup_sources
@@ -748,6 +798,7 @@ components:
               approve,
               deny,
               submit,
+              submitted,
               connected,
               skipped,
               done,
@@ -759,6 +810,7 @@ components:
               DecisionAnswerApprove,
               DecisionAnswerDeny,
               DecisionAnswerSubmit,
+              DecisionAnswerSubmitted,
               DecisionAnswerConnected,
               DecisionAnswerSkipped,
               DecisionAnswerDone,
@@ -916,6 +968,8 @@ components:
           $ref: "#/components/schemas/WebSiteAuthDecisionView"
         browser_takeover:
           $ref: "#/components/schemas/BrowserTakeoverDecisionView"
+        secret_input:
+          $ref: "#/components/schemas/SecretInputDecisionView"
     DecisionRequest:
       type: object
       additionalProperties: false

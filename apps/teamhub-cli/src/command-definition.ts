@@ -12,6 +12,7 @@ export interface CommandOption {
 
 export interface CommandArguments {
   readonly positionals: readonly string[];
+  readonly afterDoubleDash?: readonly string[];
   readonly options: Readonly<Record<string, readonly string[]>>;
   readonly ordered: readonly { name: string; value: string }[];
 }
@@ -39,6 +40,9 @@ export interface NormalizedCommandInput {
 export interface CommandExecutionContext {
   readonly client: TeamHubHttpClient;
   readonly cwd: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly stdout?: (text: string) => void | Promise<void>;
+  readonly stderr?: (text: string) => void;
   readonly stateRoot: string;
   readonly localPath?: (source: string, relativeTo?: string) => string;
   /** Present for write commands; TeamHub deduplicates the write by it. */
@@ -106,6 +110,14 @@ export interface CommandDefinition {
     input: Record<string, unknown>,
     context: CommandExecutionContext,
   ): Promise<Record<string, unknown>>;
+  /**
+   * Executes a command that streams its own stdout/stderr and returns its
+   * process exit code directly (for example `teamhub secret exec`).
+   */
+  executeRaw?(
+    input: Record<string, unknown>,
+    context: CommandExecutionContext,
+  ): Promise<number>;
   project?(result: Record<string, unknown>): Record<string, unknown>;
   render?(
     result: Record<string, unknown>,

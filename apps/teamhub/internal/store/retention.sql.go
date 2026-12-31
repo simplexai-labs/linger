@@ -46,6 +46,23 @@ func (q *Queries) DeleteExpiredDocumentEvents(ctx context.Context, rowLimit int3
 	return result.RowsAffected(), nil
 }
 
+const deleteExpiredEphemeralSecrets = `-- name: DeleteExpiredEphemeralSecrets :execrows
+DELETE FROM ephemeral_secrets WHERE id IN (
+  SELECT id FROM ephemeral_secrets
+  WHERE consumed_at IS NOT NULL OR expires_at < now()
+  LIMIT $1::int)
+`
+
+// Burned or expired ephemeral secrets carry no business history and are purged
+// once consumed or past their TTL.
+func (q *Queries) DeleteExpiredEphemeralSecrets(ctx context.Context, rowLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredEphemeralSecrets, rowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteExpiredRoutineEventDeliveries = `-- name: DeleteExpiredRoutineEventDeliveries :execrows
 DELETE FROM routine_event_deliveries
 WHERE (routine_id, source, upstream_event_id) IN (

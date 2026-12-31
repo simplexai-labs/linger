@@ -31,6 +31,7 @@ var Core = []Rule{
 	{"routine_event_deliveries", (*store.Queries).DeleteExpiredRoutineEventDeliveries},
 	{"room_reminders", (*store.Queries).DeleteFinishedOneShotRoutines},
 	{"agent_memories", (*store.Queries).DeleteRevokedAgentMemories},
+	{"ephemeral_secrets", (*store.Queries).DeleteExpiredEphemeralSecrets},
 }
 
 // Voice expires voice working data; a recording and everything it owns stay.

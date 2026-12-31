@@ -95,6 +95,8 @@ func TestTeamHubAllowedCommandsAllowsAllowedAndConfirmedCommands(t *testing.T) {
 	directory := writeManifest(t, `{"schema_version":2,"commands":[
 		{"command":["message","read"],"approval":"allow"},
 		{"command":["message","send"],"approval":"allow"},
+		{"command":["secret","request"],"approval":"allow"},
+		{"command":["secret","exec"],"approval":"judge"},
 		{"command":["gmail","search"],"approval":"allow"},
 		{"command":["gmail","send"],"approval":"confirm"},
 		{"command":["slack","react"],"approval":"judge"},
@@ -103,7 +105,13 @@ func TestTeamHubAllowedCommandsAllowsAllowedAndConfirmedCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []TeamHubCommand{{Path: []string{"message", "read"}}, {Path: []string{"message", "send"}}, {Path: []string{"gmail", "search"}}, {Path: []string{"gmail", "send"}, Confirm: true}}
+	want := []TeamHubCommand{
+		{Path: []string{"message", "read"}},
+		{Path: []string{"message", "send"}},
+		{Path: []string{"secret", "request"}},
+		{Path: []string{"gmail", "search"}},
+		{Path: []string{"gmail", "send"}, Confirm: true},
+	}
 	if !reflect.DeepEqual(commands, want) {
 		t.Fatalf("commands = %v", commands)
 	}
