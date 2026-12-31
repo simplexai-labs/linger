@@ -726,6 +726,9 @@ func antigravityShellTextProblem(goos, cmd string, env map[string]string) string
 	if goos == "windows" {
 		return permission.WindowsPowerShellCommandProblem(cmd, permission.IsWindowsPowerShell51Map(env))
 	}
+	if permission.SystemPrivilegeElevation(cmd) {
+		return permission.SystemPrivilegeElevationMessage
+	}
 	if permission.ShellTextRewritten(cmd) {
 		return permission.ShellTextMessage
 	}

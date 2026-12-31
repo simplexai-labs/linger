@@ -179,6 +179,16 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 	if request.Action.Tool == "Bash" && SystemPrivacyUI(request.Action.Command) {
 		return Verdict{Decision: Deny, Message: SystemPrivacyUIMessage}
 	}
+	usesPowerShell := request.Action.Tool == "PowerShell" ||
+		(request.Action.Tool == "Bash" && r.Environment.Platform == "windows" &&
+			(request.Action.Runtime == "codex" || request.Action.Runtime == "antigravity"))
+	if usesPowerShell {
+		if PowerShellPrivilegeElevation(request.Action.Command) {
+			return Verdict{Decision: Deny, Message: PowerShellPrivilegeElevationMessage}
+		}
+	} else if request.Action.Tool == "Bash" && SystemPrivilegeElevation(request.Action.Command) {
+		return Verdict{Decision: Deny, Message: SystemPrivilegeElevationMessage}
+	}
 	switch request.Action.Tool {
 	case "Bash":
 		// Claude runs commands in its workspace; Codex may run one in any

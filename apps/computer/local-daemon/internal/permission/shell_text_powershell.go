@@ -68,6 +68,7 @@ func (t psToken) isBare(text string) bool {
 type psDoubleQuote struct {
 	text            string
 	hasEscapedQuote bool
+	subexprs        []string
 }
 
 type psSegment struct {
@@ -589,6 +590,7 @@ func scanPowerShellSegments(script string) psScanResult {
 				tokenHasBackslashQuoteBoundary = true
 			}
 			var inner strings.Builder
+			var subexprs []string
 			hasEscapedQuote := false
 			hasCorruptedDollar := false
 			i++
@@ -607,6 +609,9 @@ func scanPowerShellSegments(script string) psScanResult {
 						hasCorruptedDollar = true
 					}
 					subEnd := skipPSSubexpression(script, i)
+					if subEnd > i+2 {
+						subexprs = append(subexprs, strings.TrimSuffix(script[i+2:subEnd], ")"))
+					}
 					inner.WriteString(script[i:subEnd])
 					i = subEnd
 					continue
@@ -630,6 +635,7 @@ func scanPowerShellSegments(script string) psScanResult {
 			current.doubleQuotes = append(current.doubleQuotes, psDoubleQuote{
 				text:            innerText,
 				hasEscapedQuote: hasEscapedQuote,
+				subexprs:        subexprs,
 			})
 			if hasCorruptedDollar {
 				current.hasCorruptedDollar = true

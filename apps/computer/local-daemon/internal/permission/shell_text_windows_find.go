@@ -666,16 +666,19 @@ func hasEnvOptionValuePrefix(prefix string) bool {
 
 func isEnvAssignArg(word *syntax.Word) bool {
 	prefix, _ := literalBashWord(word)
-	eq := strings.IndexByte(prefix, '=')
+	return isPosixEnvAssignmentToken(prefix)
+}
+
+func isPosixEnvAssignmentToken(token string) bool {
+	eq := strings.IndexByte(token, '=')
 	if eq <= 0 {
 		return false
 	}
-	name := prefix[:eq]
-	for idx := 0; idx < len(name); idx++ {
-		c := name[idx]
+	for idx := 0; idx < eq; idx++ {
+		c := token[idx]
 		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 		isDigit := c >= '0' && c <= '9'
-		if idx == 0 && !isLetter || idx > 0 && !isLetter && !isDigit {
+		if (idx == 0 && !isLetter) || (idx > 0 && !isLetter && !isDigit) {
 			return false
 		}
 	}

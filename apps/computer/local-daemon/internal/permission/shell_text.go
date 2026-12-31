@@ -185,6 +185,10 @@ func shellTextHookForOSArgs(goos string, args, environ []string, stdin io.Reader
 			return 2
 		}
 	}
+	if SystemPrivilegeElevation(input.ToolInput.Command) {
+		_, _ = fmt.Fprintln(stderr, SystemPrivilegeElevationMessage)
+		return 2
+	}
 	if ShellTextRewritten(input.ToolInput.Command) {
 		_, _ = fmt.Fprintln(stderr, ShellTextMessage)
 		return 2

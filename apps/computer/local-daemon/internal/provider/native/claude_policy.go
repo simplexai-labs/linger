@@ -105,6 +105,9 @@ func (p *ClaudeToolPolicy) denyReason(tool string, input map[string]any, agentID
 		return "background execution disabled"
 	}
 	if command, _ := input["command"].(string); tool == "Bash" {
+		if permission.SystemPrivilegeElevation(command) {
+			return permission.SystemPrivilegeElevationMessage
+		}
 		if permission.ShellTextRewritten(command) {
 			return permission.ShellTextMessage
 		}
