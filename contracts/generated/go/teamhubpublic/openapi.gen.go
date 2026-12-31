@@ -14977,6 +14977,21 @@ type ThreadRoom struct {
 // Timestamp UTC timestamp in RFC 3339 format with an explicit offset.
 type Timestamp = time.Time
 
+// TokenUsage defines model for TokenUsage.
+type TokenUsage struct {
+	// Days Days with any usage, oldest first.
+	Days []TokenUsageDay `json:"days"`
+}
+
+// TokenUsageDay defines model for TokenUsageDay.
+type TokenUsageDay struct {
+	// Date Calendar day in the requested time zone.
+	Date string `json:"date"`
+
+	// Tokens Input, cached input, cache writes, and output.
+	Tokens int64 `json:"tokens"`
+}
+
 // UnifiedDocumentActor defines model for UnifiedDocumentActor.
 type UnifiedDocumentActor = ActorRef
 
@@ -16459,6 +16474,12 @@ type ListRoomsParams struct {
 type ListSkillManifestsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetTokenUsageParams defines parameters for GetTokenUsage.
+type GetTokenUsageParams struct {
+	// Timezone IANA time zone whose midnights divide the days.
+	Timezone string `form:"timezone" json:"timezone"`
 }
 
 // ListWorkItemsParams defines parameters for ListWorkItems.

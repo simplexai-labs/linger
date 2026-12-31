@@ -55,7 +55,7 @@ describe("the app shell's remaining text in the language on screen", () => {
     expect(status).toHaveTextContent(shell.loadingContentStatus);
   });
 
-  it("names a nameless Actor in Chinese without changing its initials", async () => {
+  it("names a nameless Actor in Chinese", async () => {
     await setLanguage("zh-CN");
     render(<ActorAvatar kind="human" name="  " />);
 
@@ -63,7 +63,6 @@ describe("the app shell's remaining text in the language on screen", () => {
       name: zhCN.common.avatar.replace("{name}", shell.unknownActor),
     });
     expect(avatar).toHaveAttribute("title", shell.unknownActor);
-    expect(avatar).toHaveTextContent("?");
   });
 
   it("names the color palette's sliders and their value in Chinese", async () => {

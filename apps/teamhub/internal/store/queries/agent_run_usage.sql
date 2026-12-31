@@ -36,3 +36,19 @@ ON CONFLICT (provider,model) DO UPDATE SET
  output_tokens=agent_usage_totals.output_tokens+EXCLUDED.output_tokens,
  reasoning_tokens=agent_usage_totals.reasoning_tokens+EXCLUDED.reasoning_tokens,
  compaction_count=agent_usage_totals.compaction_count+EXCLUDED.compaction_count;
+
+-- name: ListHumanDailyTokens :many
+-- Tokens of the Agents a Human created, deleted Agents included, by the day a
+-- Run ended. Reasoning is already part of the output.
+SELECT (coalesce(run.finished_at,run.updated_at) AT TIME ZONE sqlc.arg(timezone)::text)::date AS day,
+       sum((entry->>'input')::bigint+(entry->>'cache_read')::bigint
+          +(entry->>'cache_write')::bigint+(entry->>'output')::bigint)::bigint AS tokens
+FROM agent_registrations registration
+JOIN agent_execution_contexts context ON context.agent_management_id=registration.agent_management_id
+JOIN agent_local_runs run ON run.context_key=context.context_key
+CROSS JOIN LATERAL jsonb_each(run.usage) operation
+CROSS JOIN LATERAL jsonb_array_elements(operation.value) entry
+WHERE registration.tenant_id=sqlc.arg(tenant_id)::text
+  AND registration.created_by_actor_id=sqlc.arg(human_actor_id)::text
+GROUP BY day
+ORDER BY day;

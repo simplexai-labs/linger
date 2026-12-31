@@ -8581,8 +8581,8 @@
             .catch(() => {});
       };
 
-      // Matches apps/web/src/features/rooms/members/actor-avatar.tsx:
-      // one initial per name word (at most two), tinted deterministically across 5 palette tones.
+      // The app picks a default avatar by Actor ID, which does not exist yet, so
+      // this preview shows one initial per name word (at most two) on one of 5 tints.
       const actorInitials = (name) => {
         const words = name.trim().match(/[\p{L}\p{N}]+/gu) ?? [];
         if (words.length === 0) return "?";

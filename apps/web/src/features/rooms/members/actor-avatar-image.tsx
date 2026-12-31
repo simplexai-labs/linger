@@ -9,7 +9,7 @@ import type { TeamHubCurrentIdentity } from "@/features/teamhub/teamhub-types";
 /**
  * Uploaded avatars by Actor. The Settings profile is the only place an avatar
  * is set, so every surface reads the picture from here instead of keeping its
- * own copy, and falls back to initials when an Actor has no uploaded picture.
+ * own copy, and falls back to a default figure when an Actor has no picture.
  */
 const ActorAvatarImageContext = createContext<ReadonlyMap<string, string>>(
   new Map(),

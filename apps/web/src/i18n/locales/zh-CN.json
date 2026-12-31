@@ -495,6 +495,8 @@
     "loadingAccountProfileStatus": "正在加载账号资料…",
     "profileAppearance": "个人资料外观",
     "changeCover": "更换封面",
+    "changeAvatar": "更换头像",
+    "avatarOption": "头像 {number}",
     "uploadProfilePhoto": "上传头像",
     "profileDisplayName": "用户名",
     "editName": "修改名称",
@@ -506,6 +508,31 @@
     "imageTooLarge": "请选择小于 5 MB 的图片。",
     "imageUnreadable": "浏览器无法读取这张图片。",
     "imageTooDetailed": "这张图片细节太多，请换一张更小的图片。",
+    "tokenActivity": "Token 活动",
+    "tokenActivityHint": "你的 Agent 在对话和任务中使用的 tokens，包含缓存输入。",
+    "tokenActivityView": "Token 活动视图",
+    "tokenActivityDaily": "每天",
+    "tokenActivityWeekly": "每周",
+    "tokenActivityCumulative": "累计总量",
+    "loadingTokenActivity": "正在加载 Token 活动",
+    "tokenActivityUnavailable": "暂时无法查看 Token 活动。",
+    "tokensInPastYear": {
+      "other": "过去一年共 {tokens} tokens"
+    },
+    "tokensInTotal": {
+      "other": "累计 {tokens} tokens"
+    },
+    "tokensOnDay": {
+      "other": "{date}：{tokens} tokens"
+    },
+    "tokensInWeek": {
+      "other": "{date}当周：{tokens} tokens"
+    },
+    "tokensByWeek": {
+      "other": "截至{date}当周：{tokens} tokens"
+    },
+    "activityLess": "少",
+    "activityMore": "多",
     "addToProfile": "添加到个人资料",
     "profileSources": "个人资料来源",
     "accounts": "账号",

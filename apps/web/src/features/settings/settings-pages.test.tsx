@@ -17,6 +17,10 @@ import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
 } from "@/test/teamhub-test-runtime";
+import {
+  defaultHumanAvatar,
+  HUMAN_AVATAR_SOURCES,
+} from "@/features/rooms/members/human-avatar";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
@@ -100,6 +104,62 @@ describe("Settings surfaces", () => {
     );
   });
 
+  it("saves a picked default avatar as an image, and the person's own default as none", async () => {
+    const fetched = vi.fn(async () => ({
+      blob: async () => new Blob(["picture"], { type: "image/jpeg" }),
+      ok: true,
+    }));
+    vi.stubGlobal("fetch", fetched);
+    vi.stubGlobal("createImageBitmap", async () => ({
+      close: vi.fn(),
+      height: 320,
+      width: 320,
+    }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+      fillRect: vi.fn(),
+    } as unknown as RenderingContext);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+      "data:image/jpeg;base64,AAAA",
+    );
+    const runtime = await testRuntime();
+    const profile = await accountProfile(runtime);
+    const patch = vi.fn((_: { body?: unknown }) => profile);
+    runtime.server.on("PATCH", "/v0/tenants/{tenantId}/account-profile", patch);
+    renderSettings(runtime);
+
+    async function pick(source: string) {
+      const change = await screen.findByRole("button", {
+        name: "Change avatar",
+      });
+      await waitFor(() => expect(change).toBeEnabled());
+      fireEvent.click(change);
+      const dialog = screen.getByRole("dialog", { name: "Change avatar" });
+      const saves = patch.mock.calls.length;
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: `Avatar ${HUMAN_AVATAR_SOURCES.indexOf(source) + 1}`,
+        }),
+      );
+      expect(dialog).not.toBeInTheDocument();
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(saves + 1));
+      return patch.mock.lastCall![0].body;
+    }
+
+    await screen.findByRole("heading", { level: 2, name: profile.name });
+    const own = defaultHumanAvatar(
+      runtime.seed.identity.actors.find(
+        (actor) => actor.tenant_id === "tenant-northstar",
+      )!.id,
+    );
+    const other = HUMAN_AVATAR_SOURCES.find((source) => source !== own)!;
+    expect(await pick(other)).toEqual({
+      avatar_image: "data:image/jpeg;base64,AAAA",
+    });
+    expect(fetched).toHaveBeenCalledExactlyOnceWith(other);
+    expect(await pick(own)).toEqual({ avatar_image: "" });
+  });
+
   it("switches Settings sections through their own addresses", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime, "/t/tenant-northstar/settings/voice");
@@ -167,7 +227,7 @@ describe("Settings surfaces", () => {
     ).toHaveAccessibleDescription("Edit name");
     expect(screen.getByRole("button", { name: "Change cover" })).toBeVisible();
     expect(
-      screen.getAllByRole("button", { name: "Upload profile photo" }),
+      screen.getAllByRole("button", { name: "Change avatar" }),
     ).toHaveLength(1);
     expect(screen.getByText("jenny@northstar.example")).toBeVisible();
     expect(

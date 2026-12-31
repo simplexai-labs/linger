@@ -7,6 +7,8 @@ package store
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addAgentUsageTotals = `-- name: AddAgentUsageTotals :exec
@@ -44,6 +46,54 @@ func (q *Queries) AddAgentUsageTotals(ctx context.Context, arg AddAgentUsageTota
 		arg.CompactionCount,
 	)
 	return err
+}
+
+const listHumanDailyTokens = `-- name: ListHumanDailyTokens :many
+SELECT (coalesce(run.finished_at,run.updated_at) AT TIME ZONE $1::text)::date AS day,
+       sum((entry->>'input')::bigint+(entry->>'cache_read')::bigint
+          +(entry->>'cache_write')::bigint+(entry->>'output')::bigint)::bigint AS tokens
+FROM agent_registrations registration
+JOIN agent_execution_contexts context ON context.agent_management_id=registration.agent_management_id
+JOIN agent_local_runs run ON run.context_key=context.context_key
+CROSS JOIN LATERAL jsonb_each(run.usage) operation
+CROSS JOIN LATERAL jsonb_array_elements(operation.value) entry
+WHERE registration.tenant_id=$2::text
+  AND registration.created_by_actor_id=$3::text
+GROUP BY day
+ORDER BY day
+`
+
+type ListHumanDailyTokensParams struct {
+	Timezone     string `json:"timezone"`
+	TenantID     string `json:"tenant_id"`
+	HumanActorID string `json:"human_actor_id"`
+}
+
+type ListHumanDailyTokensRow struct {
+	Day    pgtype.Date `json:"day"`
+	Tokens int64       `json:"tokens"`
+}
+
+// Tokens of the Agents a Human created, deleted Agents included, by the day a
+// Run ended. Reasoning is already part of the output.
+func (q *Queries) ListHumanDailyTokens(ctx context.Context, arg ListHumanDailyTokensParams) ([]ListHumanDailyTokensRow, error) {
+	rows, err := q.db.Query(ctx, listHumanDailyTokens, arg.Timezone, arg.TenantID, arg.HumanActorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHumanDailyTokensRow{}
+	for rows.Next() {
+		var i ListHumanDailyTokensRow
+		if err := rows.Scan(&i.Day, &i.Tokens); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recordAgentLocalRunOperation = `-- name: RecordAgentLocalRunOperation :exec

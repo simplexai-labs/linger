@@ -55,6 +55,7 @@ elsewhere.
 | Reasoning (an Agent setting)  | 思考深度                   | The same setting as Thinking.                     |
 | Move (an Agent)               | 移动                       |                                                   |
 | Token                         | 令牌                       |                                                   |
+| Token (model usage)           | Token / tokens             | Settings › General › Token activity.              |
 | Workspace                     | 工作区                     |                                                   |
 | Server                        | 服务器                     |                                                   |
 | Thread                        | 话题                       | Replies under one Message.                        |

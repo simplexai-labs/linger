@@ -44,6 +44,15 @@ clean tool completions and the next call, until a narrative beat or Run stop.
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
+- Settings › General › Token activity (`token-activity-section.tsx`) shows the
+  tokens of the Human's own Agents by day, by week, and as a running total,
+  from `GET /v0/tenants/{tenantId}/token-usage` in the browser's time zone. The
+  section stays away on a TeamHub without that route. Screen readers get the
+  same numbers as a list by week.
+- A Human without a picture gets one of the Linger and companion renders in
+  `public/human-avatars`, picked by Actor ID (`human-avatar.ts`), so it is the
+  same on every screen. Agents keep the flat drawings in `public/agent-avatars`.
+  The avatar on Settings › General opens a gallery of them with an upload tile.
 - Settings › General › Preferences offers Light (default) and Black. The Web
   client restores `localStorage["linger.theme"]` in the HTML head before
   first paint. Sandboxed chat fragments receive palette changes through
@@ -1039,7 +1048,7 @@ preload="metadata">`, 34-bar interactive waveform scrubbing (deterministic first
   is never replaced. Stepping past the newest message empties the composer;
   editing a recalled message makes it the draft.
 - Room avatar stacks give each tile an opaque surface behind the member's
-  portrait or initials so overlapping members never show through one another.
+  portrait so overlapping members never show through one another.
 - Room and Agent rows in `RoomSecondaryNavigation` expose one trailing `···`
   button plus right-click menu (`Pin/Unpin`, `Rename`, separator, `Delete Room`
   / `Delete Agent` — `Another Me` is never deletable) inside `.room-nav-action-menu`.

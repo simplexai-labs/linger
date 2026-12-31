@@ -5115,7 +5115,7 @@ describe("setup page intent-triggered Pi prewarm", () => {
     expect($("settings-continue").hidden).toBe(true);
     expect($("local-install").hidden).toBe(false);
 
-    // Custom avatar picker/upload are removed; letter-avatar preview follows the product's initials logic.
+    // Custom avatar picker/upload are removed; the preview shows the name's initials until an image is chosen.
     expect($("profile-avatars")).toBeNull();
     expect($("profile-upload")).toBeNull();
     const preview = $("profile-avatar-preview");

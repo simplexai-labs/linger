@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -8,60 +10,46 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { ActorAvatar } from "./actor-avatar";
 import { ActorAvatarImageProvider } from "./actor-avatar-image";
+import { defaultHumanAvatar, HUMAN_AVATAR_SOURCES } from "./human-avatar";
 
 describe("ActorAvatar", () => {
-  it("presents a stable accessible human identity with initials", () => {
+  const pictureOf = (name: string) =>
+    screen.getByRole("img", { name }).querySelector("img")?.getAttribute("src");
+
+  it("draws a Human without a picture as a default figure on the shared tile", () => {
     render(<ActorAvatar kind="human" name="Jenny Bin" />);
 
     const avatar = screen.getByRole("img", { name: "Jenny Bin avatar" });
-    expect(avatar).toHaveTextContent("JB");
     expect(avatar).toHaveAttribute("title", "Jenny Bin");
-    // Same tile as an Agent: a rounded square on a palette tint, never a flat circle.
+    // Same tile as an Agent: a rounded square, never a circle.
     expect(avatar).toHaveClass("rounded-[20%]", "size-10");
-    expect(avatar).not.toHaveClass("rounded-full", "bg-app-border");
-    expect(avatar.className).toMatch(/bg-\[var\(--app-[a-z-]+-surface\)\]/);
-  });
-
-  it("takes one initial from each of the first two name words", () => {
-    const { rerender } = render(<ActorAvatar kind="human" name="Tony" />);
-    expect(screen.getByRole("img", { name: "Tony avatar" })).toHaveTextContent(
-      /^T$/,
+    expect(avatar).toHaveTextContent("");
+    expect(pictureOf("Jenny Bin avatar")).toMatch(
+      /^\/human-avatars\/figure_\d{2}\.jpg$/,
     );
-    rerender(<ActorAvatar kind="human" name="Tony Zhang" />);
-    expect(
-      screen.getByRole("img", { name: "Tony Zhang avatar" }),
-    ).toHaveTextContent(/^TZ$/);
-    rerender(<ActorAvatar kind="human" name="weihao liu" />);
-    expect(
-      screen.getByRole("img", { name: "weihao liu avatar" }),
-    ).toHaveTextContent(/^WL$/);
   });
 
-  it("keeps one tint per Actor across sizes and gives different Actors different tints", () => {
-    const tintOf = (element: HTMLElement) =>
-      element.className.match(/bg-\[var\(--app-[a-z-]+-surface\)\]/)?.[0];
+  it("keeps one figure per Actor across names and sizes and spreads Actors over the set", () => {
     const { rerender } = render(
       <ActorAvatar actorId="actor-jenny" kind="human" name="Jenny Bin" />,
     );
-    const first = tintOf(screen.getByRole("img", { name: "Jenny Bin avatar" }));
+    const first = pictureOf("Jenny Bin avatar");
     rerender(
-      <ActorAvatar
-        actorId="actor-jenny"
-        kind="human"
-        name="Jenny Bin"
-        size="nav"
-      />,
+      <ActorAvatar actorId="actor-jenny" kind="human" name="Jen" size="nav" />,
     );
-    const nav = screen.getByRole("img", { name: "Jenny Bin avatar" });
-    expect(tintOf(nav)).toBe(first);
-    expect(nav).toHaveClass("size-8", "rounded-[20%]");
-    const tints = new Set(
-      ["actor-a", "actor-b", "actor-c", "actor-d", "actor-e"].map((id) => {
-        rerender(<ActorAvatar actorId={id} kind="human" name="Someone" />);
-        return tintOf(screen.getByRole("img", { name: "Someone avatar" }));
-      }),
+    expect(pictureOf("Jen avatar")).toBe(first);
+    expect(screen.getByRole("img", { name: "Jen avatar" })).toHaveClass(
+      "size-8",
     );
-    expect(tints.size).toBeGreaterThan(1);
+    const pictures = new Set(
+      Array.from({ length: 200 }, (_, index) =>
+        defaultHumanAvatar(`actor-${index}`),
+      ),
+    );
+    expect(pictures).toEqual(new Set(HUMAN_AVATAR_SOURCES));
+    for (const source of HUMAN_AVATAR_SOURCES) {
+      expect(existsSync(`public${source}`)).toBe(true);
+    }
   });
 
   it("draws an Agent as its music character on a rounded square", () => {
@@ -85,19 +73,8 @@ describe("ActorAvatar", () => {
     expect(avatar).not.toHaveTextContent("CO");
   });
 
-  it("uses Unicode initials and an accessible fallback for missing names", () => {
-    const { rerender } = render(
-      <ActorAvatar kind="human" name="Émile" size="lg" />,
-    );
-
-    expect(screen.getByRole("img", { name: "Émile avatar" })).toHaveTextContent(
-      /^É$/,
-    );
-    expect(screen.getByRole("img", { name: "Émile avatar" })).toHaveClass(
-      "size-16",
-    );
-
-    rerender(<ActorAvatar kind="agent" name="   " size="xs" />);
+  it("gives an Actor without a name an accessible fallback", () => {
+    render(<ActorAvatar kind="agent" name="   " size="xs" />);
 
     const fallback = screen.getByRole("img", { name: "Unknown Actor avatar" });
     expect(fallback).toHaveAttribute("title", "Unknown Actor");
@@ -143,6 +120,5 @@ describe("ActorAvatar", () => {
       expect(avatar).toHaveAttribute("src", "data:image/png;base64,AAAA"),
     );
     expect(avatar.tagName).toBe("IMG");
-    expect(avatar).not.toHaveTextContent("JB");
   });
 });

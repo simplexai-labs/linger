@@ -10,26 +10,7 @@ import {
 } from "./actor-avatar-image";
 import { resolveAgentAvatarKey, type AgentAvatarKey } from "./agent-avatar";
 import { AgentAvatarPortrait } from "./agent-avatar-portrait";
-
-/**
- * Human initials sit on one of the palette's status tints, picked once per
- * Actor so the same person keeps the same colour everywhere.
- */
-const HUMAN_AVATAR_TINTS = [
-  "bg-[var(--app-accent-surface)] text-[var(--app-accent-text)]",
-  "bg-[var(--app-status-success-surface)] text-[var(--app-status-success-text)]",
-  "bg-[var(--app-status-warning-surface)] text-[var(--app-status-warning-text)]",
-  "bg-[var(--app-status-danger-surface)] text-[var(--app-status-danger-text)]",
-  "bg-[var(--app-status-neutral-surface)] text-[var(--app-status-neutral-text)]",
-] as const;
-
-function humanAvatarTint(seed: string) {
-  let hash = 0;
-  for (const char of seed) {
-    hash = (hash * 31 + (char.codePointAt(0) ?? 0)) >>> 0;
-  }
-  return HUMAN_AVATAR_TINTS[hash % HUMAN_AVATAR_TINTS.length]!;
-}
+import { defaultHumanAvatar } from "./human-avatar";
 
 export function ActorAvatar({
   actorId,
@@ -75,18 +56,6 @@ export function ActorAvatar({
     xs: "size-7",
     xxs: "size-5",
   }[size];
-  const textSizeClass = {
-    card: "text-base",
-    hero: "text-4xl",
-    lg: "text-lg",
-    md: "text-sm",
-    micro: "text-[7px]",
-    nav: "text-[12px]",
-    rail: "text-[9px]",
-    sm: "text-xs",
-    xs: "text-[10px]",
-    xxs: "text-[8px]",
-  }[size];
   const t = useT();
   // The fallback stays one value in code, so a nameless Agent keeps the same
   // figure and tint in every language; only the words shown follow it.
@@ -98,7 +67,7 @@ export function ActorAvatar({
   const agentRecord = useAgentAvatarRecord(
     kind === "agent" ? actorId : undefined,
   );
-  // Fade an uploaded photo in as it paints, so it does not pop over the tint.
+  // Fade an uploaded photo in as it paints, so it does not pop in.
   const [loadedSrc, setLoadedSrc] = useState<string>();
   // Humans and Agents share one tile: the same box and the same rounded
   // square, so a mixed row of faces lines up.
@@ -148,22 +117,17 @@ export function ActorAvatar({
   return (
     <span
       aria-label={label}
-      className={`flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] ${shapeClass} ${humanAvatarTint(actorId ?? displayName)} ${sizeClass} ${textSizeClass}`}
+      className={`block shrink-0 overflow-hidden ${shapeClass} ${sizeClass}`}
       role="img"
       title={title}
     >
-      {actorInitials(name)}
+      <img
+        alt=""
+        className="size-full"
+        decoding="async"
+        draggable={false}
+        src={defaultHumanAvatar(actorId ?? displayName)}
+      />
     </span>
   );
-}
-
-/** One letter per name word, at most two: "Tony" is T, "Weihao Liu" is WL. */
-function actorInitials(name: string) {
-  const words = name.trim().match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (words.length === 0) return "?";
-  return words
-    .slice(0, 2)
-    .map((word) => [...word][0])
-    .join("")
-    .toUpperCase();
 }

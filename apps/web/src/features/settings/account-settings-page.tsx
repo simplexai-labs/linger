@@ -49,6 +49,7 @@ import {
   SettingsSection,
   settingsSurfaceClassName,
 } from "./settings-ui";
+import { TokenActivitySection } from "./token-activity-section";
 
 function GeneralPreferencesSection() {
   const { client } = useTeamHubRuntime();
@@ -210,6 +211,8 @@ export function AccountSettingsPage() {
           {statusMessage}
         </p>
       ) : null}
+
+      <TokenActivitySection tenantId={tenantId} />
 
       <GeneralPreferencesSection />
 

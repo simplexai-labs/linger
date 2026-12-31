@@ -193,7 +193,7 @@ export function WikiProfilePage() {
   const sourcePicker = useProfileSources(client);
   const profile = useQuery(personalProfileQueryOptions(client, tenantId));
   const account = useQuery(accountProfileQueryOptions(client, tenantId));
-  // The Actor ID seeds the initials tint, so this avatar matches the rail's.
+  // The Actor ID picks the default avatar, so this one matches the rail's.
   const actorId = useQuery(
     teamHubIdentityQueryOptions(client),
   ).data?.actors.find((actor) => actor.tenant_id === tenantId)?.id;

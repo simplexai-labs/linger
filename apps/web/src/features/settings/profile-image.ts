@@ -4,7 +4,7 @@ import { accountSettingsMessages } from "./account-settings.messages";
 
 // Normalize uploaded photos to small, static images before saving the profile.
 export async function prepareProfileImage(
-  file: File,
+  file: Blob,
   avatar: boolean,
 ): Promise<string> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
@@ -36,4 +36,13 @@ export async function prepareProfileImage(
   } finally {
     bitmap.close();
   }
+}
+
+/** A default avatar as the data URL TeamHub stores for a picked picture. */
+export async function defaultAvatarImage(source: string): Promise<string> {
+  const response = await fetch(source).catch(() => undefined);
+  if (!response?.ok) {
+    throw new Error(translate(accountSettingsMessages.imageUnreadable));
+  }
+  return prepareProfileImage(await response.blob(), true);
 }

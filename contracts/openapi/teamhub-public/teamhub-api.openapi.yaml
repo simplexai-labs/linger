@@ -6312,6 +6312,29 @@ paths:
         '400': { $ref: '../components/common.yaml#/components/responses/BadRequest' }
         '401': { $ref: '../components/common.yaml#/components/responses/Unauthenticated' }
         '404': { $ref: '../components/common.yaml#/components/responses/NotFound' }
+  /v0/tenants/{tenantId}/token-usage:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Personal Profile]
+      operationId: getTokenUsage
+      summary: Read how many tokens the authenticated Human's Agents used on each day.
+      parameters:
+        - name: timezone
+          in: query
+          required: true
+          description: IANA time zone whose midnights divide the days.
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        '200':
+          description: Tokens used by Runs of the Agents this Human created, by day.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/personal-profile.yaml#/components/schemas/TokenUsage'
+        '400': { $ref: '../components/common.yaml#/components/responses/BadRequest' }
+        '401': { $ref: '../components/common.yaml#/components/responses/Unauthenticated' }
+        '404': { $ref: '../components/common.yaml#/components/responses/NotFound' }
   /v0/tenants/{tenantId}/me/pocket-notes:
     parameters:
       - $ref: '#/components/parameters/TenantId'

@@ -120,6 +120,11 @@
   --app-mention-surface: hsl(var(--town-info) / 0.12);
   --app-mention-hover: hsl(var(--town-info) / 0.2);
   --app-mention-text: hsl(var(--town-info));
+  /* Token activity: one hue, more tokens further from the card's own shade. */
+  --app-token-activity-1: light-dark(hsl(208 88% 88%), hsl(210 52% 25%));
+  --app-token-activity-2: light-dark(hsl(208 86% 70%), hsl(210 58% 40%));
+  --app-token-activity-3: light-dark(hsl(208 84% 50%), hsl(209 80% 59%));
+  --app-token-activity-4: light-dark(hsl(210 74% 31%), hsl(209 100% 81%));
   --app-column-surface: hsl(var(--town-muted));
   --app-column-border: hsl(var(--town-border));
   --app-progress-track: hsl(var(--town-border));

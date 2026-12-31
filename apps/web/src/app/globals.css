@@ -61,6 +61,10 @@
   --color-app-activity-diff-add-surface: var(--app-activity-diff-add-surface);
   --color-app-activity-diff-del: var(--app-activity-diff-del);
   --color-app-activity-diff-del-surface: var(--app-activity-diff-del-surface);
+  --color-app-token-activity-1: var(--app-token-activity-1);
+  --color-app-token-activity-2: var(--app-token-activity-2);
+  --color-app-token-activity-3: var(--app-token-activity-3);
+  --color-app-token-activity-4: var(--app-token-activity-4);
   --color-background: hsl(var(--town-background));
   --color-foreground: hsl(var(--town-foreground));
   --color-card: hsl(var(--town-card));
@@ -3393,7 +3397,7 @@ a[href][aria-disabled="true"],
   height: calc(18 * var(--room-avatar-unit));
   overflow: hidden;
   border-radius: calc(6 * var(--room-avatar-unit));
-  /* Translucent initials and uploaded images must not reveal faces behind them. */
+  /* Translucent uploaded images must not reveal faces behind them. */
   background: var(--room-avatar-ring);
   box-shadow: 0 0 0 calc(1.5 * var(--room-avatar-unit)) var(--room-avatar-ring);
 }

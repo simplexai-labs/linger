@@ -6,8 +6,7 @@ import { Hint } from "@/features/local-computer/computer-hint";
 
 /**
  * An avatar that opens its editor. Pointed at or focused, a dark veil and a
- * pencil cover it; otherwise the face stays unmarked. A veil, not a brightness
- * filter, so a Human's translucent initials tile dims as much as a portrait.
+ * pencil cover it; otherwise the face stays unmarked.
  */
 export function AvatarEditButton({
   children,
@@ -30,10 +29,7 @@ export function AvatarEditButton({
         onClick={onClick}
         type="button"
       >
-        {/* Initials hide under the veil so only the pencil reads. */}
-        <span className="block group-hover:*:text-transparent group-focus-visible:*:text-transparent">
-          {children}
-        </span>
+        {children}
         <span
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-[20%] bg-black/45 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none"

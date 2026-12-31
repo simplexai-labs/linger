@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/account"
@@ -48,6 +49,19 @@ func (a *App) patchAccountProfile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, accountProfileModel(profile))
+}
+
+func (a *App) getTokenUsage(c *gin.Context) {
+	params := contractParams[httpapi.GetTokenUsageParams](c)
+	days, err := a.accountProfiles.TokenUsage(c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), params.Timezone)
+	if a.writeAccountProfileError(c, "get token usage", err) {
+		return
+	}
+	response := httpapi.TokenUsage{Days: make([]httpapi.TokenUsageDay, len(days))}
+	for index, day := range days {
+		response.Days[index] = httpapi.TokenUsageDay{Date: day.Day.Time.Format(time.DateOnly), Tokens: day.Tokens}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (a *App) writeAccountProfileError(c *gin.Context, action string, err error) bool {

@@ -708,6 +708,7 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
       organization: "",
       organization_user_managed: false,
     }))
+    .on("GET", "/v0/tenants/{tenantId}/token-usage", () => ({ days: [] }))
     .on("GET", "/v0/tenants/{tenantId}/agents", () => page(seed.tenantAgents))
     .on("GET", "/v0/tenants/{tenantId}/agent-availability", () =>
       page(

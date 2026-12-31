@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/inline-name";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 import { AvatarEditButton } from "@/features/rooms/members/avatar-edit-button";
+import { defaultHumanAvatar } from "@/features/rooms/members/human-avatar";
 import {
   teamHubIdentityQueryKey,
   teamHubIdentityQueryOptions,
@@ -34,8 +35,9 @@ import { isImeComposition } from "@/lib/ime";
 
 import { accountProfileQueryKey } from "./account-profile-queries";
 import { accountSettingsMessages } from "./account-settings.messages";
-import background from "./profile-background.png";
-import { prepareProfileImage } from "./profile-image";
+import { AvatarPickerDialog } from "./avatar-picker-dialog";
+import background from "./profile-background.jpg";
+import { defaultAvatarImage, prepareProfileImage } from "./profile-image";
 import { SettingRow, settingsSurfaceClassName } from "./settings-ui";
 
 const DEFAULT_LOGIN_EMAIL = "admin@gmail.com";
@@ -61,13 +63,14 @@ export function AccountProfileHero({
 }) {
   const t = useT();
   const queryClient = useQueryClient();
-  // The Actor ID seeds the initials tint, so this avatar matches the rail's.
+  // The Actor ID picks the default avatar, so this one matches the rail's.
   const actorId = useQuery(
     teamHubIdentityQueryOptions(client),
   ).data?.actors.find((actor) => actor.tenant_id === tenantId)?.id;
   const avatarInput = useRef<HTMLInputElement>(null);
   const backgroundInput = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
+  const [pickingAvatar, setPickingAvatar] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [imageError, setImageError] = useState("");
   const [copiedEmail, setCopiedEmail] = useState(false);
@@ -123,16 +126,14 @@ export function AccountProfileHero({
     update.mutate({ name: next }, { onSuccess: () => setEditing(false) });
   }
 
-  async function upload(file: File | undefined, avatar: boolean) {
-    if (!file) return;
+  async function saveImage(
+    prepare: () => Promise<TeamHubAccountProfileUpdate>,
+  ) {
     setImageError("");
     update.reset();
     setProcessing(true);
     try {
-      const image = await prepareProfileImage(file, avatar);
-      await update.mutateAsync(
-        avatar ? { avatar_image: image } : { background_image: image },
-      );
+      await update.mutateAsync(await prepare());
     } catch (error) {
       setImageError(
         error instanceof Error
@@ -142,6 +143,25 @@ export function AccountProfileHero({
     } finally {
       setProcessing(false);
     }
+  }
+
+  async function upload(file: File | undefined, avatar: boolean) {
+    if (!file) return;
+    await saveImage(async () => {
+      const image = await prepareProfileImage(file, avatar);
+      return avatar ? { avatar_image: image } : { background_image: image };
+    });
+  }
+
+  function pickAvatar(source: string) {
+    setPickingAvatar(false);
+    void saveImage(async () => ({
+      // An empty image restores the person's own default.
+      avatar_image:
+        actorId && source === defaultHumanAvatar(actorId)
+          ? ""
+          : await defaultAvatarImage(source),
+    }));
   }
 
   async function copyEmail() {
@@ -166,10 +186,14 @@ export function AccountProfileHero({
       className={cn(settingsSurfaceClassName, "overflow-hidden")}
     >
       {/* Top cover band */}
-      <div className="relative h-28 overflow-hidden border-b border-foreground/5 bg-muted">
+      <div className="relative h-28 overflow-hidden border-b border-foreground/5 bg-muted sm:h-44">
         <img
           alt=""
-          className="absolute inset-0 size-full object-cover"
+          className={cn(
+            "absolute inset-0 size-full object-cover",
+            // The figures stand on the right of the default cover.
+            !account.background_image && "object-right",
+          )}
           src={account.background_image || background}
         />
         <div className="absolute right-3.5 top-3">
@@ -191,8 +215,8 @@ export function AccountProfileHero({
           <div className="relative -mt-8 shrink-0 rounded-[17px] bg-card p-1 shadow-[0_1px_4px_rgba(26,25,23,0.07),0_0_0_1px_rgba(26,25,23,0.04)]">
             <AvatarEditButton
               disabled={busy}
-              label={t(accountSettingsMessages.uploadProfilePhoto)}
-              onClick={() => avatarInput.current?.click()}
+              label={t(accountSettingsMessages.changeAvatar)}
+              onClick={() => setPickingAvatar(true)}
             >
               {account.avatar_image ? (
                 <img
@@ -323,6 +347,17 @@ export function AccountProfileHero({
             </Button>
           </SettingRow>
         </div>
+      ) : null}
+
+      {pickingAvatar ? (
+        <AvatarPickerDialog
+          onClose={() => setPickingAvatar(false)}
+          onPick={pickAvatar}
+          onUpload={() => {
+            setPickingAvatar(false);
+            avatarInput.current?.click();
+          }}
+        />
       ) : null}
 
       <input

@@ -170,6 +170,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/tenants/:tenantId", nil, session, a.getTenant),
 		route(http.MethodGet, "/v0/tenants/:tenantId/account-profile", nil, session, a.getAccountProfile),
 		route(http.MethodPatch, "/v0/tenants/:tenantId/account-profile", nil, session, a.patchAccountProfile),
+		route(http.MethodGet, "/v0/tenants/:tenantId/token-usage", httpapi.GetTokenUsageParams{}, session, a.getTokenUsage),
 		route(http.MethodGet, "/v0/tenants/:tenantId/actors", httpapi.ListActorsParams{}, session, a.listActors),
 		route(http.MethodGet, "/v0/tenants/:tenantId/actors/:actorId", nil, session, a.getActor),
 		route(http.MethodGet, "/v0/tenants/:tenantId/agent-availability", httpapi.ListTenantAgentAvailabilityParams{}, session, a.listTenantAgentAvailability),

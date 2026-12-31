@@ -190,6 +190,7 @@ export type TeamHubPersonalProfileTimelineEntry =
 export type TeamHubAccountProfile = components["schemas"]["AccountProfile"];
 export type TeamHubAccountProfileUpdate =
   components["schemas"]["AccountProfileUpdateRequest"];
+export type TeamHubTokenUsageDay = components["schemas"]["TokenUsageDay"];
 export type TeamHubPersonalProfileGeneration =
   components["schemas"]["PersonalProfileGeneration"];
 export type TeamHubPersonalProfileGenerationList =

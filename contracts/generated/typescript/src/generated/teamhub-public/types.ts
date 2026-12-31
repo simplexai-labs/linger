@@ -4764,6 +4764,25 @@ export interface paths {
     patch: operations["patchAccountProfile"];
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/token-usage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    /** Read how many tokens the authenticated Human's Agents used on each day. */
+    get: operations["getTokenUsage"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/me/pocket-notes": {
     parameters: {
       query?: never;
@@ -11719,6 +11738,19 @@ export interface components {
       name?: string;
       bio?: string;
       organization?: string;
+    };
+    TokenUsageDay: {
+      /** @description Calendar day in the requested time zone. */
+      date: string;
+      /**
+       * Format: int64
+       * @description Input, cached input, cache writes, and output.
+       */
+      tokens: number;
+    };
+    TokenUsage: {
+      /** @description Days with any usage, oldest first. */
+      days: components["schemas"]["TokenUsageDay"][];
     };
     /**
      * @description Calendar day in the TeamHub process time zone (TZ) that owns one Pocket Note page.
@@ -20550,6 +20582,34 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AccountProfile"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  getTokenUsage: {
+    parameters: {
+      query: {
+        /** @description IANA time zone whose midnights divide the days. */
+        timezone: string;
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Tokens used by Runs of the Agents this Human created, by day. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenUsage"];
         };
       };
       400: components["responses"]["BadRequest"];

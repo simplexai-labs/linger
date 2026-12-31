@@ -21,3 +21,22 @@ export function accountProfileQueryOptions(
     staleTime: 5_000,
   });
 }
+
+/** Tokens the Human's Agents used, by day in this browser's time zone. */
+export function tokenUsageQueryOptions(
+  client: TeamHubClient,
+  tenantId: string,
+) {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  return queryOptions({
+    queryKey: ["teamhub", "token-usage", tenantId, timeZone] as const,
+    queryFn: () =>
+      teamHubData(
+        client.api.GET("/v0/tenants/{tenantId}/token-usage", {
+          params: { path: { tenantId }, query: { timezone: timeZone } },
+        }),
+      ),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
