@@ -54,6 +54,8 @@ type takeoverBridge struct {
 	ended                    []takeoverEndedEvent
 	beforeUserChromeHoldWait func()
 	testBeforeOpLock         func()
+	privilegedExecSudoPath   string
+	privilegedExecComputerID string
 }
 
 type takeoverRun struct {
@@ -1074,6 +1076,9 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/browser-takeover/decision-status":
 			b.serveDecisionStatus(w, r)
+			return
+		case "/privileged-exec":
+			b.servePrivilegedExec(w, r)
 			return
 		}
 	}
