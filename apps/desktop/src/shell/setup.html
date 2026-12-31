@@ -3422,6 +3422,10 @@
         height: auto;
         min-height: 0;
       }
+      .source-panel > .mcard[data-unavailable="true"] {
+        flex: none;
+        justify-content: flex-start;
+      }
       .source-panel > .grp,
       .source-panel > .byok-box {
         flex: none;
@@ -7903,6 +7907,8 @@
               : reason.gpuVendor === "intel"
                 ? t("reasonGpuUnsupportedIntel")
                 : t("reasonGpuUnsupported");
+          case "disk-space-required":
+            return t("reasonDiskSpaceRequired");
           // Blocked now, it names another inference app holding a Mac's
           // memory.
           case "plan-unavailable": {
@@ -7947,6 +7953,13 @@
         Boolean(
           models.reasons?.some((reason) => CUDA_DRIVER_CODES.has(reason.code)),
         );
+      const isDiskOnlyUnavailable = (models) =>
+        models.state === "checked" &&
+        !models.eligible &&
+        !models.blockedNow &&
+        Array.isArray(models.reasons) &&
+        models.reasons.length > 0 &&
+        models.reasons.every((reason) => reason.code === "disk-space-required");
 
       // The model step 2 shows: the one picked (while it still fits or has an
       // active model check), else the kit's pick, from the list the picker
@@ -8049,6 +8062,7 @@
         const mcard = $("local-row");
         const wasPending = mcard.dataset.pending === "true";
         mcard.dataset.pending = String(pending);
+        mcard.dataset.unavailable = String(!pending && !option);
         mcard.setAttribute("aria-busy", String(pending));
         const showCardEngine = hasMultipleEngines(options);
         const cardName = pending
@@ -8104,6 +8118,7 @@
           setText(savingsEl, "");
           $("local-model-why-row").hidden = true;
           if (existingCtxCell) existingCtxCell.remove();
+          $("local-facts").hidden = false;
           $("local-facts").dataset.cols = "2";
           for (const id of ["local-model-quality", "local-model-speed"]) {
             setText($(id), "");
@@ -8205,6 +8220,7 @@
           speed !== "–",
           Boolean(ctx),
         ].filter(Boolean).length;
+        $("local-facts").hidden = visibleSpecs === 0;
         $("local-facts").dataset.cols = visibleSpecs >= 3 ? "3" : "2";
         const memory = option?.memoryBytes;
         const hostRam = option?.hostRamBytes ?? 0;
@@ -8750,8 +8766,11 @@
         const heldModel = held && models.model;
         const behind = modelBehind(local);
         const localUsable = Boolean(model) && !behind;
-        // The local model can be picked while the check runs or when eligible.
-        const localOpen = localUsable || (pending && !behind);
+        const diskOnly = isDiskOnlyUnavailable(models) && !behind;
+        // The local model card stays selectable while probing, when eligible,
+        // or when blocked only by disk space (so Step 2 can switch folders).
+        const localOpen = localUsable || diskOnly || (pending && !behind);
+        const localCanContinue = localUsable || diskOnly;
         const rows = runtimeRows(local);
         const signedIn = ["codex", "claude", "antigravity"].filter(
           (runtime) => rows[runtime]?.signedIn,
@@ -8882,7 +8901,9 @@
             ? ""
             : held
               ? reasonsText(models, true)
-              : unavailableText;
+              : diskOnly
+                ? t("reasonDiskSpaceStep1")
+                : unavailableText;
         $("plan-why").hidden = !$("plan-why").textContent;
         $("local-card-item").dataset.hasWhy = String(!$("plan-why").hidden);
         renderDriver(local, models, busy, choosing && !behind);
@@ -8991,7 +9012,7 @@
         renderProfile(busy || byokTesting);
         $("source-continue").hidden = !choosing;
         $("source-continue").disabled =
-          busy || (source === "local" && !localOpen);
+          busy || (source === "local" && !localCanContinue);
         $("settings-continue").hidden = !settings;
         $("local-install").hidden = !profile;
         $("get-started").hidden = available;
@@ -9953,8 +9974,9 @@
           if (!card.disabled) pick(card.dataset.value, true);
         });
         card.addEventListener("dblclick", () => {
-          if (!card.disabled && !$("source-continue").disabled)
-            setStage("settings", "forward");
+          if (card.disabled) return;
+          if (source !== card.dataset.value) pick(card.dataset.value, true);
+          if (!$("source-continue").disabled) setStage("settings", "forward");
         });
         card.addEventListener("keydown", (event) => {
           const forward =
@@ -9977,9 +9999,9 @@
           next.focus();
         });
       }
-      $("source-continue").addEventListener("click", () =>
-        setStage("settings", "forward"),
-      );
+      $("source-continue").addEventListener("click", () => {
+        if (!$("source-continue").disabled) setStage("settings", "forward");
+      });
       $("source-back").addEventListener("click", () => {
         if (byokTesting) return;
         setStage(stage === "profile" ? "settings" : "choose", "back");

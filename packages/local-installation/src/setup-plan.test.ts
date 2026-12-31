@@ -927,6 +927,123 @@ it("prefers a specific GPU vendor when an earlier GPU_UNSUPPORTED row omits gpu_
     { code: "gpu-unsupported", message: "no plan", gpuVendor: "amd" },
   ]);
 });
+it("maps plan-unavailable to disk-space-required only when hardware-fitting candidates fail DISK_INSUFFICIENT", async () => {
+  const value = upstream(false);
+  const runCase = (
+    models: unknown[],
+    stackState: "unavailable" | "blocked-now" = "unavailable",
+    facts?: Record<string, unknown>,
+  ) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          forks: 1,
+          include_models: true,
+          report: {
+            ...value,
+            facts: { ...value.facts, ...facts },
+            stack: {
+              available: false,
+              state: stackState,
+              hardwareCapable: false,
+              reasons: [{ code: "plan-unavailable", message: "no plan" }],
+              plan: null,
+            },
+          },
+          library: { schema: "localmodels.library-status/v1", models },
+        }),
+        stderr: "",
+      })),
+    });
+
+  const row = (
+    id: string,
+    fit: "unified" | "gpu" | "none",
+    code: string,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    id,
+    name: id,
+    download_bytes: 4_000_000_000,
+    fit,
+    fits_now: fit !== "none",
+    state: "absent",
+    availability: { downloadable: false, reason: { code } },
+    ...extra,
+  });
+
+  // Hardware-capable host @ 2 GB disk: fitting rows fail DISK_INSUFFICIENT alongside fit="none" rows.
+  const capableHost = await runCase([
+    row("qwen4-35b:IQ3", "unified", "DISK_INSUFFICIENT"),
+    row("huge-model:Q4", "none", "DISK_INSUFFICIENT"),
+    row("cuda13-only:Q4", "none", "DRIVER_UPDATE_REQUIRED"),
+  ]);
+  expect(capableHost.localModels.reasons).toEqual([
+    { code: "disk-space-required", message: "no plan" },
+  ]);
+
+  // Unsupported GPU vendor @ 2 GB disk stays gpu-unsupported.
+  const amdHost = await runCase(
+    [
+      row("m1:Q4", "none", "GPU_UNSUPPORTED", {
+        availability: {
+          downloadable: false,
+          reason: { code: "GPU_UNSUPPORTED", gpu_vendor: "amd" },
+        },
+      }),
+    ],
+    "unavailable",
+    { platform: "win32", arch: "x64", gpu_vendor_class: "amd", gpus: [] },
+  );
+  expect(amdHost.localModels.reasons).toEqual([
+    { code: "gpu-unsupported", message: "no plan", gpuVendor: "amd" },
+  ]);
+
+  // Hardware-incapable (all fit="none"), fits_now=false only, mixed fitting blockers,
+  // empty/platform-only, pre-linked idle, and blocked-now all stay plan-unavailable.
+  for (const [models, stackState] of [
+    [[row("m1:Q4", "none", "DISK_INSUFFICIENT")], "unavailable"],
+    [
+      [row("m1:Q4", "gpu", "DISK_INSUFFICIENT", { fits_now: false })],
+      "unavailable",
+    ],
+    [
+      [
+        row("m1:Q4", "gpu", "DISK_INSUFFICIENT"),
+        row("m2:Q4", "gpu", "RUNTIME_DEPENDENCY_MISSING"),
+      ],
+      "unavailable",
+    ],
+    [[], "unavailable"],
+    [[row("mlx-only:Q4", "none", "PLATFORM_UNSUPPORTED")], "unavailable"],
+    [
+      [row("m1:Q4", "gpu", "DISK_INSUFFICIENT", { state: "idle" })],
+      "unavailable",
+    ],
+    [[row("m1:Q4", "gpu", "DISK_INSUFFICIENT")], "blocked-now"],
+  ] as const) {
+    const res = await runCase([...models], stackState);
+    expect(res.localModels.reasons).toEqual([
+      { code: "plan-unavailable", message: "no plan" },
+    ]);
+  }
+
+  // A downloadable fitting row is promoted to ready rather than rewritten to disk-space-required.
+  const downloadableFitting = await runCase([
+    row("m1:Q4", "gpu", "DISK_INSUFFICIENT"),
+    row("m2:Q4", "gpu", "DISK_INSUFFICIENT", {
+      availability: { downloadable: true },
+    }),
+  ]);
+  expect(downloadableFitting.localModels).toMatchObject({
+    state: "ready",
+    eligible: true,
+    reasons: [],
+  });
+});
 it("fails explicitly and redacts tool output when upstream is unavailable or malformed", async () => {
   for (const response of [
     { code: 1, stdout: "private token", stderr: "secret" },

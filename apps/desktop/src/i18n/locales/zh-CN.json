@@ -139,6 +139,8 @@
     "reasonGpuUnsupportedAmd": "托管本地模型暂不支持 AMD 显卡（需要 NVIDIA 显卡或 Apple Silicon Mac）。可以改用模型 API 密钥（支持连接已有本地服务）或订阅。",
     "reasonGpuUnsupportedIntel": "托管本地模型暂不支持 Intel 显卡（需要 NVIDIA 显卡或 Apple Silicon Mac）。可以改用模型 API 密钥（支持连接已有本地服务）或订阅。",
     "reasonGpuUnsupported": "未检测到托管本地模型支持的显卡（需要 NVIDIA 显卡或 Apple Silicon Mac）。可以改用模型 API 密钥（支持连接已有本地服务）或订阅。",
+    "reasonDiskSpaceStep1": "当前磁盘空间不足。点击「继续」可在下一步选择其他工作区目录。",
+    "reasonDiskSpaceRequired": "当前磁盘空间不足。请释放空间，或点击下方「更改…」选择其他工作区目录。",
     "reasonPlanHeld": "另一个应用正在占用所需内存，请先退出。",
     "reasonPlanUnavailable": "没有适合这台电脑的本地模型。",
     "reasonHeld": "可用内存不足，请关闭其他应用。",
