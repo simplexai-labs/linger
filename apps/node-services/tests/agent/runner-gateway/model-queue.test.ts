@@ -3345,7 +3345,7 @@ describe("endpointConcurrency", () => {
     ).toEqual({ initial: 1, max: 8 });
   });
 
-  it("classifies BYOK endpoints into fixed and batch_tps buckets without hijacking coexisting local models", () => {
+  it("classifies BYOK accounts and self-hosted servers without hijacking coexisting local models", () => {
     expect(
       endpointConcurrency([
         {
@@ -3362,6 +3362,19 @@ describe("endpointConcurrency", () => {
       endpointConcurrency([
         { id: "localmodels-byok/demo", link: "api", isDefault: true },
       ]),
+    ).toEqual({ initial: 10, max: 10, fixed: true });
+
+    // A self-hosted server that reports no concurrency may have one slot.
+    const selfHosted = "localmodels-byok-studio/demo";
+    expect(
+      endpointConcurrency([{ id: selfHosted, link: "api", isDefault: true }]),
+    ).toEqual({ initial: 1, max: 8, strategy: "batch_tps" });
+    expect(
+      endpointConcurrency(
+        [{ id: "localmodels-byok/demo", link: "api", isDefault: true }],
+        undefined,
+        selfHosted,
+      ),
     ).toEqual({ initial: 1, max: 8, strategy: "batch_tps" });
 
     // Coexisting BYOK entry must never override a local default model's concurrency.
@@ -3778,15 +3791,15 @@ describe("ModelQueue BYOK scheduling", () => {
 
     // Unspecified targetModel keeps existing BYOK default behavior.
     expect(endpointConcurrency(models, snapshot)).toEqual({
-      initial: 1,
-      max: 8,
-      strategy: "batch_tps",
+      initial: 10,
+      max: 10,
+      fixed: true,
     });
     // Explicit BYOK targetModel resolves BYOK concurrency.
     expect(endpointConcurrency(models, snapshot, byokId)).toEqual({
-      initial: 1,
-      max: 8,
-      strategy: "batch_tps",
+      initial: 10,
+      max: 10,
+      fixed: true,
     });
     // Explicit local targetModel bypasses BYOK defaultModel and stays pinned to 2 serving slots.
     expect(endpointConcurrency(models, snapshot, localId)).toEqual({
@@ -4035,6 +4048,43 @@ describe("ModelQueue per-place warm slots and shared lanes", () => {
     first.value!.release(done);
     await flush();
     expect(second.value).toBeDefined();
+  });
+
+  it("runs several Agents at once on a BYOK account without a configured concurrency", async () => {
+    const model = "localmodels-byok/grok-4";
+    const byok: ModelEndpoint = {
+      computerId: "runner-pi",
+      runtimeType: "pi",
+      model,
+    };
+    const queue = new ModelQueue((endpoint) =>
+      endpointConcurrency(
+        [{ id: model, link: "api", isDefault: true }],
+        undefined,
+        endpoint.model,
+      ),
+    );
+    const works = [run("chat-1"), run("chat-2"), task, { ...task, key: "t2" }];
+    const leases = works.map((work) =>
+      track(queue.acquire(byok, work, signal)),
+    );
+    await flush();
+    expect(leases.map(({ value }) => value !== undefined)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    // A rate limit still pauses new work for the whole account.
+    queue.observe(byok, { type: "overload", reason: "rate_limit" });
+    const paused = track(queue.acquire(byok, run("chat-3"), signal));
+    await flush();
+    expect(paused.value).toBeUndefined();
+    for (const { value } of leases) value!.release(done);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(paused.value).toBeDefined();
+    paused.value!.release(done);
   });
 
   it("does not warm a background chain place during a batch_tps baseline cohort", async () => {

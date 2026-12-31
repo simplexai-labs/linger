@@ -347,7 +347,8 @@ request. The Live route must not retry it again, with or without tools.
   Computers at or above `FIRST_LOCAL_MODELS_CONCURRENCY_PROBE_COMPUTER_VERSION`:
   a verified `N >= 1` pins the queue to `{ initial: N, max: N }`, disabling
   adaptive growth and reductions. The cooldown gate applies to BYOK.
-  The BYOK account and each self-hosted server queue separately.
+  The BYOK account and each self-hosted server queue separately. Without a
+  configured or saved concurrency, the BYOK account runs a fixed 10.
   Older Computers and unmeasured loads use the adaptive range
   `{ initial: 1, max: 8 }`. An already loaded model keeps its slot count while
   another library model loads.

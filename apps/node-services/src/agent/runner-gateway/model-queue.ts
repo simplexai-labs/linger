@@ -109,8 +109,16 @@ const SUBSCRIPTION_CONCURRENCY: ConcurrencyRange = { initial: 10, max: 10 };
 /** A Runtime that reaches its models through an API link, or whose models
  * are unknown. */
 const API_CONCURRENCY: ConcurrencyRange = { initial: 1, max: 8 };
-/** An unfixed BYOK endpoint starts at 1 and probes up to 8 via batch TPS. */
-const BYOK_AUTO_CONCURRENCY: ConcurrencyRange = {
+/** The BYOK account's provider enforces its own quota, so it starts as high as
+ * a subscription. */
+const BYOK_ACCOUNT_CONCURRENCY: ConcurrencyRange = {
+  initial: 10,
+  max: 10,
+  fixed: true,
+};
+/** A self-hosted server that reports no concurrency may have a single slot, so
+ * it starts at 1 and probes up to 8 via batch TPS. */
+const SELF_HOSTED_AUTO_CONCURRENCY: ConcurrencyRange = {
   initial: 1,
   max: 8,
   strategy: "batch_tps",
@@ -134,13 +142,15 @@ export function isByokModelId(id: string | undefined): boolean {
   return managedPiModelSource(id) === "byok";
 }
 
+const BYOK_ACCOUNT_PROVIDER = "localmodels-byok";
+
 /** The Pi provider behind a BYOK model ID. A self-hosted server has its own, so
  * it shares no place, limit, or cooldown with the BYOK account. */
 function byokProvider(id: string | undefined): string | undefined {
   if (!id || !isByokModelId(id)) return undefined;
   const provider = id.trim().split("/", 1)[0];
   // The legacy selector "localmodels/localmodels-byok" names the BYOK account.
-  return provider === "localmodels" ? "localmodels-byok" : provider;
+  return provider === "localmodels" ? BYOK_ACCOUNT_PROVIDER : provider;
 }
 
 function isValidConcurrency(value: number | undefined): value is number {
@@ -158,10 +168,10 @@ function pinnedLocalConcurrency(limit: number): ConcurrencyRange {
 /**
  * Units an endpoint runs at once, from where it starts to how far probing may
  * take it. The signed-in account serves many requests and starts high.
- * BYOK endpoints follow three buckets: pinned manual or saved slot
- * concurrency (`fixed: true`), or unfixed auto probing (`1..8` via
- * comparable batch TPS). Verified local library concurrency stays pinned at
- * the reported slot count.
+ * A BYOK endpoint keeps its manual or saved slot concurrency (`fixed: true`).
+ * Without one, the BYOK account runs a fixed 10 and a self-hosted server
+ * probes `1..8` via comparable batch TPS. Verified local library concurrency
+ * stays pinned at the reported slot count.
  */
 export function endpointConcurrency(
   models:
@@ -208,7 +218,12 @@ export function endpointConcurrency(
         fixed: true,
       };
     }
-    return BYOK_AUTO_CONCURRENCY;
+    const provider = byokProvider(
+      targetIsByok ? targetModel : defaultModel?.id,
+    );
+    return provider === BYOK_ACCOUNT_PROVIDER
+      ? BYOK_ACCOUNT_CONCURRENCY
+      : SELF_HOSTED_AUTO_CONCURRENCY;
   }
   const localCatalog = models?.filter(
     (model) =>

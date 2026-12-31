@@ -2364,6 +2364,7 @@ describe("RunnerGateway model invocation", () => {
             models: [
               {
                 id: byokModel,
+                concurrency: 1,
                 label: "Grok",
                 allowed_reasoning_effort: [],
                 is_default: true,
@@ -2712,6 +2713,7 @@ describe("RunnerGateway model invocation", () => {
             models: [
               {
                 id: byokModel,
+                concurrency: 1,
                 label: "Grok",
                 allowed_reasoning_effort: [],
                 is_default: true,

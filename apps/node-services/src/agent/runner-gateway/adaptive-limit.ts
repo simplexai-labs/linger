@@ -8,7 +8,7 @@ export type OverloadReason = "rate_limit" | "transient";
 export interface ConcurrencyRange {
   readonly initial: number;
   readonly max: number;
-  /** A BYOK override or trusted private server slot count. */
+  /** Never adapts: the BYOK account default, a BYOK override or a saved slot count. */
   readonly fixed?: boolean;
   /** A verified local library slot count. */
   readonly pinned?: boolean;

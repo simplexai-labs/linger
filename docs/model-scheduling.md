@@ -9,16 +9,17 @@ model. Each unit of work waits its turn by priority. Codex runs with its
 sub-agents turned off, because their requests would reach the model beside the
 Run's own without waiting.
 
-| Endpoint                                                      | Starts at | Grows to |
-| ------------------------------------------------------------- | --------- | -------- |
-| A runtime whose models go through a gateway or key            | 1         | 8        |
-| A BYOK endpoint with configured concurrency or saved slots    | `N`       | `N`      |
-| A BYOK endpoint without configured concurrency or saved slots | 1         | 8        |
-| A runtime whose every model is on your account                | 10        | 10       |
-| A computer that does not say how it reaches them              | 1         | 8        |
-| A local library model with verified concurrency               | `N`       | `N`      |
+| Endpoint                                                       | Starts at | Grows to |
+| -------------------------------------------------------------- | --------- | -------- |
+| A runtime whose models go through a gateway or key             | 1         | 8        |
+| A BYOK endpoint with configured concurrency or saved slots     | `N`       | `N`      |
+| The BYOK account without configured concurrency or saved slots | 10        | 10       |
+| A self-hosted server that reports no concurrency               | 1         | 8        |
+| A runtime whose every model is on your account                 | 10        | 10       |
+| A computer that does not say how it reaches them               | 1         | 8        |
+| A local library model with verified concurrency                | `N`       | `N`      |
 
-BYOK scheduling uses three buckets:
+BYOK scheduling uses four buckets:
 
 1. Operator-configured `concurrency` (`1..32` in `byok.json` / Daemon CLI) pins
    the endpoint to `{ initial: N, max: N, fixed: true }`, disabling adaptive
@@ -26,12 +27,16 @@ BYOK scheduling uses three buckets:
 2. When no explicit concurrency is configured, a saved `probed_slots` value
    (`1..32`) pins the endpoint to `{ initial: N, max: N, fixed: true }`. The
    Daemon runs no new slot probes.
-3. Other BYOK endpoints start at `1` and grow up to `8` via comparable-batch
-   one-shot background TPS probing (`output_tokens / (last_end - ready_at)`),
-   requiring two consecutive comparable trial batches to improve aggregate
-   throughput before promoting one step. Rate-limit overloads pause dispatch
-   through an endpoint-wide cooldown gate with a single high-priority half-open
-   probe without lowering `L`.
+3. The BYOK account otherwise runs `{ initial: 10, max: 10, fixed: true }`. Its
+   provider enforces the quota, whatever the host.
+4. A self-hosted server that reports no concurrency starts at `1` and grows up
+   to `8` via comparable-batch one-shot background TPS probing
+   (`output_tokens / (last_end - ready_at)`), requiring two consecutive
+   comparable trial batches to improve aggregate throughput before promoting
+   one step.
+
+In every bucket, rate-limit overloads pause dispatch through an endpoint-wide
+cooldown gate with a single high-priority half-open probe without lowering `L`.
 
 For loaded PolyStrata models, the Daemon resolves serving slots on the same
 refresh via loopback `GET /v1/status`, with `GET /props` as a fallback within

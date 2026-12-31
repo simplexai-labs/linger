@@ -1383,7 +1383,7 @@ Daemon's own requests to such a host skip the proxy. No Kit policy, engine
 metadata, server properties or private reasoning budgets participate. With no
 manual concurrency, an existing `probed_slots` value from 1 to 32 remains
 effective when reusing saved credentials. An explicit save without a
-concurrency limit returns to automatic scheduling. No new slot probes run.
+concurrency limit returns to the Agent Service's default. No new slot probes run.
 
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.
