@@ -41,8 +41,12 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
   const recorder = argv.includes("--recorder");
   const live = argv.includes("--live");
   const openaiLive = argv.includes("--openai-live");
+  const polystrataLive = argv.includes("--polystrata-live");
   const bridge = argv.includes("--bridge");
-  if ([recorder, live, openaiLive, bridge].filter(Boolean).length > 1)
+  if (
+    [recorder, live, openaiLive, polystrataLive, bridge].filter(Boolean)
+      .length > 1
+  )
     throw new Error("Worker roles are exclusive");
   const production = env.NODE_ENV === "production";
 
@@ -104,12 +108,13 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
       (argument) =>
         argument !== "--recorder" &&
         argument !== "--live" &&
-        argument !== "--openai-live",
+        argument !== "--openai-live" &&
+        argument !== "--polystrata-live",
     );
   }
   const agentFile = recorder
     ? "recorder-agent"
-    : live || openaiLive
+    : live || openaiLive || polystrataLive
       ? "live-agent"
       : "agent";
   const agentModule = import.meta.url.endsWith(".ts")
@@ -126,9 +131,11 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
         ? "linger-voice-recorder"
         : openaiLive
           ? "linger-openai-live-runtime"
-          : live
-            ? "linger-live-runtime"
-            : "linger-voice-runtime",
+          : polystrataLive
+            ? "linger-polystrata-live-runtime"
+            : live
+              ? "linger-live-runtime"
+              : "linger-voice-runtime",
       loadFunc: async (worker) =>
         calculateWorkerLoad(worker.activeJobs.length, maxSessions),
       loadThreshold: 1,

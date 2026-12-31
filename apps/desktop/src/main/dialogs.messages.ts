@@ -70,5 +70,8 @@ export const dialogMessages = defineMessages("dialogs", {
   artifactScreenPickerScreenOption: "Screen {index}: {name}",
   artifactScreenPickerWindowOption: "Window {index}: {name}",
   artifactScreenPickerUntitled: "Untitled",
+  screenSharePickerTitle: "Choose what to share with Linger",
+  screenSharePickerDetail:
+    "Select a screen or window to share, or cancel to deny access.",
   openSystemSettings: "Open System Settings",
 });

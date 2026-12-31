@@ -157,7 +157,7 @@ const cascadedPageActionTool: LiveTool =
  */
 export function clientTools(
   client: "web" | "mobile" | undefined,
-  liveEngine?: "xai" | "openai" | "cascaded",
+  liveEngine?: "xai" | "openai" | "cascaded" | "polystrata",
 ) {
   const base = liveEngine === "cascaded" ? cascadedBrowserTools : browserTools;
   if (client === "mobile") {
@@ -193,7 +193,7 @@ export const xaiSpeedTool: LiveTool = {
 export function liveCallTools(
   contextTools: readonly LiveTool[],
   client: "web" | "mobile" | undefined,
-  liveEngine?: "xai" | "openai" | "cascaded",
+  liveEngine?: "xai" | "openai" | "cascaded" | "polystrata",
 ): LiveTool[] {
   return [...contextTools, ...clientTools(client, liveEngine), xaiSpeedTool];
 }

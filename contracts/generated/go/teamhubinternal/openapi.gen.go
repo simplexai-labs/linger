@@ -3223,9 +3223,10 @@ func (e VoiceLiveContextClient) Valid() bool {
 
 // Defines values for VoiceLiveContextLiveEngine.
 const (
-	Cascaded VoiceLiveContextLiveEngine = "cascaded"
-	Openai   VoiceLiveContextLiveEngine = "openai"
-	Xai      VoiceLiveContextLiveEngine = "xai"
+	Cascaded   VoiceLiveContextLiveEngine = "cascaded"
+	Openai     VoiceLiveContextLiveEngine = "openai"
+	Polystrata VoiceLiveContextLiveEngine = "polystrata"
+	Xai        VoiceLiveContextLiveEngine = "xai"
 )
 
 // Valid indicates whether the value is a known member of the VoiceLiveContextLiveEngine enum.
@@ -3234,6 +3235,8 @@ func (e VoiceLiveContextLiveEngine) Valid() bool {
 	case Cascaded:
 		return true
 	case Openai:
+		return true
+	case Polystrata:
 		return true
 	case Xai:
 		return true
@@ -7127,8 +7130,14 @@ type VoiceRuntimeProviderKeys struct {
 	// LocalAsrUrl Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer.
 	LocalAsrUrl  *string `json:"local_asr_url,omitempty"`
 	OpenaiApiKey *string `json:"openai_api_key,omitempty"`
-	SonioxApiKey *string `json:"soniox_api_key,omitempty"`
-	XaiApiKey    *string `json:"xai_api_key,omitempty"`
+
+	// PolystrataLiveApiKey Optional bearer API key for the configured PolyStrata realtime endpoint.
+	PolystrataLiveApiKey *string `json:"polystrata_live_api_key,omitempty"`
+
+	// PolystrataLiveUrl Optional PolyStrata full-duplex realtime WebSocket endpoint URL for native local Voice Mode.
+	PolystrataLiveUrl *string `json:"polystrata_live_url,omitempty"`
+	SonioxApiKey      *string `json:"soniox_api_key,omitempty"`
+	XaiApiKey         *string `json:"xai_api_key,omitempty"`
 }
 
 // WebSearchKeyBackend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.

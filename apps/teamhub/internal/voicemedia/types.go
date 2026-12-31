@@ -30,9 +30,10 @@ const (
 
 // Live voice backend engines selected for a chat_live session.
 const (
-	LiveEngineXAI      = "xai"
-	LiveEngineOpenAI   = "openai"
-	LiveEngineCascaded = "cascaded"
+	LiveEngineXAI        = "xai"
+	LiveEngineOpenAI     = "openai"
+	LiveEngineCascaded   = "cascaded"
+	LiveEnginePolyStrata = "polystrata"
 )
 
 // The client that publishes a VoiceSession's microphone. A mobile Live

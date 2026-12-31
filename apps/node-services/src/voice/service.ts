@@ -26,9 +26,16 @@ export type VoiceWorker =
   | "recorder"
   | "live"
   | "openai-live"
+  | "polystrata-live"
   | "bridge";
 /** Workers that run on a provider key; the Bridge needs none. */
-const PROVIDER_WORKERS = ["asr", "recorder", "live", "openai-live"] as const;
+const PROVIDER_WORKERS = [
+  "asr",
+  "recorder",
+  "live",
+  "openai-live",
+  "polystrata-live",
+] as const;
 const VOICE_WORKERS = [...PROVIDER_WORKERS, "bridge"] as const;
 // LiveKit drains for 2 s, then allows jobs 68 s to save their final media.
 export const VOICE_DRAIN_MS = 72_000;
@@ -66,6 +73,8 @@ export function workerKeys(
   const openai = keys.openai_api_key?.trim() ?? "";
   const localAsrEnabled = keys.local_asr_enabled === true;
   const localAsrUrl = keys.local_asr_url?.trim() ?? "";
+  const polystrataUrl = keys.polystrata_live_url?.trim() ?? "";
+  const polystrataApiKey = keys.polystrata_live_api_key?.trim() ?? "";
   const workers = new Map<VoiceWorker, VoiceWorkerActivation>();
   if (soniox || localAsrEnabled) {
     const asrEnv: Record<string, string> = {
@@ -103,6 +112,18 @@ export function workerKeys(
     workers.set("openai-live", {
       env: { SONIOX_API_KEY: "", XAI_API_KEY: "", OPENAI_LIVE_API_KEY: openai },
       digest: sha256Hex(openai),
+    });
+  }
+  if (polystrataUrl) {
+    workers.set("polystrata-live", {
+      env: {
+        SONIOX_API_KEY: "",
+        XAI_API_KEY: "",
+        OPENAI_LIVE_API_KEY: "",
+        VOICE_POLYSTRATA_LIVE_URL: polystrataUrl,
+        VOICE_POLYSTRATA_API_KEY: polystrataApiKey,
+      },
+      digest: sha256Hex(JSON.stringify([polystrataUrl, polystrataApiKey])),
     });
   }
   return workers;
@@ -147,13 +168,19 @@ async function fetchProviderKeys(
     openai_api_key: openai,
     local_asr_enabled: localAsrEnabled,
     local_asr_url: localAsrUrl,
+    polystrata_live_url: polystrataLiveUrl,
+    polystrata_live_api_key: polystrataLiveApiKey,
   } = body;
   if (
     (soniox !== undefined && typeof soniox !== "string") ||
     (xai !== undefined && typeof xai !== "string") ||
     (openai !== undefined && typeof openai !== "string") ||
     (localAsrEnabled !== undefined && typeof localAsrEnabled !== "boolean") ||
-    (localAsrUrl !== undefined && typeof localAsrUrl !== "string")
+    (localAsrUrl !== undefined && typeof localAsrUrl !== "string") ||
+    (polystrataLiveUrl !== undefined &&
+      typeof polystrataLiveUrl !== "string") ||
+    (polystrataLiveApiKey !== undefined &&
+      typeof polystrataLiveApiKey !== "string")
   )
     return { ok: false, reason: "invalid_response" };
   return {
@@ -166,6 +193,10 @@ async function fetchProviderKeys(
         ? { local_asr_enabled: localAsrEnabled }
         : {}),
       ...(localAsrUrl ? { local_asr_url: localAsrUrl } : {}),
+      ...(polystrataLiveUrl ? { polystrata_live_url: polystrataLiveUrl } : {}),
+      ...(polystrataLiveApiKey
+        ? { polystrata_live_api_key: polystrataLiveApiKey }
+        : {}),
     },
   };
 }
@@ -368,6 +399,8 @@ export async function startVoiceService(options: {
               SONIOX_API_KEY: "",
               XAI_API_KEY: "",
               OPENAI_LIVE_API_KEY: "",
+              VOICE_POLYSTRATA_LIVE_URL: "",
+              VOICE_POLYSTRATA_API_KEY: "",
               ...localRelayEnv,
               ...activation.env,
               TEAMHUB_BASE_URL: config.teamHubBaseUrl,

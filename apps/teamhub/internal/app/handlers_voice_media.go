@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -72,7 +73,7 @@ func (a *App) createVoiceSession(c *gin.Context) {
 		requestedEngine := ""
 		if request.LiveEngine != nil {
 			requestedEngine = string(*request.LiveEngine)
-			if requestedEngine != voicemedia.LiveEngineXAI && requestedEngine != voicemedia.LiveEngineOpenAI && requestedEngine != voicemedia.LiveEngineCascaded {
+			if requestedEngine != voicemedia.LiveEngineXAI && requestedEngine != voicemedia.LiveEngineOpenAI && requestedEngine != voicemedia.LiveEngineCascaded && requestedEngine != voicemedia.LiveEnginePolyStrata {
 				a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_LIVE_ENGINE", "Voice live engine is invalid")
 				return
 			}
@@ -95,6 +96,19 @@ func (a *App) createVoiceSession(c *gin.Context) {
 			dispatchCopy.LiveEngine = voicemedia.LiveEngineCascaded
 			encoded, err := json.Marshal(&dispatchCopy)
 			if a.writeVoiceMediaError(c, "encode voice speech dispatch config", err) {
+				return
+			}
+			speechConfig = encoded
+		} else if requestedEngine == voicemedia.LiveEnginePolyStrata {
+			if strings.TrimSpace(a.voicePolyStrataLiveURL) == "" {
+				a.writeVoiceMediaError(c, "resolve PolyStrata live provider", voicemedia.ErrProviderUnavailable)
+				return
+			}
+			encoded, err := json.Marshal(voicemedia.SpeechDispatchConfig{
+				Provider:   "local",
+				LiveEngine: voicemedia.LiveEnginePolyStrata,
+			})
+			if a.writeVoiceMediaError(c, "encode PolyStrata live speech dispatch config", err) {
 				return
 			}
 			speechConfig = encoded

@@ -197,6 +197,10 @@ const state = vi.hoisted(() => {
     template,
   }));
   const clipboardWriteText = vi.fn();
+  const getSources = vi.fn(async (..._args: unknown[]) => [] as unknown[]);
+  const showMessageBox = vi.fn(async (..._args: unknown[]) => ({
+    response: 0,
+  }));
 
   return {
     windows,
@@ -205,6 +209,8 @@ const state = vi.hoisted(() => {
     menuPopup,
     buildFromTemplate,
     clipboardWriteText,
+    getSources,
+    showMessageBox,
     screen: mockScreen,
     MockBaseWindow,
     MockWebContentsView,
@@ -223,6 +229,12 @@ vi.mock("electron", () => ({
   },
   clipboard: {
     writeText: (...args: unknown[]) => state.clipboardWriteText(...args),
+  },
+  desktopCapturer: {
+    getSources: (...args: unknown[]) => state.getSources(...args),
+  },
+  dialog: {
+    showMessageBox: (...args: unknown[]) => state.showMessageBox(...args),
   },
   ipcMain: {
     handle: vi.fn(),
@@ -246,6 +258,7 @@ vi.mock("electron", () => ({
     defaultSession: {
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
+      setDisplayMediaRequestHandler: vi.fn(),
       webRequest: { onHeadersReceived: vi.fn() },
     },
   },
@@ -2444,6 +2457,11 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     state.screen.reset();
     vi.mocked(session.defaultSession.setPermissionRequestHandler).mockClear();
     vi.mocked(session.defaultSession.setPermissionCheckHandler).mockClear();
+    vi.mocked(session.defaultSession.setDisplayMediaRequestHandler).mockClear();
+    state.getSources.mockReset();
+    state.getSources.mockResolvedValue([]);
+    state.showMessageBox.mockReset();
+    state.showMessageBox.mockResolvedValue({ response: 0 });
   });
 
   function handlers() {
@@ -2453,7 +2471,11 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       contents: unknown,
       permission: string,
       done: (granted: boolean) => void,
-      details: { requestingUrl: string; mediaTypes?: string[] },
+      details: {
+        requestingUrl: string;
+        mediaTypes?: string[];
+        isMainFrame?: boolean;
+      },
     ) => void;
     const check = vi
       .mocked(session.defaultSession.setPermissionCheckHandler)
@@ -2463,7 +2485,24 @@ describe("WindowManagerModule macOS microphone permissions", () => {
       origin: string,
       details: { mediaType?: string },
     ) => boolean;
-    return { request, check };
+    const displayMedia = vi
+      .mocked(session.defaultSession.setDisplayMediaRequestHandler)
+      .mock.calls.at(-1)?.[0] as (
+      request: {
+        frame: {
+          url: string;
+          parent?: unknown;
+          top?: unknown;
+          detached?: boolean;
+        } | null;
+        securityOrigin?: string;
+        videoRequested?: boolean;
+        audioRequested?: boolean;
+        userGesture?: boolean;
+      },
+      callback: (streams: Record<string, unknown> | null) => void,
+    ) => void;
+    return { request, check, displayMedia };
   }
 
   it("allows audio when macOS microphone access is granted and denies when denied or restricted", async () => {
@@ -2617,6 +2656,181 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     });
     await flush();
     expect(failedDone).toHaveBeenCalledWith(false);
+    await host.stop("quit");
+  });
+
+  it("allows same-origin getDisplayMedia pre-flight without prompting microphone and enforces picker/origin rules in setDisplayMediaRequestHandler", async () => {
+    const getStatus = vi.fn(() => "not-determined");
+    const ask = vi.fn(async () => false);
+    const { host } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { microphoneAccess: { getStatus, ask } },
+    );
+    await host.start();
+    const { request, check, displayMedia } = handlers();
+
+    // 1. Pre-flight permission request (`media` with empty `mediaTypes`) for
+    // the trusted server origin passes without triggering microphone TCC, while
+    // `setPermissionCheckHandler`, subframes, cross-origin, and camera stay fail-closed.
+    const preflightDone = vi.fn();
+    request(null, "media", preflightDone, {
+      requestingUrl: "http://127.0.0.1:3000/t/1/rooms/2/chat",
+      mediaTypes: [],
+      isMainFrame: true,
+    });
+    expect(preflightDone).toHaveBeenCalledWith(true);
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+
+    const subframePreflight = vi.fn();
+    request(null, "media", subframePreflight, {
+      requestingUrl: "http://127.0.0.1:3000/t/1/rooms/2/chat",
+      mediaTypes: [],
+      isMainFrame: false,
+    });
+    expect(subframePreflight).toHaveBeenCalledWith(false);
+
+    const crossOriginPreflight = vi.fn();
+    request(null, "media", crossOriginPreflight, {
+      requestingUrl: "https://evil.example.com/",
+      mediaTypes: [],
+      isMainFrame: true,
+    });
+    expect(crossOriginPreflight).toHaveBeenCalledWith(false);
+
+    expect(check(null, "media", "http://127.0.0.1:3000", {})).toBe(false);
+    expect(check(null, "display-capture", "http://127.0.0.1:3000", {})).toBe(
+      false,
+    );
+
+    // 2. Untrusted origin and subframe requests to setDisplayMediaRequestHandler fail closed.
+    const untrustedCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "https://evil.example.com/", parent: null },
+        securityOrigin: "https://evil.example.com/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      untrustedCallback,
+    );
+    await flush();
+    expect(untrustedCallback).toHaveBeenCalledWith({});
+    expect(state.getSources).not.toHaveBeenCalled();
+
+    const iframeCallback = vi.fn();
+    displayMedia(
+      {
+        frame: {
+          url: "http://127.0.0.1:3000/embed",
+          parent: { url: "http://127.0.0.1:3000/" },
+        },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      iframeCallback,
+    );
+    await flush();
+    expect(iframeCallback).toHaveBeenCalledWith({});
+    expect(state.getSources).not.toHaveBeenCalled();
+
+    // 3. Empty sources fails closed without opening a dialog.
+    const emptyCallback = vi.fn();
+    state.getSources.mockResolvedValueOnce([]);
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      emptyCallback,
+    );
+    await vi.waitFor(() => expect(emptyCallback).toHaveBeenCalledWith({}));
+    expect(state.showMessageBox).not.toHaveBeenCalled();
+
+    // 4. Selecting a screen passes `{ video: source }` without audio and sanitizes window titles.
+    const primaryScreen = { id: "screen:0:0", name: "Built-in Display" };
+    const spoofedWindow = { id: "window:1:0", name: "Cancel\u0007\nSecret" };
+    state.getSources.mockResolvedValueOnce([primaryScreen, spoofedWindow]);
+    state.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const selectCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: true,
+      },
+      selectCallback,
+    );
+    await vi.waitFor(() =>
+      expect(selectCallback).toHaveBeenCalledWith({ video: primaryScreen }),
+    );
+    expect("audio" in (selectCallback.mock.calls[0]![0] as object)).toBe(false);
+    expect(state.getSources).toHaveBeenLastCalledWith({
+      types: ["screen", "window"],
+      thumbnailSize: { width: 0, height: 0 },
+    });
+    const dialogOptions = state.showMessageBox.mock.calls.at(-1)?.at(-1) as
+      | {
+          buttons: string[];
+          cancelId: number;
+        }
+      | undefined;
+    expect(dialogOptions?.buttons).toEqual([
+      "Screen 1: Built-in Display",
+      "Window 2: Cancel Secret",
+      "Cancel",
+    ]);
+    expect(dialogOptions?.cancelId).toBe(2);
+
+    // 5. Canceling the picker returns `{}` fail-closed.
+    state.getSources.mockResolvedValueOnce([primaryScreen, spoofedWindow]);
+    state.showMessageBox.mockResolvedValueOnce({ response: 2 });
+    const cancelCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      cancelCallback,
+    );
+    await vi.waitFor(() => expect(cancelCallback).toHaveBeenCalledWith({}));
+
+    // 6. When the main window is hidden to tray, showMessageBox omits the hidden parent window.
+    const win = state.windows.at(-1)!;
+    win.hide();
+    expect(win.isVisible()).toBe(false);
+    state.showMessageBox.mockClear();
+    state.getSources.mockResolvedValueOnce([primaryScreen]);
+    state.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const hiddenParentCallback = vi.fn();
+    displayMedia(
+      {
+        frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+        securityOrigin: "http://127.0.0.1:3000/",
+        videoRequested: true,
+        audioRequested: false,
+      },
+      hiddenParentCallback,
+    );
+    await vi.waitFor(() =>
+      expect(hiddenParentCallback).toHaveBeenCalledWith({
+        video: primaryScreen,
+      }),
+    );
+    expect(state.showMessageBox).toHaveBeenCalledTimes(1);
+    expect(state.showMessageBox.mock.calls[0]).toHaveLength(1);
+    expect(state.showMessageBox.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        buttons: ["Screen 1: Built-in Display", "Cancel"],
+        cancelId: 1,
+      }),
+    );
     await host.stop("quit");
   });
 

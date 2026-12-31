@@ -4,6 +4,8 @@ import {
   Mic01Icon,
   MicOff01Icon,
   RotateLeft01Icon,
+  ScreenShareIcon,
+  ScreenShareOffIcon,
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
@@ -142,6 +144,7 @@ export default function VoiceModeMiniWindow({
       onExit={voice.exit}
       onMute={voice.setMuted}
       onRetry={voice.retry}
+      onScreenShare={voice.setScreenSharing}
       onSoundOff={voice.setSoundOff}
       session={session}
     />
@@ -154,6 +157,7 @@ function MiniWindow({
   onExit,
   onMute,
   onRetry,
+  onScreenShare,
   onSoundOff,
   session,
 }: {
@@ -162,6 +166,7 @@ function MiniWindow({
   onExit: () => void;
   onMute: (muted: boolean) => Promise<void>;
   onRetry: () => void;
+  onScreenShare?: (enabled: boolean) => Promise<void>;
   onSoundOff: (soundOff: boolean) => void;
   session: VoiceModeSession;
 }) {
@@ -223,6 +228,8 @@ function MiniWindow({
   // an Agent answer arriving between turns never reorders it.
   const transcript = session.live?.transcript;
   const soundOff = session.live?.soundOff ?? session.replySoundOff;
+  const screenShareSupported = Boolean(session.live?.screenShareSupported);
+  const screenSharing = Boolean(session.live?.screenSharing);
   const pendingMaterials = useSyncExternalStore(
     subscribeRoomComposerDrafts,
     () =>
@@ -680,7 +687,8 @@ function MiniWindow({
             call is doing, the voice, and the call's controls. */}
         <header
           className={cn(
-            "flex shrink-0 select-none items-center gap-2 bg-app-voice-island py-1.5 pl-2 pr-1.5 text-app-voice-island-ink",
+            "flex shrink-0 select-none items-center bg-app-voice-island py-1.5 pl-2 pr-1.5 text-app-voice-island-ink",
+            screenShareSupported ? "gap-1.5" : "gap-2",
             framelessPip
               ? cn(styles.pipDragRegion, "cursor-grab active:cursor-grabbing")
               : pip
@@ -701,7 +709,8 @@ function MiniWindow({
           </VoiceAvatarBeat>
           <button
             className={cn(
-              "min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+              "truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+              screenShareSupported ? "min-w-0" : "min-w-[72px]",
               framelessPip && styles.pipNoDrag,
             )}
             onClick={() => {
@@ -726,12 +735,18 @@ function MiniWindow({
           <IslandWave active={listening} />
           <span
             className={cn(
-              "ml-auto flex shrink-0 items-center gap-1.5",
+              "ml-auto flex shrink-0 items-center",
+              screenShareSupported ? "gap-1" : "gap-1.5",
               framelessPip && styles.pipNoDrag,
             )}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <span className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "flex items-center",
+                screenShareSupported ? "gap-1" : "gap-1.5",
+              )}
+            >
               {state.canRetry ? (
                 <IslandButton
                   // Names differ from the Room composer's controls so both
@@ -763,6 +778,26 @@ function MiniWindow({
                   />
                 </IslandButton>
               )}
+              {screenShareSupported ? (
+                <IslandButton
+                  aria-label={t(
+                    screenSharing ? m.stopSharingScreen : m.shareScreen,
+                  )}
+                  aria-pressed={screenSharing}
+                  disabled={!onScreenShare}
+                  onClick={() =>
+                    void onScreenShare?.(!screenSharing).catch(() => {
+                      showVoiceNotice(t(m.screenShareFailed));
+                    })
+                  }
+                  title={t(screenSharing ? m.stopSharingScreen : m.shareScreen)}
+                >
+                  <Icon
+                    icon={screenSharing ? ScreenShareOffIcon : ScreenShareIcon}
+                    size={16}
+                  />
+                </IslandButton>
+              ) : null}
               <IslandButton
                 aria-expanded={open}
                 // Closing the conversation is how Voice Mode closes it.

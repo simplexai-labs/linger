@@ -301,8 +301,26 @@ func TestGetVoiceProviderKeysWithVoiceOff(t *testing.T) {
 		Box: testSecretBox(t), Environment: map[voicekey.Provider]string{voicekey.Soniox: "soniox-env-key", voicekey.XAI: "xai-env-key"},
 	}, nil)
 	a.voiceMedia = nil
+	a.voicePolyStrataLiveURL = "ws://127.0.0.1:18105/v1/realtime"
+	a.voicePolyStrataLiveAPIKey = "ps-secret"
 	response := getRuntimeVoiceKeys(a, "Bearer voice-token")
 	if response.Code != http.StatusOK || response.Body.String() != `{}` || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("keys = %d %s", response.Code, response.Body)
+	}
+}
+
+func TestGetVoiceProviderKeysReturnsPolyStrataEndpoint(t *testing.T) {
+	a, _ := newVoiceKeyTestApp(t, voicekey.Config{
+		Enabled: true, Box: testSecretBox(t),
+	}, nil)
+	a.voicePolyStrataLiveURL = "ws://127.0.0.1:18105/v1/realtime"
+	response := getRuntimeVoiceKeys(a, "Bearer voice-token")
+	if response.Code != http.StatusOK || response.Body.String() != `{"polystrata_live_url":"ws://127.0.0.1:18105/v1/realtime"}` {
+		t.Fatalf("keys without api key = %d %s", response.Code, response.Body)
+	}
+	a.voicePolyStrataLiveAPIKey = "ps-secret-key"
+	response = getRuntimeVoiceKeys(a, "Bearer voice-token")
+	if response.Code != http.StatusOK || response.Body.String() != `{"polystrata_live_api_key":"ps-secret-key","polystrata_live_url":"ws://127.0.0.1:18105/v1/realtime"}` {
+		t.Fatalf("keys with api key = %d %s", response.Code, response.Body)
 	}
 }

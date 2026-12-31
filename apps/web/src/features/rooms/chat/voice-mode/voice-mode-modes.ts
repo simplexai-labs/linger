@@ -16,6 +16,9 @@ export function voiceModes(
   const speechProvider = policy?.speech_provider ?? savedSpeechProvider;
   const localSource =
     speechProvider === "local" || policy?.active_speech_provider === "local";
+  if (localSource && policy?.polystrata_live_supported === true) {
+    return { dictation, live: true, liveEngine: "polystrata" };
+  }
   if (!localSource && policy?.live_supported === true) {
     const { canChoose, selected } = cloudLiveSelection(policy, preferred);
     if (selected && (canChoose || selected === "openai")) {
@@ -23,6 +26,9 @@ export function voiceModes(
     }
     // Older TeamHub releases advertise only a boolean. Keep their default.
     return { dictation, live: true };
+  }
+  if (policy?.polystrata_live_supported === true) {
+    return { dictation, live: true, liveEngine: "polystrata" };
   }
   if (policy?.cascaded_live_supported === true) {
     return { dictation, live: true, liveEngine: "cascaded" };

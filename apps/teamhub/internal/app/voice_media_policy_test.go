@@ -15,6 +15,7 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 	localPolicy := buildVoiceMediaPolicyResponse(
 		true,
 		true,
+		true,
 		voice.SpeechResolution{
 			Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderLocal},
 			LocalSpeechAvailable: true,
@@ -35,10 +36,14 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 	if localPolicy.LiveEnabled == nil || *localPolicy.LiveEnabled {
 		t.Fatalf("LiveEnabled = %v, want false under explicit local mode", localPolicy.LiveEnabled)
 	}
+	if localPolicy.PolystrataLiveSupported == nil || !*localPolicy.PolystrataLiveSupported {
+		t.Fatalf("PolystrataLiveSupported = %v, want true when configured and voice available", localPolicy.PolystrataLiveSupported)
+	}
 
 	cloudPolicy := buildVoiceMediaPolicyResponse(
 		true,
 		true,
+		false,
 		voice.SpeechResolution{
 			Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderCloud},
 			ActiveSpeechProvider: "none",
@@ -53,5 +58,22 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 	}
 	if cloudPolicy.LiveSupported == nil || !*cloudPolicy.LiveSupported {
 		t.Fatalf("LiveSupported = %v, want true under cloud mode with xAI key", cloudPolicy.LiveSupported)
+	}
+	if cloudPolicy.PolystrataLiveSupported == nil || *cloudPolicy.PolystrataLiveSupported {
+		t.Fatalf("PolystrataLiveSupported = %v, want false when unconfigured", cloudPolicy.PolystrataLiveSupported)
+	}
+
+	offPolicy := buildVoiceMediaPolicyResponse(
+		false,
+		true,
+		true,
+		voice.SpeechResolution{},
+		sonioxNone,
+		sonioxNone,
+		sonioxNone,
+		"",
+	)
+	if offPolicy.PolystrataLiveSupported == nil || *offPolicy.PolystrataLiveSupported {
+		t.Fatalf("PolystrataLiveSupported = %v, want false when voice media is unavailable", offPolicy.PolystrataLiveSupported)
 	}
 }

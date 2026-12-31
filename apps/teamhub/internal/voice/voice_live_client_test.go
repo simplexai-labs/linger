@@ -290,3 +290,21 @@ func TestOpenAILiveToolParity(t *testing.T) {
 		t.Fatal("lost OpenAI engine in live context")
 	}
 }
+
+func TestPolyStrataLiveContextAndTools(t *testing.T) {
+	tools := append([]voicelive.Tool{voicelive.BrowserTool}, voicelive.Tools...)
+	tools = append(tools, voicelive.AppTools...)
+	want := voiceLiveToolsForEngine(tools, voicemedia.LiveEngineXAI)
+	got := voiceLiveToolsForEngine(tools, voicemedia.LiveEnginePolyStrata)
+	if len(got) != len(tools) || !reflect.DeepEqual(got, want) {
+		t.Fatal("PolyStrata live engine must receive the standard non-cascaded tool set")
+	}
+	session := voicelive.Session{LiveEngine: voicemedia.LiveEnginePolyStrata}
+	result := buildLiveContextBase(session, "Room", voicelive.UserMemory{}, nil, nil)
+	if result.LiveEngine == nil || *result.LiveEngine != teamhubinternal.Polystrata {
+		t.Fatalf("LiveEngine = %v, want polystrata", result.LiveEngine)
+	}
+	if strings.Contains(result.Instructions, "Cascaded Speech Pipeline Constraints") {
+		t.Fatal("unexpected cascaded instructions on PolyStrata session")
+	}
+}

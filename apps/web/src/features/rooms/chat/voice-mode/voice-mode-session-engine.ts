@@ -32,6 +32,10 @@ import {
   type VoiceLiveLine,
 } from "./live/voice-live-arbiter";
 import {
+  startVoiceLiveScreenShare,
+  type VoiceLiveScreenShare,
+} from "./live/voice-live-screen";
+import {
   openVoiceLive,
   type VoiceLiveConnection,
 } from "./live/voice-live-transport";
@@ -511,6 +515,13 @@ export function createVoiceModeSessionEngine({
   let muted = false;
   let microphoneSilent = false;
   let soundOff = false;
+  let screenShareSupported = false;
+  let screenSharing = false;
+  let screenShareStarting = false;
+  let screenShare: VoiceLiveScreenShare | undefined;
+  let screenShareConnection: VoiceLiveConnection | undefined;
+  let screenShareStopUnsub: (() => void) | undefined;
+  let screenShareSeq = 0;
   let live: LiveView | undefined;
   let dictationConnection: VoiceModeConnection | undefined;
   let entered = false;
@@ -520,6 +531,20 @@ export function createVoiceModeSessionEngine({
   let stop: (() => void) | undefined;
   const abortRef: { current: AbortController | undefined } = {
     current: undefined,
+  };
+  const stopScreenShare = (notify = true) => {
+    screenShareSeq += 1;
+    screenShareStarting = false;
+    screenShareConnection = undefined;
+    screenShareStopUnsub?.();
+    screenShareStopUnsub = undefined;
+    const activeShare = screenShare;
+    screenShare = undefined;
+    activeShare?.stop();
+    if (screenSharing) {
+      screenSharing = false;
+      if (notify) snapshot();
+    }
   };
   const snapshot = () =>
     publish(
@@ -541,6 +566,9 @@ export function createVoiceModeSessionEngine({
     );
   const liveView = (): VoiceModeLivePresentation => ({
     soundOff,
+    ...(screenShareSupported
+      ? { screenShareSupported: true, screenSharing }
+      : {}),
     thinking: Boolean(live?.thinking),
     transcript: live?.transcript ?? [],
     waking: live?.waking ?? true,
@@ -588,6 +616,8 @@ export function createVoiceModeSessionEngine({
       muted = false;
       microphoneSilent = false;
       soundOff = false;
+      stopScreenShare(false);
+      screenShareSupported = modes.live && modes.liveEngine === "polystrata";
       live = undefined;
       dictationConnection = undefined;
       state = { ...idleState, status: "connecting" };
@@ -609,6 +639,15 @@ export function createVoiceModeSessionEngine({
         },
         onLevel: publishLevel,
         onLive: (next) => {
+          if (!next) {
+            stopScreenShare(false);
+            screenShareSupported = false;
+          } else if (
+            screenShareConnection &&
+            next.connection !== screenShareConnection
+          ) {
+            stopScreenShare(false);
+          }
           live = next;
           snapshot();
         },
@@ -650,8 +689,10 @@ export function createVoiceModeSessionEngine({
         ?.onChange(
           present(current, before, { entered: false, status: "closing" }),
         );
-      // Stop the physical microphone and reply audio at once; keep the session
-      // until trailing text has drained and the shared microphone lease is released.
+      // Stop screen capture, physical microphone and reply audio at once; keep
+      // the session until trailing text has drained and the shared microphone
+      // lease is released.
+      stopScreenShare(false);
       dictationConnection?.cancelReplySpeech?.("session_close");
       abortRef.current?.abort();
       // The window always closes: past the ceiling a stuck send or shutdown
@@ -677,6 +718,8 @@ export function createVoiceModeSessionEngine({
       })
         .catch(() => undefined)
         .then(() => {
+          stopScreenShare(false);
+          screenShareSupported = false;
           stop?.();
           stop = undefined;
           run = undefined;
@@ -714,6 +757,71 @@ export function createVoiceModeSessionEngine({
         snapshot();
       }
     },
+    async setScreenSharing(next: boolean) {
+      if (!next) {
+        stopScreenShare(true);
+        return;
+      }
+      if (!entered || !screenShareSupported) return;
+      const activeConnection = live?.connection;
+      if (!activeConnection || !activeConnection.active()) return;
+      if (screenShare?.active || screenShareStarting) return;
+      const seq = ++screenShareSeq;
+      screenShareStarting = true;
+      screenShareConnection = activeConnection;
+      let started: VoiceLiveScreenShare;
+      try {
+        started = await startVoiceLiveScreenShare({
+          sendFrame: (jpeg) => {
+            if (seq !== screenShareSeq) return false;
+            return activeConnection.sendVisionFrame(jpeg);
+          },
+          onStateChange: (active) => {
+            if (seq !== screenShareSeq) return;
+            screenSharing = active;
+            if (!active) {
+              screenShare = undefined;
+              screenShareConnection = undefined;
+              screenShareStopUnsub?.();
+              screenShareStopUnsub = undefined;
+            }
+            snapshot();
+          },
+        });
+      } catch (error) {
+        if (seq === screenShareSeq) {
+          screenShareStarting = false;
+          screenShareConnection = undefined;
+          if (screenSharing) {
+            screenSharing = false;
+            snapshot();
+          }
+        }
+        if (error instanceof Error && error.name === "AbortError") return;
+        throw error;
+      }
+      if (seq === screenShareSeq) {
+        screenShareStarting = false;
+      }
+      if (
+        seq !== screenShareSeq ||
+        !entered ||
+        live?.connection !== activeConnection ||
+        !activeConnection.active()
+      ) {
+        started.stop();
+        return;
+      }
+      screenShare = started;
+      screenShareStopUnsub?.();
+      screenShareStopUnsub = activeConnection.onStopMedia?.(() => {
+        if (seq === screenShareSeq) stopScreenShare(true);
+      });
+      if (screenSharing !== started.active) {
+        screenSharing = started.active;
+        snapshot();
+      }
+    },
     /** Silences reply audio playback only; the microphone keeps listening. */
     setSoundOff(next: boolean) {
       soundOff = next;
@@ -722,6 +830,8 @@ export function createVoiceModeSessionEngine({
       snapshot();
     },
     dispose() {
+      stopScreenShare(false);
+      screenShareSupported = false;
       closeVoicePip("voice-mode");
       stop?.();
       stop = undefined;

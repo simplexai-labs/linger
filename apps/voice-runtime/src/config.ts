@@ -20,6 +20,8 @@ export interface VoiceRuntimeConfig {
   sonioxApiKey: string;
   xaiApiKey: string;
   openaiLiveApiKey: string;
+  polystrataLiveUrl?: string;
+  polystrataApiKey?: string;
   xaiLiveWebSocketUrl: string;
   xaiLiveAudioTransport?: "binary" | "json";
   providerProxy?: ProviderProxy;
@@ -73,6 +75,12 @@ export const loadConfig = (
       "VOICE_RUNTIME_XAI_LIVE_AUDIO_TRANSPORT must be binary or json",
     );
   const localAsrUrl = env.VOICE_LOCAL_ASR_URL?.trim() || undefined;
+  const rawPolystrataLiveUrl =
+    env.VOICE_POLYSTRATA_LIVE_URL?.trim() || undefined;
+  const polystrataLiveUrl = rawPolystrataLiveUrl
+    ? validatePolystrataLiveUrl(rawPolystrataLiveUrl)
+    : undefined;
+  const polystrataApiKey = env.VOICE_POLYSTRATA_API_KEY?.trim() || undefined;
   const localAsrTurnEndMs = optionalInteger(
     env.VOICE_LOCAL_ASR_TURN_END_MS,
     "VOICE_LOCAL_ASR_TURN_END_MS",
@@ -102,6 +110,8 @@ export const loadConfig = (
     sonioxApiKey: env.SONIOX_API_KEY?.trim() ?? "",
     xaiApiKey: env.XAI_API_KEY?.trim() ?? "",
     openaiLiveApiKey: env.OPENAI_LIVE_API_KEY?.trim() ?? "",
+    ...(polystrataLiveUrl ? { polystrataLiveUrl } : {}),
+    ...(polystrataApiKey ? { polystrataApiKey } : {}),
     xaiLiveWebSocketUrl:
       env.VOICE_RUNTIME_XAI_LIVE_WEBSOCKET_URL?.trim() ||
       "wss://api.x.ai/v1/realtime",
@@ -167,6 +177,51 @@ export function loadBridgeConfig(
 
 export const calculateWorkerLoad = (activeJobs: number, maxSessions: number) =>
   activeJobs / maxSessions;
+
+const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/**
+ * Validates and normalizes VOICE_POLYSTRATA_LIVE_URL. Plaintext ws:// (and
+ * http:// promoted to ws://) is permitted only on loopback hosts; remote hosts
+ * must use wss:// (or https:// promoted to wss://).
+ */
+export function validatePolystrataLiveUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("VOICE_POLYSTRATA_LIVE_URL is invalid");
+  }
+  if (
+    !["ws:", "wss:", "http:", "https:"].includes(parsed.protocol) ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    throw new Error("VOICE_POLYSTRATA_LIVE_URL is invalid");
+  }
+  const protocol =
+    parsed.protocol === "http:"
+      ? "ws:"
+      : parsed.protocol === "https:"
+        ? "wss:"
+        : parsed.protocol;
+  if (protocol === "ws:" && !loopbackHosts.has(parsed.hostname.toLowerCase())) {
+    throw new Error(
+      "VOICE_POLYSTRATA_LIVE_URL must use wss:// for non-loopback hosts",
+    );
+  }
+  const pathname =
+    parsed.pathname === "" || parsed.pathname === "/"
+      ? "/v1/realtime"
+      : parsed.pathname;
+  return `${protocol}//${parsed.host}${pathname}`;
+}
 
 const validateUrl = (raw: string, protocols: string[], name: string) => {
   const url = new URL(raw);

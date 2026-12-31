@@ -10110,10 +10110,10 @@ export interface components {
      */
     VoiceSessionClient: "web" | "mobile";
     /**
-     * @description Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
+     * @description Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS. PolyStrata runs a local full-duplex realtime engine.
      * @enum {string}
      */
-    VoiceLiveEngine: "xai" | "cascaded" | "openai";
+    VoiceLiveEngine: "xai" | "cascaded" | "openai" | "polystrata";
     VoiceSessionCreateRequest: {
       purpose: components["schemas"]["VoiceSessionPurpose"];
       client?: components["schemas"]["VoiceSessionClient"];
@@ -10151,6 +10151,8 @@ export interface components {
       live_supported?: boolean;
       /** @description Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode. */
       cascaded_live_supported?: boolean;
+      /** @description Whether a local PolyStrata full-duplex realtime engine is configured for Voice Mode. */
+      polystrata_live_supported?: boolean;
       /** @description Whether this tenant may enter live voice mode. */
       live_enabled?: boolean;
       /** @description The deployment can run voice (TEAMHUB_VOICE_MEDIA=on); clients show voice entries only when true. */

@@ -34,6 +34,9 @@ var teamhubEnvironment = []string{
 	"SONIOX_API_KEY",
 	"XAI_API_KEY",
 	"OPENAI_LIVE_API_KEY",
+	"VOICE_LOCAL_ASR_URL",
+	"VOICE_POLYSTRATA_LIVE_URL",
+	"VOICE_POLYSTRATA_API_KEY",
 	"TEAMHUB_COMPOSIO_BASE_URL",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
@@ -176,6 +179,8 @@ func TestLoadVoiceMediaIsOnByDefault(t *testing.T) {
 	t.Setenv("SONIOX_API_KEY", "soniox-secret")
 	t.Setenv("XAI_API_KEY", "xai-secret")
 	t.Setenv("OPENAI_LIVE_API_KEY", "live-test")
+	t.Setenv("VOICE_POLYSTRATA_LIVE_URL", " ws://127.0.0.1:18105/v1/realtime ")
+	t.Setenv("VOICE_POLYSTRATA_API_KEY", " ps-secret ")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -183,11 +188,59 @@ func TestLoadVoiceMediaIsOnByDefault(t *testing.T) {
 	if cfg.Voice.OpenAILiveAPIKey != "live-test" {
 		t.Fatal("expected the dedicated OpenAI Live key")
 	}
+	if cfg.Voice.PolyStrataLiveURL != "ws://127.0.0.1:18105/v1/realtime" || cfg.Voice.PolyStrataLiveAPIKey != "ps-secret" {
+		t.Fatalf("unexpected PolyStrata voice config: url=%q key=%q", cfg.Voice.PolyStrataLiveURL, cfg.Voice.PolyStrataLiveAPIKey)
+	}
 	if !cfg.Voice.MediaEnabled || cfg.Voice.SonioxAPIKey != "soniox-secret" || cfg.Voice.XaiAPIKey != "xai-secret" || cfg.Voice.RuntimeToken != ServiceCredential(testSecretSeed, "voice-runtime") {
 		t.Fatalf("unexpected voice config: %+v", cfg.Voice)
 	}
 	if cfg.Voice.LiveKitURL != "ws://127.0.0.1:17880" || cfg.Voice.LiveKitAPIURL != "http://127.0.0.1:17880" || cfg.Voice.LiveKitAPIKey != "devkey" || cfg.Voice.LiveKitAPISecret != "devsecret-livekit-voice-local-only-32-bytes" {
 		t.Fatalf("unexpected LiveKit defaults: %+v", cfg)
+	}
+}
+
+func TestLoadPolyStrataLiveURLValidation(t *testing.T) {
+	for _, valid := range []string{
+		"ws://127.0.0.1:8095/v1/realtime",
+		"ws://localhost:8095",
+		"ws://[::1]:8095",
+		"http://127.0.0.1:8095",
+		"wss://voice.internal/v1/realtime",
+		"https://voice.internal:8095/v1/realtime",
+	} {
+		t.Run("accepts "+valid, func(t *testing.T) {
+			clearTeamHubEnvironment(t)
+			t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+			t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+			t.Setenv("VOICE_POLYSTRATA_LIVE_URL", " "+valid+" ")
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() rejected valid URL %q: %v", valid, err)
+			}
+			if cfg.Voice.PolyStrataLiveURL != valid {
+				t.Fatalf("PolyStrataLiveURL = %q, want %q", cfg.Voice.PolyStrataLiveURL, valid)
+			}
+		})
+	}
+	for _, invalid := range []string{
+		"ws://192.168.1.20:8095",
+		"http://example.com",
+		"ws://user:pass@127.0.0.1:8095",
+		"ws://127.0.0.1:8095?token=x",
+		"ws://127.0.0.1:8095?",
+		"ws://127.0.0.1:8095#frag",
+		"ftp://127.0.0.1:8095",
+		"not-a-url",
+	} {
+		t.Run("rejects "+invalid, func(t *testing.T) {
+			clearTeamHubEnvironment(t)
+			t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+			t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+			t.Setenv("VOICE_POLYSTRATA_LIVE_URL", invalid)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load() accepted invalid VOICE_POLYSTRATA_LIVE_URL %q", invalid)
+			}
+		})
 	}
 }
 

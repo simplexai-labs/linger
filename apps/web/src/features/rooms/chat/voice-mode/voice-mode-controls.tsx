@@ -5,6 +5,8 @@ import {
   Mic01Icon,
   MicOff01Icon,
   RotateLeft01Icon,
+  ScreenShareIcon,
+  ScreenShareOffIcon,
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
@@ -138,6 +140,10 @@ export function VoiceModeControls(props: {
     if (!props.empty || props.disabled) waiting.current?.abort();
   }, [props.empty, props.disabled]);
   const [startError, setStartError] = useState<string>();
+  const [screenShareError, setScreenShareError] = useState<{
+    message: string;
+    sourceId: string;
+  }>();
   // Once Voice Mode is offered, its code loads in the background.
   const prepare = voice?.prepare;
   useEffect(() => {
@@ -232,7 +238,8 @@ export function VoiceModeControls(props: {
       resolvedPolicy?.speech_provider === undefined &&
       savedSpeechProvider === undefined &&
       next.live &&
-      next.liveEngine !== "cascaded"
+      next.liveEngine !== "cascaded" &&
+      next.liveEngine !== "polystrata"
     ) {
       waiting.current?.abort();
       const wait = new AbortController();
@@ -330,15 +337,17 @@ export function VoiceModeControls(props: {
                 : t(
                     modes.liveEngine === "openai"
                       ? voiceModeMessages.gptLiveHint
-                      : modes.liveEngine === "cascaded"
-                        ? voiceModeMessages.cascadedLiveHint
-                        : modes.live
-                          ? voiceModeMessages.liveHint
-                          : modes.dictation
-                            ? voiceModeMessages.dictationHint
-                            : policy?.openai_key
-                              ? voiceModeMessages.cloudKeyHint
-                              : voiceModeMessages.keyHint,
+                      : modes.liveEngine === "polystrata"
+                        ? voiceModeMessages.polystrataLiveHint
+                        : modes.liveEngine === "cascaded"
+                          ? voiceModeMessages.cascadedLiveHint
+                          : modes.live
+                            ? voiceModeMessages.liveHint
+                            : modes.dictation
+                              ? voiceModeMessages.dictationHint
+                              : policy?.openai_key
+                                ? voiceModeMessages.cloudKeyHint
+                                : voiceModeMessages.keyHint,
                   ))
           }
           className="message-composer-send"
@@ -388,6 +397,12 @@ export function VoiceModeControls(props: {
   const state = here!.state;
   const muted = here!.muted;
   const soundOff = here!.live?.soundOff ?? here!.replySoundOff;
+  const screenShareSupported = Boolean(here!.live?.screenShareSupported);
+  const screenSharing = Boolean(here!.live?.screenSharing);
+  const activeScreenShareError =
+    screenShareSupported && screenShareError?.sourceId === here!.sourceId
+      ? screenShareError.message
+      : undefined;
   const active = Boolean(state.microphoneActive) && !muted;
   // A finished turn is still settling into a message: the bar dims and
   // three dots wait beside it, while the microphone keeps listening.
@@ -470,6 +485,48 @@ export function VoiceModeControls(props: {
           )}
         </Button>
       )}
+      {screenShareSupported ? (
+        <Button
+          aria-label={t(
+            screenSharing
+              ? voiceModeMessages.stopSharingScreen
+              : voiceModeMessages.shareScreen,
+          )}
+          aria-pressed={screenSharing}
+          className="aria-pressed:bg-accent aria-pressed:text-foreground"
+          disabled={state.status === "closing" || !voice?.setScreenSharing}
+          onClick={() => {
+            setScreenShareError(undefined);
+            void voice?.setScreenSharing?.(!screenSharing).catch(() => {
+              setScreenShareError({
+                message: t(voiceModeMessages.screenShareFailed),
+                sourceId: here!.sourceId,
+              });
+            });
+          }}
+          size="compactIcon"
+          title={
+            activeScreenShareError ??
+            t(
+              screenSharing
+                ? voiceModeMessages.stopSharingScreen
+                : voiceModeMessages.shareScreen,
+            )
+          }
+          tone="ghost"
+        >
+          {screenSharing ? (
+            <Icon icon={ScreenShareOffIcon} size={16} />
+          ) : (
+            <Icon icon={ScreenShareIcon} size={16} />
+          )}
+        </Button>
+      ) : null}
+      {activeScreenShareError ? (
+        <span className="sr-only" role="alert">
+          {activeScreenShareError}
+        </span>
+      ) : null}
       <Button
         aria-label={t(voiceModeMessages.exit)}
         className={styles.exit}

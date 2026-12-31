@@ -219,6 +219,73 @@ describe("voice worker reconcile", () => {
     await shutdown();
   });
 
+  it("isolates the PolyStrata worker, rotates its config, and blocks cloud key leakage", async () => {
+    const { spawned, teamHub, service, shutdown, of } = await harness({
+      env: {
+        VOICE_POLYSTRATA_LIVE_URL: "ws://127.0.0.1:19999/v1/realtime",
+        VOICE_POLYSTRATA_API_KEY: "inherited-ps-key",
+        XAI_API_KEY: "inherited-xai",
+        OPENAI_LIVE_API_KEY: "inherited-openai",
+      },
+      keys: {
+        polystrata_live_url: "ws://127.0.0.1:18105/v1/realtime",
+        polystrata_live_api_key: "ps-key-1",
+      },
+    });
+    expect(spawned.map(({ worker }) => worker)).toEqual(["polystrata-live"]);
+    const first = of("polystrata-live")[0]!;
+    expect(first.spec.args).toContain("--polystrata-live");
+    expect(first.spec.env).toMatchObject({
+      SONIOX_API_KEY: "",
+      XAI_API_KEY: "",
+      OPENAI_LIVE_API_KEY: "",
+      VOICE_POLYSTRATA_LIVE_URL: "ws://127.0.0.1:18105/v1/realtime",
+      VOICE_POLYSTRATA_API_KEY: "ps-key-1",
+    });
+
+    // Adding cloud keys and rotating PolyStrata API key replaces only polystrata-live
+    // and keeps PolyStrata config out of xAI/OpenAI workers.
+    teamHub.keys = {
+      xai_api_key: XAI,
+      openai_api_key: "openai-key-1",
+      polystrata_live_url: "ws://127.0.0.1:18105/v1/realtime",
+      polystrata_live_api_key: "ps-key-2",
+    };
+    await service.reconcile();
+    expect(first.child.kill).toHaveBeenCalledWith("SIGTERM");
+    first.child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(of("polystrata-live")).toHaveLength(2);
+    expect(of("polystrata-live")[1]!.spec.env).toMatchObject({
+      SONIOX_API_KEY: "",
+      XAI_API_KEY: "",
+      OPENAI_LIVE_API_KEY: "",
+      VOICE_POLYSTRATA_LIVE_URL: "ws://127.0.0.1:18105/v1/realtime",
+      VOICE_POLYSTRATA_API_KEY: "ps-key-2",
+    });
+    expect(of("live")[0]!.spec.env).toMatchObject({
+      VOICE_POLYSTRATA_LIVE_URL: "",
+      VOICE_POLYSTRATA_API_KEY: "",
+    });
+    expect(of("openai-live")[0]!.spec.env).toMatchObject({
+      VOICE_POLYSTRATA_LIVE_URL: "",
+      VOICE_POLYSTRATA_API_KEY: "",
+    });
+
+    // Removing polystrata_live_url drains the worker without touching cloud workers.
+    teamHub.keys = {
+      xai_api_key: XAI,
+      openai_api_key: "openai-key-1",
+    };
+    await service.reconcile();
+    expect(of("polystrata-live")[1]!.child.kill).toHaveBeenCalledWith(
+      "SIGTERM",
+    );
+    expect(of("live")[0]!.child.kill).not.toHaveBeenCalled();
+    expect(of("openai-live")[0]!.child.kill).not.toHaveBeenCalled();
+    await shutdown();
+  });
+
   it("never passes an inherited key to a worker", async () => {
     const { spawned, teamHub, service, shutdown, of } = await harness({
       env: { SONIOX_API_KEY: "inherited", XAI_API_KEY: "inherited" },

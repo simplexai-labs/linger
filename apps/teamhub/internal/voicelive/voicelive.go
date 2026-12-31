@@ -111,7 +111,7 @@ func liveEngineFromSpeechConfig(raw []byte) string {
 		return voicemedia.LiveEngineXAI
 	}
 	var cfg voicemedia.SpeechDispatchConfig
-	if json.Unmarshal(raw, &cfg) == nil && (cfg.LiveEngine == voicemedia.LiveEngineCascaded || cfg.LiveEngine == voicemedia.LiveEngineOpenAI) {
+	if json.Unmarshal(raw, &cfg) == nil && (cfg.LiveEngine == voicemedia.LiveEngineCascaded || cfg.LiveEngine == voicemedia.LiveEngineOpenAI || cfg.LiveEngine == voicemedia.LiveEnginePolyStrata) {
 		return cfg.LiveEngine
 	}
 	return voicemedia.LiveEngineXAI

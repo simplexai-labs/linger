@@ -1682,6 +1682,15 @@ components:
           minLength: 1
           maxLength: 2048
           description: Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer.
+        polystrata_live_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Optional PolyStrata full-duplex realtime WebSocket endpoint URL for native local Voice Mode.
+        polystrata_live_api_key:
+          type: string
+          minLength: 1
+          description: Optional bearer API key for the configured PolyStrata realtime endpoint.
     VoiceObservationReceipt:
       type: object
       additionalProperties: false
@@ -1810,7 +1819,7 @@ components:
             absent means web.
         live_engine:
           type: string
-          enum: [xai, cascaded, openai]
+          enum: [xai, cascaded, openai, polystrata]
           description: Live voice backend engine selected for this session; absent means xai.
         tenant_id:
           $ref: "#/components/schemas/VoiceId"

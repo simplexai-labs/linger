@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -46,13 +47,13 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		return
 	}
 	response := buildVoiceMediaPolicyResponse(
-		available, a.voiceLocalSpeech, speech, soniox, xai, openAI, policy.LivekitRoomID,
+		available, a.voiceLocalSpeech, strings.TrimSpace(a.voicePolyStrataLiveURL) != "", speech, soniox, xai, openAI, policy.LivekitRoomID,
 	)
 	c.JSON(http.StatusOK, response)
 }
 
 func buildVoiceMediaPolicyResponse(
-	available, localSpeechEnabled bool,
+	available, localSpeechEnabled, polystrataLiveConfigured bool,
 	speech voice.SpeechResolution,
 	soniox, xai, openAI voicekey.Status,
 	activeRoomID string,
@@ -79,22 +80,24 @@ func buildVoiceMediaPolicyResponse(
 	live := available && !usingLocalSource && (xai.Source != voicekey.SourceNone || openAI.Source != voicekey.SourceNone)
 	openAIStatus := voiceProviderKeyModel(openAI)
 	cascadedLive := transcription && speech.Dispatch != nil && voice.SupportsCascadedLiveTts(speech.Dispatch.Tts)
+	polystrataLiveSupported := available && polystrataLiveConfigured
 	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
 	speechProvider := httpapi.VoiceSpeechProvider(configuredSpeechProvider)
 	response := httpapi.VoiceMediaPolicy{
-		LiveSupported:         &live,
-		CascadedLiveSupported: &cascadedLive,
-		LiveEnabled:           &live,
-		VoiceMediaSupported:   transcription,
-		ActiveSpeechProvider:  &activeProvider,
-		SpeechProvider:        &speechProvider,
-		LocalSpeechEnabled:    &localSpeechEnabled,
-		LocalSpeechAvailable:  &localSpeechAvailable,
-		LocalSpeechReady:      &localSpeechReady,
-		VoiceAvailable:        &available,
-		SonioxKey:             &sonioxStatus,
-		XaiKey:                &xaiStatus,
-		OpenaiKey:             &openAIStatus,
+		LiveSupported:           &live,
+		CascadedLiveSupported:   &cascadedLive,
+		PolystrataLiveSupported: &polystrataLiveSupported,
+		LiveEnabled:             &live,
+		VoiceMediaSupported:     transcription,
+		ActiveSpeechProvider:    &activeProvider,
+		SpeechProvider:          &speechProvider,
+		LocalSpeechEnabled:      &localSpeechEnabled,
+		LocalSpeechAvailable:    &localSpeechAvailable,
+		LocalSpeechReady:        &localSpeechReady,
+		VoiceAvailable:          &available,
+		SonioxKey:               &sonioxStatus,
+		XaiKey:                  &xaiStatus,
+		OpenaiKey:               &openAIStatus,
 	}
 	if activeRoomID != "" {
 		response.ActiveRoomId = &activeRoomID

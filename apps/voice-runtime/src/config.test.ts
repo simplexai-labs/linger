@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeLiveKitProxyEnv } from "@linger/service-kit/node";
 
-import { calculateWorkerLoad, loadConfig } from "./config.js";
+import {
+  calculateWorkerLoad,
+  loadConfig,
+  validatePolystrataLiveUrl,
+} from "./config.js";
 
 const base = {
   TEAMHUB_BASE_URL: "http://127.0.0.1:8080",
@@ -167,5 +171,57 @@ describe("loadConfig", () => {
   it("reports proportional worker load", () => {
     expect(calculateWorkerLoad(8, 16)).toBe(0.5);
     expect(calculateWorkerLoad(16, 16)).toBe(1);
+  });
+
+  it("validates and normalizes VOICE_POLYSTRATA_LIVE_URL with loopback-only plaintext guard", () => {
+    expect(loadConfig(base).polystrataLiveUrl).toBeUndefined();
+    expect(loadConfig(base).polystrataApiKey).toBeUndefined();
+
+    expect(
+      loadConfig({
+        ...base,
+        VOICE_POLYSTRATA_LIVE_URL: " http://127.0.0.1:18105 ",
+        VOICE_POLYSTRATA_API_KEY: " ps-key ",
+      }),
+    ).toMatchObject({
+      polystrataLiveUrl: "ws://127.0.0.1:18105/v1/realtime",
+      polystrataApiKey: "ps-key",
+    });
+
+    expect(validatePolystrataLiveUrl("ws://localhost:18105/")).toBe(
+      "ws://localhost:18105/v1/realtime",
+    );
+    expect(validatePolystrataLiveUrl("ws://[::1]:18105")).toBe(
+      "ws://[::1]:18105/v1/realtime",
+    );
+    expect(validatePolystrataLiveUrl("https://gpu.example.com:18105")).toBe(
+      "wss://gpu.example.com:18105/v1/realtime",
+    );
+    expect(
+      validatePolystrataLiveUrl("wss://gpu.example.com:18105/custom/ws"),
+    ).toBe("wss://gpu.example.com:18105/custom/ws");
+
+    for (const remotePlain of [
+      "ws://192.168.1.20:18105/v1/realtime",
+      "http://gpu.example.com:18105",
+      "ws://10.0.0.5:18105",
+    ]) {
+      expect(() => validatePolystrataLiveUrl(remotePlain)).toThrow(
+        "VOICE_POLYSTRATA_LIVE_URL must use wss:// for non-loopback hosts",
+      );
+    }
+
+    for (const invalid of [
+      "not-a-url",
+      "ftp://127.0.0.1:18105",
+      "ws://user:secret@127.0.0.1:18105/v1/realtime",
+      "ws://127.0.0.1:18105/v1/realtime?token=abc",
+      "ws://127.0.0.1:18105/v1/realtime#frag",
+      "ws://127.0.0.1:18105/v1/realtime?",
+    ]) {
+      expect(() => validatePolystrataLiveUrl(invalid)).toThrow(
+        "VOICE_POLYSTRATA_LIVE_URL is invalid",
+      );
+    }
   });
 });

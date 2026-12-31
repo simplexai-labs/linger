@@ -60,13 +60,17 @@ export interface VoiceModeModes {
   dictation: boolean;
   live: boolean;
   /** Selected live backend engine when `live` is enabled; omitted uses xAI. */
-  liveEngine?: "xai" | "openai" | "cascaded";
+  liveEngine?: "xai" | "openai" | "cascaded" | "polystrata";
 }
 
 /** Present while the live model answers by voice. */
 export interface VoiceModeLivePresentation {
   /** The reply's speaker is silenced; the microphone is unaffected. */
   soundOff: boolean;
+  /** Whether live screen frames are currently being captured and sent. */
+  screenSharing?: boolean;
+  /** Whether live screen sharing is supported for the active live engine. */
+  screenShareSupported?: boolean;
   /** True while the live model is preparing a reply to the latest user turn. */
   thinking?: boolean;
   /** This call's exchanges in the order they were said. */
@@ -101,6 +105,7 @@ interface VoiceModeSessionApi {
   exit: () => void;
   retry: () => void;
   setMuted: (muted: boolean) => Promise<void>;
+  setScreenSharing?: (enabled: boolean) => Promise<void>;
   setSoundOff: (soundOff: boolean) => void;
   /** Loads Voice Mode's code before the Human clicks, so starting is quick. */
   prepare: () => void;
@@ -211,6 +216,8 @@ export function VoiceModeSessionProvider({
       },
       retry: () => engine.current?.retry(),
       setMuted: async (muted: boolean) => engine.current?.setMuted(muted),
+      setScreenSharing: async (enabled: boolean) =>
+        engine.current?.setScreenSharing(enabled),
       setSoundOff: (soundOff: boolean) => engine.current?.setSoundOff(soundOff),
       prepare() {
         void load().catch(() => undefined);
