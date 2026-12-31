@@ -643,4 +643,103 @@ describe("artifact screen picker", () => {
     );
     await expect(partialPick).resolves.toBeUndefined();
   });
+
+  it("supports custom canShow and parentless standalone pickers when host.canShow() is false and handles abort, cancel, and scoped dismiss", async () => {
+    const source = fakeSource(
+      "screen:0:0",
+      "Primary",
+      "data:image/png;base64,AA",
+    );
+    let resolveSources!: (items: DesktopCapturerSource[]) => void;
+    const getSources = vi.fn(
+      () =>
+        new Promise<DesktopCapturerSource[]>((resolve) => {
+          resolveSources = resolve;
+        }),
+    );
+    const parent = new state.MockBaseWindow({}) as unknown as BaseWindow;
+    const controller = new ArtifactScreenPickerController({
+      window: () => parent,
+      canShow: () => false,
+      strings: (filename) => ({
+        title: `Default title (${filename})`,
+        detail: `Default detail (${filename})`,
+        cancelLabel: "Cancel",
+        format: enFormat,
+      }),
+      getSources,
+      warn: vi.fn(),
+    });
+
+    // Default host.canShow() === false blocks pick without enumerating sources.
+    await expect(controller.pick("a.html")).resolves.toBeUndefined();
+    expect(getSources).not.toHaveBeenCalled();
+
+    // 1. Custom canShow + parent: () => undefined opens a standalone modal even
+    // while host.canShow() is false and resolves the selected source.
+    let customCanShow = true;
+    const standalonePick = controller.pick("", "__display_media__", {
+      title: "Choose what to share with Linger",
+      detail: "Select a screen or window.",
+      canShow: () => customCanShow,
+      parent: () => undefined,
+    });
+    expect(getSources).toHaveBeenCalledTimes(1);
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(2));
+    const standaloneModal = state.modals.at(-1)!;
+    expect(standaloneModal.options.parent).toBeUndefined();
+    expect(standaloneModal.options.modal).toBeUndefined();
+    state.views
+      .at(-1)!
+      .webContents.emit(
+        "will-navigate",
+        { preventDefault: vi.fn() },
+        "app-picker://select/0",
+      );
+    await expect(standalonePick).resolves.toBe(source);
+
+    // 2. If custom canShow flips false while getSources() is pending, abort
+    // without opening a modal.
+    const abortedPick = controller.pick("", "__display_media__", {
+      canShow: () => customCanShow,
+      parent: () => undefined,
+    });
+    expect(getSources).toHaveBeenCalledTimes(2);
+    customCanShow = false;
+    resolveSources([source]);
+    await expect(abortedPick).resolves.toBeUndefined();
+    expect(state.modals).toHaveLength(2);
+
+    // 3. Scoped dismiss closes only the matching standalone picker cleanly;
+    // canceling via navigation also resolves undefined.
+    customCanShow = true;
+    const dismissedPick = controller.pick("", "__display_media__", {
+      canShow: () => customCanShow,
+      parent: () => undefined,
+    });
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(3));
+    const dismissModal = state.modals.at(-1)!;
+    controller.dismiss("tab-other");
+    expect(dismissModal.destroyed).toBe(false);
+    controller.dismiss("__display_media__");
+    await expect(dismissedPick).resolves.toBeUndefined();
+    expect(dismissModal.destroyed).toBe(true);
+
+    const canceledPick = controller.pick("", "__display_media__", {
+      canShow: () => customCanShow,
+      parent: () => undefined,
+    });
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(4));
+    state.views
+      .at(-1)!
+      .webContents.emit(
+        "will-navigate",
+        { preventDefault: vi.fn() },
+        "app-picker://cancel",
+      );
+    await expect(canceledPick).resolves.toBeUndefined();
+  });
 });

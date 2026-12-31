@@ -786,7 +786,7 @@ function MiniWindow({
                   aria-pressed={screenSharing}
                   disabled={
                     !state.microphoneActive ||
-                    waking ||
+                    (!screenSharing && waking) ||
                     state.status === "closing" ||
                     !onScreenShare
                   }

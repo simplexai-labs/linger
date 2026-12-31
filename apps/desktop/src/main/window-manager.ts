@@ -163,6 +163,7 @@ const ERROR_SURFACE_PROBE_TIMEOUT_MS = 250;
 const ROUTE_ERROR_SURFACE_PROBE = `Boolean(document.querySelector('[data-route-error-surface], main.unreachable-stage[data-state]:not([data-state="recovered"])'))`;
 const CANVAS = "#f6f6f6";
 const COMMANDS = new Set<ShellCommand>(["minimize", "maximize", "close"]);
+const DISPLAY_MEDIA_PICKER_ID = "__display_media__";
 
 function toInt(value: number): number {
   const rounded = Math.round(value);
@@ -369,13 +370,7 @@ export class WindowManagerModule implements Module {
     this.#options = options;
     this.#screenPicker = new ArtifactScreenPickerController({
       window: () => this.#window,
-      canShow: () =>
-        Boolean(
-          !this.#quitting &&
-          this.#window &&
-          !this.#window.isDestroyed() &&
-          !this.#isWindowHidden(this.#window),
-        ),
+      canShow: () => !this.#quitting && this.#hasVisibleMainWindow(),
       strings: (filename) => {
         const t = this.#language().t;
         return {
@@ -683,6 +678,18 @@ export class WindowManagerModule implements Module {
 
   #isWindowHidden(window: BaseWindow): boolean {
     return typeof window.isVisible === "function" ? !window.isVisible() : false;
+  }
+
+  #hasVisibleMainWindow(): boolean {
+    return Boolean(
+      this.#window &&
+      !this.#window.isDestroyed() &&
+      !this.#isWindowHidden(this.#window),
+    );
+  }
+
+  #hasActiveVoiceWindow(): boolean {
+    return Boolean(this.#voiceWindow && !this.#voiceWindow.child.isDestroyed());
   }
 
   #reloadForShow(hidden: boolean): void {
@@ -1483,7 +1490,10 @@ export class WindowManagerModule implements Module {
         }
       }
       child.on("closed", () => {
-        if (this.#voiceWindow === tracked) this.#voiceWindow = undefined;
+        if (this.#voiceWindow === tracked) {
+          this.#voiceWindow = undefined;
+          this.#screenPicker.dismiss(DISPLAY_MEDIA_PICKER_ID);
+        }
       });
     });
     contents.on("will-attach-webview", (event) => event.preventDefault());
@@ -1952,9 +1962,13 @@ export class WindowManagerModule implements Module {
 
     const t = this.#language().t;
     const chosen = await this.#screenPicker
-      .pick("", undefined, {
+      .pick("", DISPLAY_MEDIA_PICKER_ID, {
         title: t(dialogMessages.screenSharePickerTitle),
         detail: t(dialogMessages.screenSharePickerDetail),
+        canShow: () =>
+          !this.#quitting &&
+          (this.#hasVisibleMainWindow() || this.#hasActiveVoiceWindow()),
+        parent: () => (this.#hasVisibleMainWindow() ? this.#window : undefined),
       })
       .catch((error: unknown) => {
         this.#ctx?.log.warn("window.display_media_picker_failed", {

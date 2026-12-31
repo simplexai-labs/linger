@@ -2830,6 +2830,7 @@ describe("WindowManagerModule macOS microphone permissions", () => {
 
     const pickerModal = state.windows.at(-1)!;
     const pickerView = state.views.at(-1)!;
+    expect(pickerModal.options.parent).toBe(mainWin);
     expect(pickerModal.options.title).toBe("Choose what to share with Linger");
     pickerView.webContents.emit("did-finish-load");
     const injectedScript = pickerView.webContents.executeJavaScript.mock
@@ -2969,6 +2970,142 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     expect(state.showMessageBox).not.toHaveBeenCalled();
 
     await host.stop("quit");
+  });
+
+  it("allows a standalone parentless display-media picker while the main window is hidden with an active floating voice window and dismisses it on voice-window close", async () => {
+    const { EventEmitter } = await import("node:events");
+    const dismissSpy = vi.spyOn(
+      ArtifactScreenPickerController.prototype,
+      "dismiss",
+    );
+    try {
+      const { host, manager } = setup({ serverUrl: "http://127.0.0.1:3000" });
+      await host.start();
+      const mainWin = state.windows[0]!;
+      const content = contentView().webContents;
+      content.emit("did-finish-load");
+      expect(mainWin.isVisible()).toBe(true);
+      const { displayMedia } = handlers();
+
+      const childContents = Object.assign(new EventEmitter(), {
+        opener: content.mainFrame,
+        setWindowOpenHandler: vi.fn(),
+        isDestroyed: vi.fn(() => false),
+        close: vi.fn(),
+      });
+      const voiceChild = Object.assign(new EventEmitter(), {
+        webContents: childContents,
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        setMenuBarVisibility: vi.fn(),
+        setTitle: vi.fn(),
+        setPosition: vi.fn(),
+        setBounds: vi.fn(),
+        setMinimumSize: vi.fn(),
+        setResizable: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 100, y: 100, width: 360, height: 96 })),
+        isDestroyed: vi.fn(() => false),
+        destroy: vi.fn(() => {
+          voiceChild.isDestroyed.mockReturnValue(true);
+          voiceChild.emit("closed");
+        }),
+      });
+      content.emit("did-create-window", voiceChild, {
+        frameName: "linger-voice-window-island-1",
+      });
+
+      // Hide the main window while the floating voice window remains open.
+      manager.hide();
+      expect(mainWin.isVisible()).toBe(false);
+      expect(voiceChild.isDestroyed()).toBe(false);
+
+      const source = {
+        id: "screen:0:0",
+        name: "Built-in Display",
+        thumbnail: {
+          isEmpty: () => false,
+          toDataURL: () => "data:image/png;base64,AAAA",
+        },
+      };
+
+      // 1. Display-media pick succeeds with a standalone (parentless) modal.
+      state.getSources.mockResolvedValueOnce([source]);
+      const windowsBeforeStandalone = state.windows.length;
+      const selectCallback = vi.fn();
+      displayMedia(
+        {
+          frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+          securityOrigin: "http://127.0.0.1:3000/",
+          videoRequested: true,
+          audioRequested: false,
+        },
+        selectCallback,
+      );
+      await vi.waitFor(() =>
+        expect(state.windows).toHaveLength(windowsBeforeStandalone + 1),
+      );
+      const standaloneModal = state.windows.at(-1)!;
+      expect(standaloneModal.options.parent).toBeUndefined();
+      expect(standaloneModal.options.modal).toBeUndefined();
+      state.views
+        .at(-1)!
+        .webContents.emit(
+          "will-navigate",
+          { preventDefault: vi.fn() },
+          "app-picker://select/0",
+        );
+      await vi.waitFor(() =>
+        expect(selectCallback).toHaveBeenCalledWith({ video: source }),
+      );
+
+      // 2. Closing the floating voice window dismisses an in-flight display-media
+      // picker via its scoped ID (leaving unrelated artifact pickers untouched).
+      state.getSources.mockResolvedValueOnce([source]);
+      const windowsBeforeVoiceClose = state.windows.length;
+      const voiceCloseCallback = vi.fn();
+      displayMedia(
+        {
+          frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+          securityOrigin: "http://127.0.0.1:3000/",
+          videoRequested: true,
+          audioRequested: false,
+        },
+        voiceCloseCallback,
+      );
+      await vi.waitFor(() =>
+        expect(state.windows).toHaveLength(windowsBeforeVoiceClose + 1),
+      );
+      const activePickerModal = state.windows.at(-1)!;
+      expect(activePickerModal.options.parent).toBeUndefined();
+      dismissSpy.mockClear();
+
+      voiceChild.destroy();
+      expect(dismissSpy).toHaveBeenCalledExactlyOnceWith("__display_media__");
+      expect(activePickerModal.close).toHaveBeenCalledOnce();
+      await vi.waitFor(() =>
+        expect(voiceCloseCallback).toHaveBeenCalledWith({}),
+      );
+
+      // 3. Once the floating voice window is gone and main window is still hidden,
+      // new display-media requests fail closed without enumerating sources.
+      const sourceCallsAfterClose = state.getSources.mock.calls.length;
+      const blockedCallback = vi.fn();
+      displayMedia(
+        {
+          frame: { url: "http://127.0.0.1:3000/rooms/1", parent: null },
+          securityOrigin: "http://127.0.0.1:3000/",
+          videoRequested: true,
+          audioRequested: false,
+        },
+        blockedCallback,
+      );
+      await vi.waitFor(() => expect(blockedCallback).toHaveBeenCalledWith({}));
+      expect(state.getSources).toHaveBeenCalledTimes(sourceCallsAfterClose);
+
+      await host.stop("quit");
+    } finally {
+      dismissSpy.mockRestore();
+    }
   });
 
   it("allows fullscreen permission for the trusted server origin and hides titlebar/traffic lights during HTML fullscreen", async () => {

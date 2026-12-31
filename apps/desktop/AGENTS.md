@@ -1212,8 +1212,11 @@ helperSha256`), then delegates full parallel tree verification
   callers, detached frames, or audio-only requests), reuses
   `ArtifactScreenPickerController` with custom screen-share copy for thumbnail
   selection, concurrency serialization, and automatic dismissal on
-  hide/close/navigation/quit, and re-validates the server origin and frame before
-  returning `{ video }` (never audio).
+  hide/close/navigation/quit (also allowing a standalone, parentless picker when
+  the main window is hidden while the floating voice window is active, and
+  dismissing that display-media picker when the floating voice window closes),
+  and re-validates the server origin and frame before returning `{ video }`
+  (never audio).
 - `src/main/voice-window.ts`: the floating voice window. Electron cannot open
   Document Picture-in-Picture windows, so the SPA opens a small native window
   with `window.open("")` under the target `linger-voice-window-<n>`

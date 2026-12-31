@@ -1597,7 +1597,7 @@ describe("Voice Mode mini window", () => {
     ).toBeInTheDocument();
   });
 
-  it("disables the mini-window Share screen button while connecting, waking, or closing and enables it when active", () => {
+  it("disables starting screen share while connecting, waking, or closing, while keeping active screen share stoppable during reconnect", () => {
     voice.session!.live = {
       soundOff: false,
       screenShareSupported: true,
@@ -1616,7 +1616,8 @@ describe("Voice Mode mini window", () => {
     });
     expect(shareButton).toBeDisabled();
 
-    // Still disabled while the live model is waking even if the microphone is active.
+    // Starting stays disabled while the live model is waking even if the
+    // microphone is active.
     voice.session!.state = {
       ...voice.session!.state,
       microphoneActive: true,
@@ -1629,9 +1630,24 @@ describe("Voice Mode mini window", () => {
     view.refresh();
     expect(shareButton).toBeDisabled();
 
+    // An active screen share remains stoppable while reconnecting (waking=true).
+    voice.session!.live = {
+      ...voice.session!.live,
+      screenSharing: true,
+      waking: true,
+    };
+    view.refresh();
+    const stopButton = screen.getByRole("button", {
+      name: "Stop sharing screen from the voice window",
+    });
+    expect(stopButton).toBeEnabled();
+    fireEvent.click(stopButton);
+    expect(voice.setScreenSharing).toHaveBeenCalledWith(false);
+
     // Still disabled while closing.
     voice.session!.live = {
       ...voice.session!.live,
+      screenSharing: false,
       waking: false,
     };
     voice.session!.state = {
@@ -1640,7 +1656,11 @@ describe("Voice Mode mini window", () => {
       status: "closing",
     };
     view.refresh();
-    expect(shareButton).toBeDisabled();
+    expect(
+      screen.getByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    ).toBeDisabled();
 
     // Enabled once active, awake, and not closing.
     voice.session!.state = {
@@ -1649,6 +1669,10 @@ describe("Voice Mode mini window", () => {
       status: "listening",
     };
     view.refresh();
-    expect(shareButton).toBeEnabled();
+    expect(
+      screen.getByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    ).toBeEnabled();
   });
 });

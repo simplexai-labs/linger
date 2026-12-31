@@ -725,10 +725,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Screen controls only for `liveEngine === "polystrata"` in both the Room
   composer bar (`VoiceModeControls`, disabled while `!microphoneActive` or
   `closing`) and the floating Voice Mode window (`VoiceModeMiniWindow`,
-  disabled while `!microphoneActive`, `waking`, or `closing`). Screen-picker
-  cancellations (`AbortError` / `NotAllowedError`) resolve silently, and capture
-  tracks stop immediately on stop, OS track end, dictation fallback, exit, or
-  teardown.
+  disabled while `!microphoneActive`, `closing`, or `!screenSharing && waking`,
+  so `waking` gates starting only while an active share remains stoppable).
+  Screen-picker cancellations (`AbortError` / `NotAllowedError`) resolve
+  silently, and capture tracks stop immediately on stop, OS track end,
+  dictation fallback, exit, or teardown.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a
