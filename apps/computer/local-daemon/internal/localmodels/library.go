@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -150,12 +151,13 @@ type Library struct {
 	publishMu sync.Mutex
 	// wg counts the goroutines Close waits for. Every Add happens under mu
 	// after checking closed, so none races with Close's Wait.
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	closed  bool
-	current *wire.LocalModelsSnapshot
-	specs   []DirectPiModelSpec
-	specGen uint64
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	current    *wire.LocalModelsSnapshot
+	retiredIDs map[string]struct{}
+	specs      []DirectPiModelSpec
+	specGen    uint64
 	// loaded identifies the loaded models of the last status read; nil
 	// before the first one.
 	loaded *string
@@ -1241,22 +1243,54 @@ func (l *Library) refreshWithHook(ctx context.Context, beforeCommit func(wire.Lo
 	l.mu.Unlock()
 	readAfterSettle := l.settled()
 	tool, gen := l.toolHandle.Snapshot()
-	snapshot, parsedSpecs := l.read(ctx, tool, gen)
-	return l.finishRefreshLocked(ctx, tool, gen, snapshot, parsedSpecs, startStopGen, readAfterSettle, beforeCommit)
+	snapshot, parsedSpecs, retired := l.read(ctx, tool, gen)
+	return l.finishRefreshLocked(ctx, tool, gen, snapshot, parsedSpecs, retired, startStopGen, readAfterSettle, beforeCommit)
+}
+
+type kitSwapBaseline struct {
+	snapshot   wire.LocalModelsSnapshot
+	retiredIDs map[string]struct{}
+}
+
+func (l *Library) cachedSwapBaseline() *kitSwapBaseline {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil {
+		return nil
+	}
+	return &kitSwapBaseline{
+		snapshot:   cloneSnapshot(*l.current),
+		retiredIDs: maps.Clone(l.retiredIDs),
+	}
+}
+
+// kitSwapBaseline reads an installed Kit before migration can change its
+// records. Only a first installation can proceed without a baseline.
+func (l *Library) kitSwapBaseline(ctx context.Context) *kitSwapBaseline {
+	if cached := l.cachedSwapBaseline(); cached != nil && cached.snapshot.Available {
+		return cached
+	}
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
+	tool, gen := l.toolHandle.Snapshot()
+	if tool == nil || !tool.installed() {
+		return nil
+	}
+	snapshot, _, retired := l.read(ctx, tool, gen)
+	return &kitSwapBaseline{snapshot: snapshot, retiredIDs: retired}
 }
 
 // refreshForKitSwap reads the live deployment status from candidate
 // newTool while holding refreshMu so concurrent Refresh calls never observe an
-// unverified tool. If status mapping succeeds and does not wipe a previously
-// populated catalog, onVerified swaps ToolHandle before the verified snapshot
+// unverified tool. If status mapping succeeds and preserves installed
+// bindings, onVerified swaps ToolHandle before the verified snapshot
 // is committed and synced to Pi.
 func (l *Library) refreshForKitSwap(
 	callerCtx context.Context,
 	verifyCtx context.Context,
 	newTool *Tool,
 	policy *kitpolicy.Policy,
-	prevAvailable bool,
-	prevModelCount int,
+	previous *kitSwapBaseline,
 	stopGenBefore uint64,
 	onVerified func(),
 ) error {
@@ -1272,21 +1306,21 @@ func (l *Library) refreshForKitSwap(
 		return fmt.Errorf("%s: localmodels tool is not installed", CodeToolNotInstalled)
 	}
 	readAfterSettle := l.settled()
-	snapshot, parsedSpecs, runErr := verifyKitCandidate(verifyCtx, newTool, l.environment, policy, l.now())
+	snapshot, parsedSpecs, retired, runErr := verifyKitCandidate(verifyCtx, newTool, l.environment, policy, l.now())
+	if runErr == nil {
+		runErr = l.verifyLiveBindings(verifyCtx, previous, snapshot, parsedSpecs, retired)
+	}
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
 	if err := callerCtx.Err(); err != nil {
 		return &liveVerifyAbortError{code: "canceled", err: err}
 	}
-	if verifyCtx.Err() != nil {
-		return fmt.Errorf("post-swap library refresh timed out: %w", verifyCtx.Err())
-	}
 	if runErr != nil {
 		return fmt.Errorf("post-swap live status failed: %w", runErr)
 	}
-	if prevAvailable && prevModelCount > 0 && len(snapshot.Models) == 0 {
-		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", prevModelCount)
+	if verifyCtx.Err() != nil {
+		return fmt.Errorf("post-swap library refresh timed out: %w", verifyCtx.Err())
 	}
 	if onVerified != nil {
 		onVerified()
@@ -1299,7 +1333,7 @@ func (l *Library) refreshForKitSwap(
 	if active == nil || *active != *newTool {
 		return errors.New("Kit changed during verification")
 	}
-	committed := l.finishRefreshLocked(verifyCtx, active, gen, snapshot, parsedSpecs, stopGenBefore, readAfterSettle, nil)
+	committed := l.finishRefreshLocked(verifyCtx, active, gen, snapshot, parsedSpecs, retired, stopGenBefore, readAfterSettle, nil)
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
@@ -1315,11 +1349,61 @@ func (l *Library) refreshForKitSwap(
 	return nil
 }
 
+// verifyLiveBindings runs under refreshMu. Both baselines are private copies.
+func (l *Library) verifyLiveBindings(verifyCtx context.Context, previous *kitSwapBaseline, snapshot wire.LocalModelsSnapshot, parsedSpecs []DirectPiModelSpec, retired map[string]struct{}) error {
+	// Refresh can commit a stop, removal or new load while migration runs.
+	// Keep the pre-migration snapshot only if a refresh failed in the meantime.
+	if current := l.cachedSwapBaseline(); current != nil && current.snapshot.Available {
+		previous = current
+	}
+	if previous == nil || verifyKitBindings(previous.snapshot.Models, previous.retiredIDs, snapshot, parsedSpecs, retired) == nil {
+		return nil
+	}
+	// A teardown or load can transition while its Refresh waits for refreshMu.
+	// Confirm the transition with the active Kit before rejecting the
+	// candidate. Never let a missing or broken row erase a binding.
+	tool, gen := l.toolHandle.Snapshot()
+	live, _, liveRetired := l.read(verifyCtx, tool, gen)
+	if !live.Available {
+		return &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not confirm the active Kit bindings")}
+	}
+	models := slices.Clone(previous.snapshot.Models)
+	previousRetired := maps.Clone(previous.retiredIDs)
+	for id := range liveRetired {
+		if previousRetired == nil {
+			previousRetired = make(map[string]struct{})
+		}
+		previousRetired[id] = struct{}{}
+	}
+	for i, old := range models {
+		if !InPiCatalog(old) {
+			continue
+		}
+		for _, row := range live.Models {
+			if row.ID != old.ID {
+				continue
+			}
+			_, wasRetired := previousRetired[old.ID]
+			if row.State == "absent" ||
+				(old.State == "loaded" && row.State == "idle") ||
+				(old.State == "idle" && row.State == "loading") ||
+				(old.State == "loading" && (row.State == "idle" || (row.State == "failed" && InPiCatalog(row)))) ||
+				((old.State == "loaded" || old.State == "loading") && wasRetired && loadState(row) == stateInvalidState) {
+				models[i].State = row.State
+				models[i].Error = row.Error
+			}
+			break
+		}
+	}
+	return verifyKitBindings(models, previousRetired, snapshot, parsedSpecs, retired)
+}
+
 func (l *Library) finishRefreshLocked(
 	ctx context.Context,
 	tool *Tool, gen uint64,
 	snapshot wire.LocalModelsSnapshot,
 	parsedSpecs []DirectPiModelSpec,
+	retired map[string]struct{},
 	startStopGen uint64,
 	readAfterSettle bool,
 	beforeCommit func(wire.LocalModelsSnapshot),
@@ -1353,7 +1437,7 @@ func (l *Library) finishRefreshLocked(
 				rawSpecs, err = client.bindChat(rawSpecs, snapshot.Models)
 			}
 			if err != nil {
-				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle)
+				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), nil, readAfterSettle)
 			}
 		}
 		l.mu.Lock()
@@ -1387,7 +1471,7 @@ func (l *Library) finishRefreshLocked(
 				syncProfile()
 			}
 			if bindingFailed {
-				return l.commit(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle)
+				return l.commit(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), nil, readAfterSettle)
 			}
 		}
 	} else {
@@ -1462,7 +1546,7 @@ func (l *Library) finishRefreshLocked(
 	if beforeCommit != nil {
 		beforeCommit(snapshot)
 	}
-	published := l.commitLocked(snapshot, readAfterSettle)
+	published := l.commitLocked(snapshot, retired, readAfterSettle)
 	l.mu.Unlock()
 	l.publish(published)
 	l.publishMu.Unlock()
@@ -1728,6 +1812,9 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
+	if known && snapshotTrusted && cached != nil && loadState(*cached) == stateInvalidState {
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: cached.ID}
+	}
 	cachedLoadedUnhealthy := false
 	failedCachedHealthURL := ""
 	if known && snapshotTrusted && cached != nil && !unloading && cached.State == "loaded" {
@@ -1783,33 +1870,33 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	return l.ensureByID(ctx, row.ID, loadState(row), waitedFrom)
 }
 
-func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
+func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalModelsSnapshot, []DirectPiModelSpec, map[string]struct{}) {
 	if tool == nil || !tool.installed() {
 		if l.toolHandle.StartupFailed() {
-			return unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), nil
+			return unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), nil, nil
 		}
 		if state := l.toolHandle.state.Load(); state != nil && state.parkedReason == CodeToolInactive {
-			return unavailable(CodeToolInactive, "", l.now()), nil
+			return unavailable(CodeToolInactive, "", l.now()), nil, nil
 		}
-		return unavailable(CodeToolNotInstalled, "", l.now()), nil
+		return unavailable(CodeToolNotInstalled, "", l.now()), nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)
 	defer cancel()
 	stdout, exitCode, err := l.libraryStatus(ctx, tool, gen)
 	if err != nil || exitCode != 0 {
 		slog.Warn("local_models.status_failed", "exit_code", exitCode, "error", err)
-		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now()), nil
+		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now()), nil, nil
 	}
-	snapshot, specs, err := mapStatusWithSpecs(stdout, l.now())
+	snapshot, specs, retired, err := mapStatusWithPolicy(stdout, l.now(), kitpolicy.Current())
 	if err != nil {
 		slog.Warn("local_models.status_invalid", "error", err)
-		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now()), nil
+		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now()), nil, nil
 	}
 	tool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, tool)
 	populateLocalImportCapability(&snapshot, tool)
 	l.restoreCauses(&snapshot)
-	return snapshot, specs
+	return snapshot, specs, retired
 }
 
 // populateHostModelsDir derives <base_dir>/models for older localmodels kits
@@ -1916,17 +2003,17 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 	}
 }
 
-func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
+func (l *Library) commit(snapshot wire.LocalModelsSnapshot, retired map[string]struct{}, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
-	published := l.commitLocked(snapshot, postSettle)
+	published := l.commitLocked(snapshot, retired, postSettle)
 	l.mu.Unlock()
 	l.publish(published)
 	return cloneSnapshot(published)
 }
 
-func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
+func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, retired map[string]struct{}, postSettle bool) wire.LocalModelsSnapshot {
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	activeDownloads := make(map[string]struct{})
@@ -1938,6 +2025,7 @@ func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, postSettle boo
 	l.downloadTracker.prune(activeDownloads)
 	l.current = &snapshot
 	if snapshot.Available {
+		l.retiredIDs = maps.Clone(retired)
 		l.lastRefreshAt = l.now()
 		if postSettle {
 			l.postSettleSnapshot = true
@@ -1955,6 +2043,7 @@ func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, postSettle boo
 		}
 		l.diskEngines = nextEngines
 	} else {
+		l.retiredIDs = nil
 		l.diskEngines = make(map[string]piServingHints)
 	}
 	l.signalLocked()
@@ -1989,7 +2078,7 @@ func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.
 				l.refreshMu.Lock()
 				defer l.refreshMu.Unlock()
 				if l.currentTool() == nil {
-					l.commit(unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), false)
+					l.commit(unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), nil, false)
 				}
 			}
 		})
@@ -2041,12 +2130,35 @@ func (l *Library) ActWithResult(ctx context.Context, action Action, deadline tim
 		return "", nil, true
 	case ActionDownload, ActionCustomDownload:
 		defer l.beginUserPrefetchPreemption()()
+		match := func(row wire.LocalModel) bool { return action.Model != "" && row.ID == action.Model }
 		l.mu.Lock()
 		known := l.current != nil
+		row := l.rowLocked(match)
 		l.mu.Unlock()
-		if !known {
-			// Progress lines update the last snapshot; read one first.
-			l.Refresh(ctx)
+		// Owners can free space between attempts without refreshing the library.
+		diskRetry := action.Name == ActionDownload && row != nil && loadState(*row) == stateDownloadStopped &&
+			!row.Availability.Downloadable && row.Availability.Reason != nil && row.Availability.Reason.Code == "DISK_INSUFFICIENT"
+		if !known || diskRetry {
+			snapshot := l.Refresh(ctx)
+			if diskRetry && !snapshot.Available {
+				return action.Model, &wire.LocalModelActionRefusal{Code: CodeToolFailed}, true
+			}
+			l.mu.Lock()
+			row = l.rowLocked(match)
+			l.mu.Unlock()
+			if diskRetry && row == nil {
+				return action.Model, &wire.LocalModelActionRefusal{Code: "MODEL_UNKNOWN"}, true
+			}
+		}
+		if action.Name == ActionDownload && row != nil && !row.Availability.Downloadable && (diskRetry || loadState(*row) == stateDownloadStopped || loadState(*row) == stateInvalidState) {
+			if reason := row.Availability.Reason; reason != nil && reason.Code == "DISK_INSUFFICIENT" && loadState(*row) != stateInvalidState {
+				return action.Model, &wire.LocalModelActionRefusal{Code: reason.Code, NeedBytes: reason.NeedBytes, FreeBytes: reason.HaveBytes}, true
+			}
+			refusal := &wire.LocalModelActionRefusal{Code: "INVALID_STATE"}
+			if row.Error != nil {
+				refusal.Detail = row.Error.Detail
+			}
+			return action.Model, refusal, true
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
@@ -2398,6 +2510,13 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 		}
 		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
 			answer.give(fenced)
+			return
+		}
+		l.mu.Lock()
+		target := l.rowLocked(func(row wire.LocalModel) bool { return row.ID == action.Model })
+		l.mu.Unlock()
+		if target != nil && loadState(*target) == stateInvalidState {
+			answer.give(&wire.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: target.Error.Detail})
 			return
 		}
 		refreshOnRefusal := false
@@ -2828,7 +2947,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
 	tool, gen := l.toolHandle.Snapshot()
-	snapshot, parsedSpecs := l.read(l.ctx, tool, gen)
+	snapshot, parsedSpecs, retired := l.read(l.ctx, tool, gen)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -2858,6 +2977,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
 	l.current = &snapshot
+	l.retiredIDs = maps.Clone(retired)
 	if readAfterSettle {
 		l.postSettleSnapshot = true
 	}
@@ -3389,6 +3509,9 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Unlock()
 	if known && cached == nil {
 		return nil
+	}
+	if known && snapshotTrusted && cached != nil && loadState(*cached) == stateInvalidState {
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: cached.ID}
 	}
 	cachedLoadedUnhealthy := false
 	failedCachedHealthURL := ""

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -185,24 +186,32 @@ func (l *Library) finishRestore(ctx context.Context, opts RestoreOptions, stateD
 		if currentOverlay != nil && currentOverlay.Mode == "local" {
 			currentSavedRuntimeModel = currentOverlay.RuntimeModel
 		}
-		primaryID := activeModelIDs[0]
-		if currentSavedRuntimeModel != "" {
+		// A partial restore must not migrate the source to a different model
+		// just because it started first. Only a generic legacy source with
+		// no saved build can use the first active deployment.
+		primaryID := savedPlanModelID
+		if strings.HasPrefix(NormalizeLocalPiModel(currentSavedRuntimeModel), localPiProviderPrefix) {
+			primaryID = ""
 			for _, id := range activeModelIDs {
 				if _, rec, ok := findDiskModelByID(stateDir, id); ok && sameLocalPiModel(rec.PiModel, currentSavedRuntimeModel) {
 					primaryID = id
 					break
 				}
 			}
+		} else if primaryID == "" {
+			primaryID = activeModelIDs[0]
 		}
-		applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
-		if _, err := opts.ModelSource.Apply(applyCtx, ModelSourceApply{
-			Mode:         "local",
-			Runtime:      "pi",
-			LocalModelID: primaryID,
-		}); err != nil {
-			slog.Warn("local_models.startup_restore_source_apply_failed", "model", primaryID, "error", err)
+		if slices.Contains(activeModelIDs, primaryID) {
+			applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
+			if _, err := opts.ModelSource.Apply(applyCtx, ModelSourceApply{
+				Mode:         "local",
+				Runtime:      "pi",
+				LocalModelID: primaryID,
+			}); err != nil {
+				slog.Warn("local_models.startup_restore_source_apply_failed", "model", primaryID, "error", err)
+			}
+			applyCancel()
 		}
-		applyCancel()
 	}
 
 	// Publish a fresh snapshot before declaring recovery complete, including

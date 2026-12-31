@@ -260,12 +260,48 @@ func isLibraryStatusDocument(status map[string]any) bool {
 	return schema == statusSchema && hasModels
 }
 
+// A failed load can retry from disk. An interrupted download still needs
+// permission to fetch weights, just like a fresh installation.
+func setupNeedsDownload(row map[string]any) bool {
+	switch row["state"] {
+	case "loaded", "loading", "idle":
+		return false
+	case "failed":
+		return isStoppedDownloadCode(rowErrorCode(row))
+	default:
+		return true
+	}
+}
+
+// Admission for a new download requires both v1 fields. fits_now is
+// optional and governs loading, not pre-downloading.
+func invalidSetupRow(row map[string]any) bool {
+	state, _ := row["state"].(string)
+	if state == "loaded" || state == "loading" {
+		return false
+	}
+	if row["catalog_status"] == "retired" {
+		return true
+	}
+	if !setupNeedsDownload(row) {
+		return false
+	}
+	fit, _ := row["fit"].(string)
+	availability, _ := row["availability"].(map[string]any)
+	_, valid := availability["downloadable"].(bool)
+	return !valid || !slices.Contains(modelFits, fit)
+}
+
 func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDocument, bool) {
 	doc := SetupCheckDocument{Schema: setupCheckSchema, Library: modelID, OK: true}
 	row := libraryRow(status, modelID)
 	if row == nil {
 		doc.Fits = false
 		doc.Code = "MODEL_UNKNOWN"
+		return doc, true
+	}
+	if invalidSetupRow(row) || row["state"] == "failed" && rowErrorCode(row) == "INVALID_STATE" {
+		doc.Code = "PLAN_FAILED"
 		return doc, true
 	}
 	host, _ := status["host"].(map[string]any)
@@ -290,7 +326,8 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 	doc.RamAvailableBytes = ramAvailable
 	doc.DownloadBytes = downloadBytes
 	doc.DiskFreeBytes = diskFree
-	if state == "loaded" || state == "idle" {
+	needsDownload := setupNeedsDownload(row)
+	if !needsDownload {
 		zero := int64(0)
 		doc.DiskBytes = &zero
 	} else {
@@ -306,7 +343,7 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 		doc.Fits = true
 		return doc, true
 	}
-	if hasDownloadable && !downloadable && state != "idle" {
+	if needsDownload && hasDownloadable && !downloadable {
 		doc.Fits = false
 		if reasonCode != "" {
 			doc.Code = reasonCode
@@ -353,7 +390,7 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 		}
 		return doc, true
 	}
-	if state != "idle" && downloadBytes != nil && diskFree != nil && *downloadBytes > *diskFree {
+	if needsDownload && downloadBytes != nil && diskFree != nil && *downloadBytes > *diskFree {
 		doc.Fits = false
 		doc.Code = "DISK_INSUFFICIENT"
 		return doc, true
@@ -442,7 +479,22 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 	if row == nil {
 		return writePrepareError(w, "LOCAL_MODELS_UNAVAILABLE", "The chosen local model is not available in the local model library.", nil)
 	}
+	if row["state"] == "failed" && rowErrorCode(row) == "INVALID_STATE" {
+		detail := rowErrorDetail(row)
+		if detail == "" {
+			detail = "Local model " + modelID + " is no longer available in this runtime and cannot be loaded."
+		}
+		return writePrepareError(w, "INVALID_STATE", detail, gpuFromRow(row))
+	}
+	if invalidSetupRow(row) {
+		return writePrepareError(w, "INVALID_STATE", "The chosen local model is unavailable.", nil)
+	}
 	state, _ := row["state"].(string)
+	availability, _ := row["availability"].(map[string]any)
+	if setupNeedsDownload(row) && availability["downloadable"] == false {
+		doc, _ := checkFromLibraryStatus(modelID, status)
+		return writePrepareError(w, doc.Code, "The chosen local model cannot be downloaded.", nil)
+	}
 	switch state {
 	case "loaded":
 		return finishPrepared(modelID, row, false, w)
@@ -462,13 +514,6 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 		return loadAndFinish(ctx, session, modelID, opts, w)
 	case "failed":
 		code := rowErrorCode(row)
-		if code == "INVALID_STATE" {
-			detail := rowErrorDetail(row)
-			if detail == "" {
-				detail = "Local model " + modelID + " is no longer available in this runtime and cannot be loaded."
-			}
-			return writePrepareError(w, "INVALID_STATE", detail, gpuFromRow(row))
-		}
 		if !isStoppedDownloadCode(code) {
 			if err := unloadModel(ctx, session, modelID); err != nil {
 				return writePrepareError(w, CodeToolFailed, err.Error(), nil)

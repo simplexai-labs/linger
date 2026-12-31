@@ -294,8 +294,26 @@
     `kit migrate --base-dir <dir> --json` against the candidate kit before
     exposing it on `ToolHandle`. Under `Library.refreshMu`, verify status using
     the candidate's own transport, including the supervised HTTP handshake
-    and loaded chat bindings when advertised. Commit the live Pi profile
-    with the new tool. Roll back to the prior Kit on failure and record
+    and loaded chat bindings when advertised. Before activating, require
+    installed non-retired Pi-catalog rows (idle, loading, loaded, and
+    recoverable failed) to remain non-retired and retain their id,
+    quantization and Pi selector, and loaded rows (including any already
+    retired before the swap) to retain a usable provider and endpoint.
+    If no usable snapshot is cached, read the installed Kit before migration.
+    Use the latest committed library after migration. On a mismatch, check
+    the active Kit for a stop or removal awaiting refresh before rejecting a
+    candidate. If the active Kit cannot be read, use the existing
+    `active_read_failed` backoff and recheck the bindings on retry.
+    Market-only edits and hidden downloads do not invalidate an installation.
+    An explicit `catalog_status: retired` on a stopped installation maps to
+    the existing removable `failed` / `INVALID_STATE` state, preserving
+    the Kit's reason. A stopped download retains its transfer error for
+    discard, with permission to resume revoked. Recheck a cached disk-space
+    refusal on retry and report the current byte counts if still blocked. Keep running
+    models intact until stopped. During startup, a partial restore must
+    not migrate a saved selector or build to a different active model.
+    Commit the live Pi profile with the new tool. Roll back to the prior Kit
+    on failure and record
     `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
     (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
     verification failure (including a previously populated library silently

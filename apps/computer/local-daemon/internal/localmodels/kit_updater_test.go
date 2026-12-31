@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -2673,11 +2674,42 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	allRowsInvalidLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[{"id":"qwen3-4b:Q4_K_M","fit":"npu","state":"unknown_future"}]}`
 	literalEmptyLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[]}`
 
+	candidate := populatedStatus("0.1.0.dev133")
 	populatedWipeCases := []struct {
 		name           string
 		liveStatusJSON string
 		wantErrPart    string
 	}{
+		{
+			name:           "binding_missing_in_nonempty_catalog",
+			liveStatusJSON: strings.ReplaceAll(candidate, "qwen3-4b", "different"),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "candidate_drops_a_still_running_engine",
+			liveStatusJSON: strings.Replace(candidate, `"state":"loaded"`, `"state":"idle"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "same_id_different_quant",
+			liveStatusJSON: strings.Replace(candidate, `"quant":"Q4_K_M"`, `"quant":"Q6_K"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_wrong_provider",
+			liveStatusJSON: strings.Replace(candidate, `"provider":"localmodels-lib-qwen3-4b"`, `"provider":"localmodels-lib-other"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_different_live_engine",
+			liveStatusJSON: strings.ReplaceAll(candidate, "http://127.0.0.1:18080/v1", "http://127.0.0.1:1/v1"),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_unusable_endpoint",
+			liveStatusJSON: strings.ReplaceAll(candidate, "http://127.0.0.1:18080/v1", "invalid"),
+			wantErrPart:    "binding",
+		},
 		{
 			name:           "populated_library_all_rows_invalid_rolls_back_without_mutating_pi_state",
 			liveStatusJSON: allRowsInvalidLiveStatus,
@@ -2693,8 +2725,9 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	for _, tc := range populatedWipeCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			engine := startHealthServer(t)
 			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
-				StatusJSON: populatedStatus("0.1.0.dev111"),
+				StatusJSON: strings.ReplaceAll(populatedStatus("0.1.0.dev111"), "http://127.0.0.1:18080", engine.URL),
 			})
 			piCatalogDir := t.TempDir()
 			piCatalog := NewPiCatalog(piCatalogDir)
@@ -2782,19 +2815,18 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				t.Fatalf("expected pre-swap pi-catalog.json to remember model, err=%v data=%q", err, string(data))
 			}
 
-			lib.mu.Lock()
-			lib.activity["qwen3-4b:Q4_K_M"] = &modelActivity{activeLeases: 1, lastUsedAt: time.Now()}
-			lib.mu.Unlock()
+			release := lib.AcquireUse(initial.Models[0].PiModel)
+			defer release()
 
 			observeMu.Lock()
 			tracking = true
 			observeMu.Unlock()
 
-			// Isolated smoke test sees a valid populated model, but live state dir wipes the catalog.
+			// The smoke test sees a valid model, but the live state loses its binding.
 			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("d", 40), fakeKitPythonConfig{
 				StatusJSON:     populatedStatus("0.1.0.dev133"),
 				LiveStateDir:   env.stateDir,
-				LiveStatusJSON: tc.liveStatusJSON,
+				LiveStatusJSON: strings.ReplaceAll(tc.liveStatusJSON, "http://127.0.0.1:18080", engine.URL),
 			})
 			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
 			target := CurrentKitTarget()
@@ -2831,7 +2863,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 
 			st, err := updater.Apply(context.Background(), KitApplyOptions{})
 			if err == nil {
-				t.Fatalf("expected silent catalog wipeout to trigger rollback, got status=%+v", st)
+				t.Fatalf("expected a broken live catalog to trigger rollback, got status=%+v", st)
 			}
 			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
 				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
@@ -2879,6 +2911,9 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			lib.mu.Lock()
 			act := lib.activity["qwen3-4b:Q4_K_M"]
 			lib.mu.Unlock()
+			if err := lib.EnsureLoaded(t.Context(), initial.Models[0].PiModel); err != nil {
+				t.Fatalf("prior serving model unavailable after rejection: %v", err)
+			}
 			if act == nil || act.activeLeases != 1 {
 				t.Fatalf("active LLM lease disturbed by live-verify rollback: %+v", act)
 			}
@@ -2886,18 +2921,23 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	}
 
 	coldCases := []struct {
-		name            string
-		seedUnavailable bool
+		name, candidate, want string
+		idle                  bool
+		seedUnavailable       bool
 	}{
-		{name: "cold_library_nil_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: false},
-		{name: "cold_library_unavailable_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: true},
+		{name: "cold_library_nil_snapshot_all_rows_invalid_rolls_back_and_rejects", candidate: allRowsInvalidLiveStatus, want: "dropped all 1 model rows"},
+		{name: "cold_library_unavailable_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: true, candidate: allRowsInvalidLiveStatus, want: "dropped all 1 model rows"},
+		{name: "cold_installed_binding_missing", idle: true, candidate: strings.ReplaceAll(candidate, "qwen3-4b", "other"), want: "binding"},
+		{name: "cold_live_binding_changed", candidate: strings.ReplaceAll(candidate, "127.0.0.1:18080", "127.0.0.1:18081"), want: "binding"},
 	}
 	for _, tc := range coldCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
-				StatusJSON: populatedStatus("0.1.0.dev111"),
-			})
+			active := populatedStatus("0.1.0.dev111")
+			if tc.idle {
+				active = strings.Replace(active, `"state":"loaded"`, `"state":"idle"`, 1)
+			}
+			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{StatusJSON: active})
 			lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 			defer lib.Close()
 
@@ -2917,7 +2957,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("f", 40), fakeKitPythonConfig{
 				StatusJSON:     populatedStatus("0.1.0.dev133"),
 				LiveStateDir:   env.stateDir,
-				LiveStatusJSON: allRowsInvalidLiveStatus,
+				LiveStatusJSON: tc.candidate,
 			})
 			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
 			target := CurrentKitTarget()
@@ -2954,14 +2994,14 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 
 			st, err := updater.Apply(context.Background(), KitApplyOptions{})
 			if err == nil {
-				t.Fatalf("expected cold-library total row drop to trigger rollback, got status=%+v", st)
+				t.Fatalf("expected cold-library verification to trigger rollback, got status=%+v", st)
 			}
 			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
 				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
 				t.Fatalf("unexpected cold-library rollback status: %+v", st)
 			}
-			if !strings.Contains(st.ErrorMessage, "dropped all 1 model rows") {
-				t.Fatalf("expected error mentioning dropped all 1 model rows, got %q", st.ErrorMessage)
+			if !strings.Contains(st.ErrorMessage, tc.want) {
+				t.Fatalf("expected error mentioning %q, got %q", tc.want, st.ErrorMessage)
 			}
 			if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
 				t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
@@ -3037,7 +3077,11 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", func(t *testing.T) {
+	type migrationCase struct {
+		name, state               string
+		stale, reject, unreadable bool
+	}
+	checkMigration := func(t *testing.T, tc migrationCase) {
 		t.Parallel()
 		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 			StatusJSON: populatedStatus("0.1.0.dev111"),
@@ -3054,14 +3098,21 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 		syncDir := t.TempDir()
 		migrateMarker := filepath.Join(syncDir, "migrate-started")
 		migrateRelease := filepath.Join(syncDir, "migrate-release")
-		wipeArch := buildRunnableKitArchive(t, "0.1.0.dev136", strings.Repeat("2", 40), fakeKitPythonConfig{
+		statusAfter := func(version string) string {
+			return strings.Replace(populatedStatus(version), `"state":"loaded"`, `"state":"`+tc.state+`"`, 1)
+		}
+		liveStatus := statusAfter("0.1.0.dev136")
+		if tc.reject {
+			liveStatus = literalEmptyLiveStatus
+		}
+		arch := buildRunnableKitArchive(t, "0.1.0.dev136", strings.Repeat("2", 40), fakeKitPythonConfig{
 			StatusJSON:      populatedStatus("0.1.0.dev136"),
 			MigrateLogFile:  migrateMarker,
 			MigrateWaitFile: migrateRelease,
 			LiveStateDir:    env.stateDir,
-			LiveStatusJSON:  literalEmptyLiveStatus,
+			LiveStatusJSON:  liveStatus,
 		})
-		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 136, wipeArch, nil, nil)
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 136, arch, nil, nil)
 		target := CurrentKitTarget()
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -3069,8 +3120,8 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				_, _ = w.Write(rawManifest)
 			case "/cli/localmodels/channels/next/manifest.json.sig":
 				_, _ = w.Write([]byte(sig))
-			case "/cli/localmodels/" + wipeArch.version + "/" + target + ".tgz":
-				_, _ = w.Write(wipeArch.archiveBytes)
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
 			default:
 				http.NotFound(w, r)
 			}
@@ -3115,27 +3166,74 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			t.Fatalf("kit migrate did not start: %v", err)
 		}
 
-		// A concurrent Refresh during kit migrate must still hit prevTool (not unverified newTool)
-		// and preserve models.json intact.
-		midSnap := lib.Refresh(context.Background())
-		if !midSnap.Available || len(midSnap.Models) != 1 || midSnap.ToolVersion != "0.1.0.dev111" {
-			t.Fatalf("concurrent Refresh during migrate saw unverified kit or lost models: %+v", midSnap)
+		if tc.state != "loaded" {
+			// Change only the bundled tool's live reply, just as a user stop or
+			// removal would. Both fake launchers read their reply from disk.
+			activeStatus := statusAfter("0.1.0.dev111")
+			if tc.unreadable {
+				activeStatus = `{"schema":"invalid"}`
+			}
+			_, _, files := makeFakeKitPythonAndModuleFiles(t, fakeKitPythonConfig{StatusJSON: activeStatus})
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(env.bundledDir, name), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+		if !tc.stale {
+			// While migrating, Refresh must still publish the active Kit.
+			midSnap := lib.Refresh(t.Context())
+			if !midSnap.Available || len(midSnap.Models) != 1 || midSnap.ToolVersion != "0.1.0.dev111" || midSnap.Models[0].State != tc.state {
+				t.Fatalf("concurrent Refresh during migrate saw unverified kit or lost models: %+v", midSnap)
+			}
+		}
+		if data, readErr := os.ReadFile(modelsJSONPath); tc.state == "loaded" && (readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b")) {
 			t.Fatalf("concurrent Refresh during migrate wiped models.json: err=%v data=%q", readErr, string(data))
 		}
 
 		if err := os.WriteFile(migrateRelease, []byte("go"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		res := <-done
-		if res.err == nil || res.st.State != KitUpdateStateRolledBack || res.st.ErrorCode != "live_verify_failed" {
+		var res applyResult
+		select {
+		case res = <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatal("activation stalled after migration")
+		}
+		rejected := IsKitRejected(env.toolsRoot, arch.version, arch.sha256)
+		if tc.unreadable {
+			if res.err == nil || res.st.CurrentVersion != "0.1.0.dev111" || rejected {
+				t.Fatalf("inconclusive verification: state=%s rejected=%t err=%v", res.st.State, rejected, res.err)
+			}
+			return
+		}
+		if !tc.reject {
+			if res.err != nil || res.st.State != KitUpdateStateUpToDate || rejected {
+				t.Fatalf("healthy swap: state=%s rejected=%t err=%v", res.st.State, rejected, res.err)
+			}
+			if current := lib.Snapshot(); current == nil || len(current.Models) != 1 || current.Models[0].State != tc.state || current.ToolVersion != arch.version {
+				t.Fatalf("stale snapshot after swap: %+v", current)
+			}
+			return
+		}
+		if !rejected || res.err == nil || res.st.State != KitUpdateStateRolledBack || res.st.ErrorCode != "live_verify_failed" {
 			t.Fatalf("expected rollback on literal empty live status, got st=%+v err=%v", res.st, res.err)
 		}
 		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
 			t.Fatalf("models.json lost localmodels-lib-qwen3-4b after rollback: err=%v data=%q", readErr, string(data))
 		}
-	})
+	}
+	for _, tc := range []migrationCase{
+		{name: "concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", state: "loaded", reject: true},
+		{name: "unchanged_live_binding", state: "loaded"},
+		{name: "unloaded_during_migration", state: "idle"},
+		{name: "removed_during_migration", state: "absent"},
+		{name: "unload_awaiting_refresh", state: "idle", stale: true},
+		{name: "removal_awaiting_refresh", state: "absent", stale: true},
+		{name: "unconfirmed_stop_does_not_blacklist", state: "idle", stale: true, unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkMigration(t, tc) })
+	}
 
 	t.Run("empty_library_stays_empty_and_upgrades_cleanly", func(t *testing.T) {
 		t.Parallel()
@@ -3911,4 +4009,156 @@ func TestKitUpdaterNpmFallbackSameVersionMirrorFailover(t *testing.T) {
 	if err != nil || st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.2.10" || m1Hits.Load() != 1 || m2Hits.Load() != 1 {
 		t.Fatalf("got st=%+v err=%v hits=(%d,%d), want available 0.2.10 hits=(1,1)", st, err, m1Hits.Load(), m2Hits.Load())
 	}
+}
+
+func TestKitUpdaterVerifyLiveSwapStandaloneGuardsBindings(t *testing.T) {
+	rowWith := func(state, catalogStatus, errCode string) map[string]any {
+		row := model(testModel, state)
+		if state == "loaded" {
+			servingFixture(row)
+		}
+		if catalogStatus != "" {
+			row["catalog_status"] = catalogStatus
+			row["availability"] = map[string]any{"downloadable": false}
+		}
+		if errCode != "" {
+			row["error"] = map[string]any{"code": errCode}
+		}
+		return row
+	}
+	encode := func(row map[string]any) []byte {
+		raw, err := json.Marshal(status(row))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	baselineOf := func(row map[string]any) *kitSwapBaseline {
+		snap, _, retired, err := mapStatusWithPolicy(encode(row), time.Now(), kitpolicy.Current())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &kitSwapBaseline{snapshot: snap, retiredIDs: retired}
+	}
+
+	t.Run("verifyLiveSwap_without_library_enforces_bindings", func(t *testing.T) {
+		candidate := newFakeTool(t)
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle: NewToolHandle(&candidate.tool), ToolsRoot: t.TempDir(),
+			StateDirectory: candidate.tool.StateDirectory, BaseDirectory: candidate.tool.BaseDirectory,
+			Environment: map[string]string{"LOCALMODELS_FAKE_TOOL": "1"}, DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		for _, tc := range []struct {
+			name    string
+			prev    *kitSwapBaseline
+			cand    map[string]any
+			wantErr bool
+		}{
+			{"loaded_retired_rejected", baselineOf(rowWith("loaded", "", "")), rowWith("loaded", "retired", ""), true},
+			{"idle_retired_rejected", baselineOf(rowWith("idle", "", "")), rowWith("idle", "retired", ""), true},
+			{"recoverable_failed_retired_rejected", baselineOf(rowWith("failed", "", "OUT_OF_MEMORY")), rowWith("failed", "retired", "OUT_OF_MEMORY"), true},
+			{"already_retired_loaded_allowed", baselineOf(rowWith("loaded", "retired", "")), rowWith("loaded", "retired", ""), false},
+			{"loaded_deprecated_allowed", baselineOf(rowWith("loaded", "", "")), rowWith("loaded", "deprecated", ""), false},
+			{"fresh_install_nil_baseline_allowed", nil, rowWith("idle", "active", ""), false},
+		} {
+			candidate.write("status.json", status(tc.cand))
+			if err := updater.verifyLiveSwap(t.Context(), &candidate.tool, kitpolicy.Current(), tc.prev, 0, nil); (err != nil) != tc.wantErr {
+				t.Fatalf("%s: wantErr=%v got err=%v", tc.name, tc.wantErr, err)
+			}
+		}
+	})
+
+	t.Run("standalone_apply_rolls_back_retiring_loaded_model_and_allows_deprecated", func(t *testing.T) {
+		loadedJSON := string(encode(rowWith("loaded", "", "")))
+		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{StatusJSON: loadedJSON})
+		retiredArch := buildRunnableKitArchive(t, "0.1.0.dev137", strings.Repeat("a", 40), fakeKitPythonConfig{
+			StatusJSON: loadedJSON, LiveStateDir: env.stateDir, LiveStatusJSON: string(encode(rowWith("loaded", "retired", ""))),
+		})
+		deprecatedArch := buildRunnableKitArchive(t, "0.1.0.dev138", strings.Repeat("b", 40), fakeKitPythonConfig{
+			StatusJSON: loadedJSON, LiveStateDir: env.stateDir, LiveStatusJSON: string(encode(rowWith("loaded", "deprecated", ""))),
+		})
+
+		var activeRaw []byte
+		var activeSig string
+		var activeArch builtTestKitArchive
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(activeRaw)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(activeSig))
+			case "/cli/localmodels/" + activeArch.version + "/" + target + ".tgz":
+				_, _ = w.Write(activeArch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+			StateDirectory: env.stateDir, BaseDirectory: env.baseDir,
+			LingerVersion: "0.2.5", DaemonVersion: "0.79.0", UpdateChannel: KitChannelNext,
+			PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(ts),
+			DisableNpmFallback: true, DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		activeArch = retiredArch
+		activeRaw, activeSig = signKitManifestForArchive(t, env.signer, KitChannelNext, 137, retiredArch, nil, nil)
+		st, err := updater.Apply(t.Context(), KitApplyOptions{})
+		if err == nil || st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" {
+			t.Fatalf("standalone Apply should roll back retired loaded model: st=%+v err=%v", st, err)
+		}
+		if env.handle.ActiveOrigin() != KitOriginBundled || !IsKitRejected(env.toolsRoot, retiredArch.version, retiredArch.sha256) {
+			t.Fatalf("expected rollback to bundled and rejection recorded: origin=%q", env.handle.ActiveOrigin())
+		}
+
+		activeArch = deprecatedArch
+		activeRaw, activeSig = signKitManifestForArchive(t, env.signer, KitChannelNext, 138, deprecatedArch, nil, nil)
+		st, err = updater.Apply(t.Context(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev138" {
+			t.Fatalf("standalone Apply should accept deprecated loaded model: st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("standalone_apply_allows_already_retired_loaded_model", func(t *testing.T) {
+		retiredJSON := string(encode(rowWith("loaded", "retired", "")))
+		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{StatusJSON: retiredJSON})
+		bugfixArch := buildRunnableKitArchive(t, "0.1.0.dev139", strings.Repeat("c", 40), fakeKitPythonConfig{
+			StatusJSON: retiredJSON, LiveStateDir: env.stateDir, LiveStatusJSON: retiredJSON,
+		})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 139, bugfixArch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + bugfixArch.version + "/" + target + ".tgz":
+				_, _ = w.Write(bugfixArch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+			StateDirectory: env.stateDir, BaseDirectory: env.baseDir,
+			LingerVersion: "0.2.5", DaemonVersion: "0.79.0", UpdateChannel: KitChannelNext,
+			PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(ts),
+			DisableNpmFallback: true, DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Apply(t.Context(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev139" {
+			t.Fatalf("standalone Apply should accept healthy OTA when loaded model was already retired: st=%+v err=%v", st, err)
+		}
+	})
 }

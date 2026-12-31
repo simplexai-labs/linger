@@ -96,6 +96,14 @@ func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(
 		t.Fatalf("unexpected pre-restore overlay after ReconcileOnStartup: %+v", preOverlay)
 	}
 
+	// Another active quantization must not silently replace a missing plan.
+	if _, err := lib.finishRestore(t.Context(), RestoreOptions{ModelSource: ms}, fake.state, "qwen3-4b:Q6_K", []string{testModel}, RestoreResult{AlreadyHealthy: []string{testModel}}); err != nil {
+		t.Fatal(err)
+	}
+	if overlay := ReadOverlay(fake.state); overlay == nil || overlay.RuntimeModel != preOverlay.RuntimeModel {
+		t.Fatalf("partial restore changed the saved binding: %+v", overlay)
+	}
+
 	res, err := lib.finishRestore(t.Context(), RestoreOptions{ModelSource: ms}, fake.state, readSavedPlanModelID(fake.state), []string{testModel}, RestoreResult{AlreadyHealthy: []string{testModel}})
 	if err != nil {
 		t.Fatalf("RestoreOnStartup error: %v", err)

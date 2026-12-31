@@ -3,6 +3,7 @@ package localmodels
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -742,6 +743,83 @@ func TestKitUpdaterSilentAutoUpdateWaitsForActiveJobsWithoutDisruption(t *testin
 	lib.mu.Unlock()
 	if act == nil || act.activeLeases != 1 || health.healthURL != "http://127.0.0.1:18080/health" {
 		t.Fatalf("active inference session disturbed by silent auto-update: act=%+v health=%+v", act, health)
+	}
+}
+
+func TestKitAutoUpdateRechecksActiveBindingsAfterReadFailure(t *testing.T) {
+	for _, recovered := range []string{"idle", "loaded"} {
+		t.Run(recovered, func(t *testing.T) {
+			reply := func(state string) string {
+				raw, _ := json.Marshal(status(model(testModel, state)))
+				return string(raw)
+			}
+			env := setupKitUpdaterTestEnvWithConfig(t, "0.2.0", fakeKitPythonConfig{StatusJSON: reply("loaded")})
+			lib := New(Options{ToolHandle: env.handle, JobDirectory: t.TempDir()})
+			defer lib.Close()
+			if snap := lib.Refresh(t.Context()); !snap.Available || len(snap.Models) != 1 || snap.Models[0].State != "loaded" {
+				t.Fatalf("missing initial binding: %+v", snap)
+			}
+			cfg := fakeKitPythonConfig{StatusJSON: reply("idle")}
+			rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", cfg)
+			kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("2", 40), rt, cfg)
+			raw, sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 370, kit, nil)
+			mux := http.NewServeMux()
+			for path, data := range map[string][]byte{
+				"/cli/localmodels/channels/v4/stable/manifest.json":                         raw,
+				"/cli/localmodels/channels/v4/stable/manifest.json.sig":                     []byte(sig),
+				"/cli/localmodels/python/" + rt.version + "/" + CurrentKitTarget() + ".tgz": rt.archiveBytes,
+				"/cli/localmodels/" + kit.version + "/" + CurrentKitTarget() + ".tgz":       kit.archiveBytes,
+			} {
+				mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) })
+			}
+			ts := httptest.NewTLSServer(mux)
+			defer ts.Close()
+			var offset atomic.Int64
+			now := time.Now()
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+				StateDirectory: env.stateDir, BaseDirectory: env.baseDir, Library: lib,
+				ComputerID: "test", LingerVersion: "0.2.8", DaemonVersion: "0.77.0",
+				PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(ts),
+				DisableNpmFallback: true, DisableAutoCheck: true,
+				Now: func() time.Time { return now.Add(time.Duration(offset.Load())) },
+			})
+			defer updater.Close()
+			setActiveStatus := func(raw string) {
+				_, _, files := makeFakeKitPythonAndModuleFiles(t, fakeKitPythonConfig{StatusJSON: raw})
+				for name, data := range files {
+					if err := os.WriteFile(filepath.Join(env.bundledDir, name), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			setActiveStatus(`{"schema":"invalid"}`)
+			updater.runBackgroundCycle(t.Context())
+			prefs, err := ReadAutoUpdatePrefs(env.toolsRoot)
+			if err != nil || len(prefs.Failures) != 1 || prefs.Failures[0].Suppressed ||
+				prefs.Failures[0].LastErrorCode != "active_read_failed" || prefs.Failures[0].NextRetryAt == "" ||
+				IsKitRejected(env.toolsRoot, kit.version, kit.sha256) {
+				t.Fatalf("expected retry after active read failure: %+v, %v", prefs.Failures, err)
+			}
+			setActiveStatus(reply(recovered))
+			updater.runBackgroundCycle(t.Context())
+			if updater.Status().AutoUpdateSkipReason != KitAutoUpdateSkipRetryBackoff {
+				t.Fatal("retried during backoff")
+			}
+			offset.Store(int64(time.Hour))
+			updater.runBackgroundCycle(t.Context())
+			st := updater.Status()
+			prefs, err = ReadAutoUpdatePrefs(env.toolsRoot)
+			if recovered == "loaded" {
+				if st.State != KitUpdateStateRolledBack || st.CurrentVersion != "0.2.0" ||
+					!IsKitRejected(env.toolsRoot, kit.version, kit.sha256) || err != nil ||
+					len(prefs.Failures) != 1 || !prefs.Failures[0].Suppressed {
+					t.Fatalf("lost live binding did not roll back: %+v, %+v", st, prefs.Failures)
+				}
+			} else if !st.AutoUpdated || st.CurrentVersion != kit.version || err != nil || len(prefs.Failures) != 0 {
+				t.Fatalf("failed to retry healthy update: %+v, %+v", st, prefs.Failures)
+			}
+		})
 	}
 }
 

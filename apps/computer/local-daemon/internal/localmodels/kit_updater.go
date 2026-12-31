@@ -1556,20 +1556,42 @@ func (u *KitUpdater) commitActivationLocked(
 	}
 
 	var (
-		prevAvailable  bool
-		prevModelCount int
-		stopGenBefore  uint64
+		previousLibrary *kitSwapBaseline
+		stopGenBefore   uint64
 	)
 	if u.library != nil {
-		if snap := u.library.Snapshot(); snap != nil {
-			prevAvailable = snap.Available
-			prevModelCount = len(snap.Models)
-		}
 		var stopping bool
 		stopping, stopGenBefore = u.library.stopState()
 		if stopping {
 			err := errors.New("local models library is stopping")
 			return u.failStatus("library_stopping", err.Error(), prevVersion, prevOrigin), err
+		}
+		previousLibrary = u.library.kitSwapBaseline(ctx)
+		if previousLibrary != nil && !previousLibrary.snapshot.Available {
+			err := &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not read the active Kit bindings before migration")}
+			return u.failStatus(err.code, err.Error(), prevVersion, prevOrigin), err
+		}
+	} else if prevTool != nil && prevTool.installed() {
+		baselineTool := *prevTool
+		if baselineTool.StateDirectory == "" {
+			baselineTool.StateDirectory = u.stateDir
+		}
+		if baselineTool.BaseDirectory == "" {
+			baselineTool.BaseDirectory = u.baseDir
+		}
+		if strings.TrimSpace(baselineTool.BaseDirectory) != "" {
+			baselineCtx, cancelBaseline := context.WithTimeout(ctx, u.liveVerifyTimeout)
+			baselineLib := New(Options{Tool: &baselineTool, Environment: u.environment, IdleUnloadTTL: -1})
+			previousLibrary = baselineLib.kitSwapBaseline(baselineCtx)
+			baselineLib.Close()
+			cancelBaseline()
+			if ctx.Err() != nil {
+				return u.failStatus("canceled", ctx.Err().Error(), prevVersion, prevOrigin), ctx.Err()
+			}
+			if previousLibrary != nil && !previousLibrary.snapshot.Available {
+				err := &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not read the active Kit bindings before migration")}
+				return u.failStatus(err.code, err.Error(), prevVersion, prevOrigin), err
+			}
 		}
 	}
 
@@ -1816,7 +1838,7 @@ func (u *KitUpdater) commitActivationLocked(
 
 	// Live verification uses the candidate deployment transport and only
 	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
-	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
+	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, previousLibrary, stopGenBefore, activateSwappedTool); liveErr != nil {
 		return rollbackActivation("live_verify_failed", liveErr)
 	}
 	if prevTool == nil && u.updateComputerConfig != nil {
@@ -1928,8 +1950,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	ctx context.Context,
 	newTool *Tool,
 	policy *kitpolicy.Policy,
-	prevAvailable bool,
-	prevModelCount int,
+	previous *kitSwapBaseline,
 	stopGenBefore uint64,
 	onVerified func(),
 ) error {
@@ -1947,18 +1968,29 @@ func (u *KitUpdater) verifyLiveSwap(
 	defer cancel()
 
 	if u.library != nil {
-		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, onVerified)
+		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, previous, stopGenBefore, onVerified)
 	}
 
 	// Standalone CLI mode: validate live `library status` against real state/base dir.
 	if newTool == nil || !newTool.installed() || strings.TrimSpace(newTool.BaseDirectory) == "" {
 		return nil
 	}
-	_, _, err := verifyKitCandidate(verifyCtx, newTool, u.environment, policy, u.now())
+	snapshot, parsed, retired, err := verifyKitCandidate(verifyCtx, newTool, u.environment, policy, u.now())
 	if ctx.Err() != nil {
 		return &liveVerifyAbortError{code: "canceled", err: ctx.Err()}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if previous != nil {
+		if !previous.snapshot.Available {
+			return &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not read the active Kit bindings before migration")}
+		}
+		if err := verifyKitBindings(previous.snapshot.Models, previous.retiredIDs, snapshot, parsed, retired); err != nil {
+			return fmt.Errorf("post-swap live status failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // Rollback reverts the active signed kit override back to the previous verified
