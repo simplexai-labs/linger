@@ -535,6 +535,105 @@ describe("Message Markdown", () => {
     expect(container.querySelector('a[href^="linger-actor:"]')).toBeNull();
   });
 
+  it.each([
+    "plugin\u524d\u7aef\u4ea4\u4e92\u8bc4\u5ba1\u52a9\u624b",
+    "VeryLongUnbreakableAgentDisplayNameForNarrowMessageBubbles",
+  ])(
+    "constrains long Agent mentions so they truncate inside narrow bubbles: %s",
+    (displayName) => {
+      const mentions = [
+        {
+          display_name: displayName,
+          id: "actor-long-agent",
+          kind: "agent" as const,
+          tenant_id: "tenant-northstar",
+        },
+      ];
+      const { container, rerender } = render(
+        <MessageMarkdown
+          authorKind="human"
+          body={`@${displayName} check this`}
+          mentions={mentions}
+          onOpenActor={vi.fn()}
+        />,
+      );
+
+      const button = screen.getByRole("button", { name: `@${displayName}` });
+      expect(button).toHaveClass("agent-mention");
+      expect(button).toHaveAttribute("title", displayName);
+      const avatar = button.querySelector(".agent-mention-avatar");
+      expect(avatar).toHaveClass("shrink-0");
+      expect(avatar?.querySelector('[role="img"]')).not.toBeNull();
+      const label = button.querySelector(".agent-mention-name");
+      expect(label).toHaveClass("min-w-0", "truncate");
+      expect(label).toHaveTextContent(displayName);
+
+      rerender(
+        <MessageMarkdown
+          authorKind="human"
+          body={`@${displayName} check this`}
+          mentions={mentions}
+        />,
+      );
+      const mark = container.querySelector("mark.agent-mention");
+      expect(mark).not.toBeNull();
+      expect(mark).toHaveAttribute("title", displayName);
+      expect(mark?.querySelector(".agent-mention-avatar")).toHaveClass(
+        "shrink-0",
+      );
+      expect(mark?.querySelector(".agent-mention-name")).toHaveClass(
+        "min-w-0",
+        "truncate",
+      );
+    },
+  );
+
+  it("constrains long non-Agent mentions so they truncate inside narrow bubbles", () => {
+    const label = "@VeryLongUnbreakableHumanDisplayName";
+    const segments: TeamHubMessageSegment[] = [
+      {
+        type: "reference",
+        content: label,
+        target: "actor-long-human",
+        target_type: "user",
+      },
+      { type: "text", content: " please review" },
+    ];
+    const { container, rerender } = render(
+      <MessageMarkdown
+        authorKind="human"
+        body={`${label} please review`}
+        segments={segments}
+        onOpenActor={vi.fn()}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: label });
+    expect(button).toHaveClass(
+      "actor-profile-inline-trigger",
+      "inline-flex",
+      "max-w-full",
+    );
+    expect(button).toHaveAttribute("title", label);
+    const buttonText = button.querySelector("span");
+    expect(buttonText).toHaveClass("min-w-0", "truncate");
+    expect(buttonText).toHaveTextContent(label);
+
+    rerender(
+      <MessageMarkdown
+        authorKind="human"
+        body={`${label} please review`}
+        segments={segments}
+      />,
+    );
+    const mark = container.querySelector("mark");
+    expect(mark).toHaveClass("inline-flex", "max-w-full");
+    expect(mark).toHaveAttribute("title", label);
+    const markText = mark?.querySelector("span");
+    expect(markText).toHaveClass("min-w-0", "truncate");
+    expect(markText).toHaveTextContent(label);
+  });
+
   it("normalizes a streamed Agent heading that omitted the marker space", () => {
     render(
       <MessageMarkdown authorKind="agent" body={"##6. Launch plan\n\nReady"} />,
