@@ -495,7 +495,8 @@ At query time each channel (the query's lexical match, each `alternates` lexical
 top 50, merged by RRF with `k=60`; adjacent results from the same source are deduplicated, preferring three per
 source before backfilling. The Chunk ranking may keep several matches from one source, but Personal Knowledge output
 deduplicates by immutable Raw source and returns one evidence ID per source: the top Chunk is the preview, and the
-full Chunk directory is offered for the second step.
+full Chunk directory is offered for the second step. Long previews use blank lines to find the best matching
+paragraph in both LF and CRLF documents.
 When neither requested list has a valid chunk match, Memory runs a BM25 fallback over the text of the current PostgreSQL Raw versions within
 the same Tenant, Human owner, Agent and date range (per list, at most 30 recent sources and 3 MB of text). It
 reads no local files, never scans all Raw, and never revives a retired My Pages source from a local Document

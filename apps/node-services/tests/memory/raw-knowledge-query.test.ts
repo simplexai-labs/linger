@@ -292,6 +292,20 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     expect(JSON.stringify(result)).not.toContain(fixtureData.anchorPath);
   });
 
+  it("shows the matching paragraph in a CRLF document preview", async () => {
+    const f = await fixture();
+    const markdown = [
+      "## Notes",
+      "Background on the release and delivery plan. ".repeat(38),
+      "The chromium shipment is due on Friday.",
+    ].join("\r\n\r\n");
+    storeDocumentSource(f.root, { ...meetingDocument, markdown });
+
+    const result = await queryPersonalKnowledge(f.root, request("chromium"));
+    expect(result.status).toBe("grounded");
+    expect(shown(result.items[0]!)).toContain("chromium shipment");
+  });
+
   it("keeps the fused chunk order of each list", async () => {
     const fixtureData = await fixture();
     const source = storeDocumentSource(fixtureData.root, meetingDocument);

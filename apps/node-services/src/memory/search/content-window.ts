@@ -11,7 +11,7 @@ export function contentWindow(
   maxChars: number,
 ): string {
   if (content.length <= maxChars) return content;
-  const paragraphs = [...content.matchAll(/[^\n]+(?:\n(?!\n)[^\n]*)*/gu)].map(
+  const paragraphs = [...content.matchAll(/[^\r\n]+(?:\r?\n[^\r\n]+)*/gu)].map(
     (match) => ({ text: match[0], start: match.index }),
   );
   const hits = paragraphs.map(
