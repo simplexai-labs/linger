@@ -14,14 +14,17 @@ export const appDescriptionMessages = defineMessages("appDescriptions", {
     "Import a public profile and selected owned repositories, and let authorized Agents read repositories, issues, and pull requests.",
   googleMeet: "Connect available Google Meet records.",
   googleCalendar: "Connect calendars and import selected events.",
+  monday: "Let Agents work with your Monday.com boards and items.",
   notion:
     "Connect Notion to generate your profile and let authorized Agents use shared pages and databases.",
+  jira: "Let Agents work with your Jira issues and projects.",
   linear: "Let Agents work with your Linear issues and projects.",
   figma: "Let Agents work with your Figma files.",
   canva: "Let Agents work with your Canva designs.",
   higgsfield: "Let Agents generate images and videos with Higgsfield.",
   falAi: "Let Agents run generative media models on fal.ai.",
   granola: "Let Agents read your Granola meeting notes and transcripts.",
+  asana: "Let Agents work with your Asana projects and tasks.",
   calendly:
     "Let Agents work with your Calendly event types and scheduled events.",
   outlookCalendar: "Let Agents work with your Outlook calendars and events.",

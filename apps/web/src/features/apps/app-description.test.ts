@@ -23,11 +23,21 @@ describe("appDescription", () => {
     ).toBe(zhCN.appDescriptions.slack);
   });
 
+  it.each(["jira", "monday", "asana"] as const)(
+    "localizes the %s catalog description",
+    async (key) => {
+      await setLanguage("zh-CN");
+      expect(appDescription(app(key, "English"), translate)).toBe(
+        zhCN.appDescriptions[key],
+      );
+    },
+  );
+
   it("keeps TeamHub's text for an app this client does not know", async () => {
     await setLanguage("zh-CN");
-    expect(
-      appDescription(app("jira", "Let Agents work with Jira."), translate),
-    ).toBe("Let Agents work with Jira.");
+    expect(appDescription(app("future_app", "New app"), translate)).toBe(
+      "New app",
+    );
   });
 
   it("shows TeamHub's own text in English, even where the copy differs", () => {

@@ -26,6 +26,7 @@ export const connectorMessages = defineMessages("connectors", {
   groupMultimodal: "Multimodal",
 
   // What each app of the catalog holds
+  summaryAsana: "Projects and tasks",
   summaryCalendly: "Scheduling links",
   summaryCanva: "Designs and presentations",
   summaryDiscord: "Servers and channels",
@@ -37,7 +38,9 @@ export const connectorMessages = defineMessages("connectors", {
   summaryGoogleMeet: "Video call records",
   summaryGranola: "Meeting notes",
   summaryHiggsfield: "AI images and video",
+  summaryJira: "Issues and projects",
   summaryLinear: "Issues and projects",
+  summaryMonday: "Boards and items",
   summaryNotion: "Pages and databases",
   summarySlack: "Workspaces and channels",
 

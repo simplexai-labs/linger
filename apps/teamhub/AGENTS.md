@@ -925,6 +925,7 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}`
   (`internal/app/handlers_local_computer_app_grants.go`,
   `internal/typedcard/local_computer_app_grants.go`).
+- Jira, Monday.com and Asana use Composio-managed OAuth and the shared Agent tool search and execution flow.
 - Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
   enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
   known reads (`readTools`, Composio `readOnlyHint` without destructive

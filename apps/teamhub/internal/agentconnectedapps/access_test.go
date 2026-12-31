@@ -150,6 +150,21 @@ func TestExecuteRunsGitHubReadsAtOnce(t *testing.T) {
 
 // Linear has no wrapped command, so Agents read it through the generic
 // execute; each listed read runs without a card.
+func TestWorkManagementToolsRespectWriteConfirmation(t *testing.T) {
+	for _, app := range []struct{ key, read, write string }{
+		{"jira", "JIRA_GET_ISSUE", "JIRA_CREATE_ISSUE"},
+		{"monday", "MONDAY_GET_ITEMS", "MONDAY_CREATE_ITEM"},
+		{"asana", "ASANA_GET_A_TASK", "ASANA_CREATE_A_TASK"},
+	} {
+		if classifyTool(tool(app.read, app.key), nil) != tierReadOnly {
+			t.Errorf("%s should run as a read", app.read)
+		}
+		if classifyTool(tool(app.write, app.key), nil) != tierWorkspaceWrite {
+			t.Errorf("%s should use workspace write policy", app.write)
+		}
+	}
+}
+
 func TestExecuteRunsLinearReadsAtOnce(t *testing.T) {
 	for _, slug := range []string{
 		"LINEAR_LIST_LINEAR_PROJECTS", "LINEAR_LIST_LINEAR_ISSUES", "LINEAR_LIST_LINEAR_USERS",

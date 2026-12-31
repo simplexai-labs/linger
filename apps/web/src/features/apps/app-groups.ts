@@ -52,7 +52,7 @@ export const APP_GROUPS: readonly AppGroup[] = [
   {
     id: "productivity",
     title: m.groupProductivity,
-    apps: ["github", "notion", "linear"],
+    apps: ["github", "notion", "linear", "jira", "monday", "asana"],
   },
   { id: "messaging", title: m.groupMessaging, apps: ["slack", "discord"] },
   {
@@ -72,6 +72,7 @@ export const APP_GROUPS: readonly AppGroup[] = [
  * dialog, where their import limits and scope matter.
  */
 const APP_SUMMARIES: Record<string, Message> = {
+  asana: m.summaryAsana,
   calendly: m.summaryCalendly,
   canva: m.summaryCanva,
   discord: m.summaryDiscord,
@@ -84,7 +85,9 @@ const APP_SUMMARIES: Record<string, Message> = {
   google_meet: m.summaryGoogleMeet,
   granola: m.summaryGranola,
   higgsfield: m.summaryHiggsfield,
+  jira: m.summaryJira,
   linear: m.summaryLinear,
+  monday: m.summaryMonday,
   notion: m.summaryNotion,
   outlook: m.summaryMail,
   outlook_calendar: m.summaryCalendar,
@@ -107,6 +110,7 @@ export function groupCatalogApps(apps: readonly TeamHubExternalApp[]) {
 }
 
 const APP_DESCRIPTIONS: Record<string, Message<string>> = {
+  asana: d.asana,
   calendly: d.calendly,
   canva: d.canva,
   discord: d.discord,
@@ -121,7 +125,9 @@ const APP_DESCRIPTIONS: Record<string, Message<string>> = {
   googledrive: d.googleDrive,
   granola: d.granola,
   higgsfield: d.higgsfield,
+  jira: d.jira,
   linear: d.linear,
+  monday: d.monday,
   notion: d.notion,
   outlook: d.mail,
   outlook_calendar: d.outlookCalendar,

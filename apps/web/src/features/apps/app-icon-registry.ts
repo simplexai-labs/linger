@@ -30,6 +30,7 @@ export const COMPOSIO_LOGO_URL = `${COMPOSIO_LOGO_BASE}composio`;
  * `feishu_mail` is self-authorized and has no Composio logo.
  */
 const COMPOSIO_TOOLKIT_SLUGS: Partial<Record<TeamHubExternalAppKey, string>> = {
+  asana: "asana",
   calendly: "calendly",
   canva: "canva",
   discord: "discordbot",
@@ -43,7 +44,9 @@ const COMPOSIO_TOOLKIT_SLUGS: Partial<Record<TeamHubExternalAppKey, string>> = {
   googledrive: "googledrive",
   granola: "granola_mcp",
   higgsfield: "higgsfield_mcp",
+  jira: "jira",
   linear: "linear",
+  monday: "monday",
   notion: "notion",
   outlook: "outlook",
   outlook_calendar: "outlook",
@@ -56,6 +59,7 @@ const COMPOSIO_TOOLKIT_SLUGS: Partial<Record<TeamHubExternalAppKey, string>> = {
  * brand URL (e.g. Feishu Mail) or when a remote logo fails to load offline.
  */
 const APP_FALLBACK_ICONS: Record<string, IconSvgElement> = {
+  asana: Task01Icon,
   calendly: CalendarCheckIn01Icon,
   canva: PaintBrush01Icon,
   composio: Key01Icon,
@@ -71,7 +75,9 @@ const APP_FALLBACK_ICONS: Record<string, IconSvgElement> = {
   googledrive: Folder01Icon,
   granola: Note01Icon,
   higgsfield: AiImageIcon,
+  jira: Task01Icon,
   linear: Task01Icon,
+  monday: Task01Icon,
   notion: Note01Icon,
   outlook: Mail01Icon,
   outlook_calendar: Calendar03Icon,
