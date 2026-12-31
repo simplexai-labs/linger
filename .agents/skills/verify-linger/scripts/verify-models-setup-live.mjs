@@ -57,7 +57,7 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "SETUP-02",
     group: "setup",
-    title: "Hardware/VRAM/RAM/disk probe, Step 1 card & auto-pick",
+    title: "Step 1 source cards, lazy hardware probe (local.recheck) & pick",
     platforms: {
       web: "na",
       linux: "required",
@@ -68,7 +68,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "SETUP-03",
     group: "setup",
-    title: "Step 2 model review, #model-sheet switch & custom drive validation",
+    title:
+      "Step 2 model review (#model-sheet), Workspace folder & Step 3 Profile",
     platforms: {
       web: "na",
       linux: "required",
@@ -102,7 +103,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "SETUP-06",
     group: "setup",
-    title: "Mid-download switch-away & background handoff",
+    title:
+      "Mid-download switch-away (Subscription or model API key) & background handoff",
     platforms: {
       web: "na",
       linux: "required",
@@ -135,7 +137,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "SETUP-09",
     group: "setup",
-    title: "Skip local model via BYOK (3-field direct Pi) or Subscription",
+    title:
+      "Skip local model via Model API key (#byok-list/#byok-test) or Subscription",
     platforms: {
       web: "na",
       linux: "required",
@@ -146,7 +149,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "SETUP-10",
     group: "setup",
-    title: "Ready screen, Sign-in details, password change & main app handoff",
+    title:
+      "Passwordless Ready screen (Linger is ready) & preloaded main app handoff",
     platforms: {
       web: "na",
       linux: "required",
@@ -182,7 +186,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-CAT-01",
     group: "mod-cat",
-    title: "Navigation, /settings/local-models redirect, tabs & status dots",
+    title:
+      "Navigation, /settings/local-models redirect, Local/Self-hosted/BYOK tabs & dots",
     platforms: {
       web: "required",
       linux: "required",
@@ -193,7 +198,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-CAT-02",
     group: "mod-cat",
-    title: "Recheck memory (202) & Details modal (pools, hardware, storage)",
+    title:
+      "Auto-refresh (202), [data-free-memory] -> Details modal (Memory + Hardware)",
     platforms: {
       web: "required",
       linux: "required",
@@ -204,7 +210,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-CAT-03",
     group: "mod-cat",
-    title: "Catalog sections (Spotlight, Installed, Available) & badges",
+    title:
+      "Catalog sections (My Models, Model Market, Too large for this computer) & badges",
     platforms: {
       web: "required",
       linux: "required",
@@ -215,7 +222,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-CAT-04",
     group: "mod-cat",
-    title: "Multi-variant <Select> switcher & expand/collapse ModelFacts",
+    title:
+      "Expand/collapse ModelFacts, Performance static metrics (>= 0.81.0) & API address",
     platforms: {
       web: "required",
       linux: "required",
@@ -226,7 +234,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-CAT-05",
     group: "mod-cat",
-    title: "Model storage open-folder row Desktop vs Web parity",
+    title:
+      "No managed model folder/path on Desktop or Web (copyable external local imports only)",
     platforms: {
       web: "required",
       linux: "required",
@@ -437,7 +446,7 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-LIFE-03",
     group: "mod-life",
-    title: "Unload model (dialog when used_by) -> engine exit & VRAM reclaimed",
+    title: "Stop model (dialog when used_by) -> engine exit & VRAM reclaimed",
     platforms: {
       web: "partial",
       linux: "required",
@@ -448,7 +457,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-LIFE-04",
     group: "mod-life",
-    title: "Switch model, Make room (unload_first) & Load Anyway (force: true)",
+    title:
+      "Switch model (Resume, Make room unload_first & Start anyway force: true)",
     platforms: {
       web: "partial",
       linux: "required",
@@ -543,7 +553,7 @@ export const TEST_MAP_CASES = Object.freeze([
     id: "MOD-BYOK-05",
     group: "mod-byok",
     title:
-      "Saved Connection Card, same-origin reuse, tab draft & discard blocker",
+      "Inline saved BYOK form (Saved placeholder, same-origin reuse, tab draft & discard)",
     platforms: {
       web: "partial",
       linux: "required",
@@ -565,7 +575,7 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-BYOK-07",
     group: "mod-byok",
-    title: "Switch back BYOK -> Local model via inline Switch",
+    title: "Switch back BYOK -> Local model via inline Use",
     platforms: {
       web: "partial",
       linux: "required",
@@ -574,11 +584,12 @@ export const TEST_MAP_CASES = Object.freeze([
     },
   },
 
-  // Settings -> Models: Voice STT & TTS Models (MOD-VOICE-01..06)
+  // Settings -> Voice: Local STT & TTS Models (MOD-VOICE-01..06)
   {
     id: "MOD-VOICE-01",
     group: "mod-voice",
-    title: "Voice tab STT/TTS active catalog, retired filtering & 503 gating",
+    title:
+      "Settings > Voice Local/Cloud STT/TTS capability catalog, filtering & 503 gating",
     platforms: {
       web: "required",
       linux: "required",
@@ -590,7 +601,7 @@ export const TEST_MAP_CASES = Object.freeze([
     id: "MOD-VOICE-02",
     group: "mod-voice",
     title:
-      "Review model license opt-in modal (SenseVoice & MOSS) vs Apache-2.0",
+      "Direct download for all local STT & TTS models in Settings > Voice (no license modal)",
     platforms: {
       web: "partial",
       linux: "required",
@@ -602,7 +613,7 @@ export const TEST_MAP_CASES = Object.freeze([
     id: "MOD-VOICE-03",
     group: "mod-voice",
     title:
-      "STT model download, cancel, Use activation & Delete speech-to-text model",
+      "STT model download, cancel, selection & inline Delete speech-to-text model",
     platforms: {
       web: "partial",
       linux: "required",
@@ -613,7 +624,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-VOICE-04",
     group: "mod-voice",
-    title: "TTS model download, cancel, Use, synthesis (WAV/PCM16) & delete",
+    title:
+      "TTS model download, cancel, selection, synthesis (WAV/PCM16) & inline delete",
     platforms: {
       web: "partial",
       linux: "required",
@@ -624,7 +636,8 @@ export const TEST_MAP_CASES = Object.freeze([
   {
     id: "MOD-VOICE-05",
     group: "mod-voice",
-    title: "Voice <-> Models cross-links & Voice tab green/red status dots",
+    title:
+      "No Voice tab on Models; Settings > Voice Computers link & remote Kit audio notice",
     platforms: {
       web: "required",
       linux: "required",
@@ -713,6 +726,237 @@ export const ALL_TEST_MAP_CASE_IDS = Object.freeze(
   TEST_MAP_CASES.map((entry) => entry.id),
 );
 
+// Extended Add Model (features/local-models-add-model.md) & Self-hosted
+// (features/local-models-and-byok.md) permanent Test Map inventory.
+// Kept separate from the 57-case baseline TEST_MAP_CASES export so existing
+// baseline callers stay stable while `--cases add-model|self-hosted|extended`
+// enumerates the full Add Model & Self-hosted surface.
+export const EXTENDED_MODELS_CASES = Object.freeze([
+  // Add Model: Online Hugging Face / ModelScope (ADD-HUB-01..07)
+  {
+    id: "ADD-HUB-01",
+    group: "add-hub",
+    title:
+      "+ Add model entry, tab visibility, Popular from community & HF/ModelScope search",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-02",
+    group: "add-hub",
+    title:
+      "Direct HF/ModelScope URL & owner/repo shorthand zero-download probe & auto-download",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-03",
+    group: "add-hub",
+    title:
+      "Raw non-GGUF repo auto-rescue (raw_safetensors/mlx_unsupported -> GGUF build)",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-04",
+    group: "add-hub",
+    title:
+      "Quant/size listbox selection, tight Download anyway & blocked fit/disk guardrails",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-05",
+    group: "add-hub",
+    title:
+      "Gated & private HF/ModelScope unlock (HTTP 200 outcome: gated, stdin-only token)",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-06",
+    group: "add-hub",
+    title:
+      "Custom download (202), My Models placement, multi-shard progress, Cancel & Retry",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-HUB-07",
+    group: "add-hub",
+    title:
+      "Custom model load, Room chat + Custom cue, Standby-First quit/reopen & Remove",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+
+  // Add Model: From This Computer zero-copy Local GGUF Import (ADD-LOCAL-01..06)
+  {
+    id: "ADD-LOCAL-01",
+    group: "add-local",
+    title:
+      "From this computer auto-discovery (Tier 1 caches + saved roots) & unimportable reasons",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-LOCAL-02",
+    group: "add-local",
+    title:
+      "Zero-copy local GGUF import, multi-shard & mmproj linking & copyable external path",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-LOCAL-03",
+    group: "add-local",
+    title:
+      "Saved scan roots (list/add/remove pills) & Desktop-only Choose file/folder IPC pickers",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-LOCAL-04",
+    group: "add-local",
+    title:
+      "Missing external file detection (File missing) & Relink dialog preserving bindings",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-LOCAL-05",
+    group: "add-local",
+    title:
+      "Zero-copy Remove from Linger (external file untouched) & Standby-First restart",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-LOCAL-06",
+    group: "add-local",
+    title:
+      "Imported GGUF load, real Room inference (external_readonly) & Custom picker cue",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+
+  // Add Model: Security & API Validation (ADD-SEC-01..02)
+  {
+    id: "ADD-SEC-01",
+    group: "add-sec",
+    title:
+      "Real-TeamHub Add model API validation & 400/404/409/422 error envelopes",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "ADD-SEC-02",
+    group: "add-sec",
+    title:
+      "Non-owner 403/path redaction & hub token scrubbing preserving benign ms-* strings",
+    platforms: {
+      web: "required",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+
+  // Settings -> Models: Self-hosted (MOD-HOST-01..03, Computer >= 0.83.0)
+  {
+    id: "MOD-HOST-01",
+    group: "mod-host",
+    title:
+      "Self-hosted remote Linger Model Runtime (/v1/runtimes, HTTPS/loopback) & kit_audio",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "MOD-HOST-02",
+    group: "mod-host",
+    title:
+      "Self-hosted LAN OpenAI-compatible server (/v1/models) & 0600 self-hosted.json",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "MOD-HOST-03",
+    group: "mod-host",
+    title:
+      "Self-hosted Remove connection (forget_self_hosted) preserves Agent assignments",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+]);
+
 // --- Exported pure helpers -------------------------------------------------
 
 export function normalizePlatformName(input = process.platform) {
@@ -744,7 +988,23 @@ export function filterCasesForPlatform({
     .map((part) => part.trim())
     .filter(Boolean);
 
-  return TEST_MAP_CASES.filter((entry) => {
+  const wantsExtended = tokens.some(
+    (token) =>
+      token === "extended" ||
+      token === "add-model" ||
+      token === "add-hub" ||
+      token === "add-local" ||
+      token === "add-sec" ||
+      token === "self-hosted" ||
+      token === "mod-host" ||
+      token.startsWith("add-") ||
+      token.startsWith("mod-host-"),
+  );
+  const pool = wantsExtended
+    ? [...TEST_MAP_CASES, ...EXTENDED_MODELS_CASES]
+    : TEST_MAP_CASES;
+
+  return pool.filter((entry) => {
     const level = entry.platforms[normalizedPlatform];
     if (level === "na") return false;
     if (level === "partial" && !includePartial) return false;
@@ -752,8 +1012,11 @@ export function filterCasesForPlatform({
     const idLower = entry.id.toLowerCase();
     const groupLower = entry.group.toLowerCase();
     return tokens.some((token) => {
+      if (token === "extended") return EXTENDED_MODELS_CASES.includes(entry);
       if (token === "models") return groupLower.startsWith("mod-");
       if (token === "setup") return groupLower === "setup";
+      if (token === "add-model") return groupLower.startsWith("add-");
+      if (token === "self-hosted") return groupLower === "mod-host";
       return (
         idLower === token ||
         groupLower === token ||
@@ -1986,7 +2249,7 @@ export function formatBaselineReportMarkdown({
     "| Case ID | Platform | Status | Metrics / Detail | Evidence |",
     "| --- | --- | --- | --- | --- |",
   ];
-  for (const spec of TEST_MAP_CASES) {
+  for (const spec of [...TEST_MAP_CASES, ...EXTENDED_MODELS_CASES]) {
     const row = byId.get(spec.id);
     if (!row) continue;
     const esc = (value) =>
@@ -2025,7 +2288,7 @@ function printHelp() {
       "",
       "Options:",
       "  --platform <linux|darwin|win32|web>  Target platform (default: process.platform)",
-      "  --cases <all|setup|models|csv>       Case filter for list-cases (default: all)",
+      "  --cases <all|setup|models|add-model|self-hosted|extended|csv>  Case filter for list-cases (default: all)",
       "  --sandbox <dir>                      Isolated sandbox root (macOS: /private/tmp/...)",
       "  --linger-home <dir>                  Optional LINGER_HOME override (e.g., <sandbox>/home/.simplexai)",
       "  --app-exe <path>                     Desktop executable path for snapshot-vram process grouping",

@@ -19,20 +19,20 @@ Authoritative references:
 
 ## Platform applicability matrix
 
-| Case ID    | Scenario                                                                                   | Web               | Linux x64 | macOS arm64 | Windows x64 | Primary automation / helper                                      |
-| ---------- | ------------------------------------------------------------------------------------------ | ----------------- | --------- | ----------- | ----------- | ---------------------------------------------------------------- |
-| `SETUP-01` | Cold-start launch, intro handoff, kit download, SHA-256 verification & sealing             | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-local-client.mjs`        |
-| `SETUP-02` | Hardware/VRAM/RAM/disk probe (`setup inspect`), Step 1 card & auto-pick                    | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-plan.test.ts`             |
-| `SETUP-03` | Step 2 model review, `#model-sheet` switch & custom install drive validation               | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-page.test.ts`             |
-| `SETUP-04` | Constrained / `blocked-now` / `unavailable` & Windows NVIDIA driver blocker                | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `driver-updater.test.ts`         |
-| `SETUP-05` | Engine + recommended model download progress (`library download`/`load --jsonl`)           | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
-| `SETUP-06` | Mid-download switch-away (`Use Subscription or BYOK meanwhile`) & background handoff       | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `local-server.test.ts`           |
-| `SETUP-07` | Mid-setup abnormal kill (`SIGKILL`/`taskkill /F`) -> lock release -> reopen & resume       | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `download-resume-cancel.test.ts` |
-| `SETUP-08` | Offline / unreachable proxy at setup -> bounded error -> recovery & retry                  | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-network-faults.mjs`      |
-| `SETUP-09` | Skip local model via BYOK (3-field direct Pi) or Subscription path                         | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-page.test.ts`             |
-| `SETUP-10` | Completion screen (`Linger is ready`), Sign-in details, password change & main app handoff | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
-| `SETUP-11` | Post-setup on-disk state, Computer `Online`, Pi ready & starter-room local model reply     | Partial (Web SPA) | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
-| `SETUP-12` | Post-setup Quit -> Reopen startup restore & `offline.html` `Set Up Again` recovery         | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-sleep-quit.mjs`          |
+| Case ID    | Scenario                                                                                           | Web               | Linux x64 | macOS arm64 | Windows x64 | Primary automation / helper                                      |
+| ---------- | -------------------------------------------------------------------------------------------------- | ----------------- | --------- | ----------- | ----------- | ---------------------------------------------------------------- |
+| `SETUP-01` | Cold-start launch, intro handoff, lazy kit download on Local click, SHA-256 verification & sealing | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-local-client.mjs`        |
+| `SETUP-02` | Step 1 source cards (`local`/`byok`/`subscription`), lazy hardware probe (`local.recheck`) & pick  | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-plan.test.ts`             |
+| `SETUP-03` | Step 2 model review (`#model-sheet`), custom `Workspace folder` & Step 3 Profile (`#profile-name`) | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-page.test.ts`             |
+| `SETUP-04` | Constrained / `blocked-now` (`Temporarily unavailable`) / `unavailable` & Windows NVIDIA driver    | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `driver-updater.test.ts`         |
+| `SETUP-05` | Engine + recommended model download progress (`library download`/`load --jsonl`)                   | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
+| `SETUP-06` | Mid-download switch-away (`Use Subscription or a model API key meanwhile`) & background handoff    | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `local-server.test.ts`           |
+| `SETUP-07` | Mid-setup abnormal kill (`SIGKILL`/`taskkill /F`) -> lock release -> reopen & resume               | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `download-resume-cancel.test.ts` |
+| `SETUP-08` | Offline / unreachable proxy at setup -> bounded error -> recovery & retry                          | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-network-faults.mjs`      |
+| `SETUP-09` | Skip local model via `Model API key` (direct Pi, `#byok-list`/`#byok-test`) or `Subscription`      | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-page.test.ts`             |
+| `SETUP-10` | Passwordless completion screen (`Linger is ready`) & preloaded authenticated main app handoff      | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-window.test.ts`           |
+| `SETUP-11` | Post-setup on-disk state, Computer `Online`, Pi ready & starter-room local model reply             | Partial (Web SPA) | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
+| `SETUP-12` | Post-setup Quit -> Reopen startup restore & `offline.html` `#disclosure-btn` -> `Set Up Again`     | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-sleep-quit.mjs`          |
 
 ## Isolation and launch contract
 
@@ -47,7 +47,7 @@ Never run first-run setup verification against a developer's real home or defaul
   - **macOS arm64:** Always allocate temporary roots under `/private/tmp/...` (resolved with `realpath`), never `/tmp/...`, because `localmodels` rejects symlinked runtime roots (`Unsafe runtime root`).
   - **Linux x64:** Run under `xvfb-run -a` when headless; inspect `nvidia-smi` first and set `CUDA_VISIBLE_DEVICES=<gpu_index>` to the GPU with the most free VRAM. On current Linux builds, unpacked kits are owner-writable (`0700`/`0600`); older sealed Linux fixtures and macOS kits use `0500`/`0400`, so run `chmod -R u+w <sandbox>` (or `verify-models-setup-live.mjs --mode cleanup-sandbox`) before deleting temporary sandboxes.
   - **Windows x64:** Run as a standard (non-Administrator) user with default Windows Defender enabled. Use a short sandbox path if Windows Long Paths are disabled. When driving a remote Windows host over OpenSSH (which executes in Session 0 and tears down `Start-Process` children via its Job Object on disconnect), launch the Electron GUI in an interactive console session (for example `Register-ScheduledTask -LogonType Interactive`), spawn headless helper servers detached (`Win32_Process.Create`), tunnel CDP over SSH port forwarding, and quit gracefully via CDP `Browser.close` so Electron executes `before-quit` (`stopReason="quit"`).
-- Drive the Electron setup window (`app://setup/`) via `--remote-debugging-port=<free-port>`, `--lang=en-US` (plus `LANG=en_US.UTF-8` on POSIX hosts with non-English default locales so English selectors match deterministically), and `--force-prefers-reduced-motion` (reduces the intro delay from `2600 ms` to `1200 ms`). On non-English Windows hosts, Electron's `LanguageModule` reads `app.getPreferredSystemLanguages()` and renders `app://setup/` in the OS locale even when `--lang=en-US` is passed (while the Chromium Web SPA honors `--lang=en-US`); target stable DOM IDs (`#local-row`, `#model-sheet`, `#local-recheck`, `#local-install`, `#account-toggle`, `#open`) or bilingual selectors on `app://setup/`. Always allocate a fresh free CDP port on relaunch.
+- Drive the Electron setup window (`app://setup/`) via `--remote-debugging-port=<free-port>`, `--lang=en-US` (plus `LANG=en_US.UTF-8` on POSIX hosts with non-English default locales so English selectors match deterministically), and `--force-prefers-reduced-motion` (reduces the intro delay from `2600 ms` to `1200 ms`). On non-English Windows hosts, Electron's `LanguageModule` reads `app.getPreferredSystemLanguages()` and renders `app://setup/` in the OS locale even when `--lang=en-US` is passed (while the Chromium Web SPA honors `--lang=en-US`); target stable DOM IDs (`#local-row`, `#model-sheet`, `#local-recheck`, `#settings-continue`, `#profile-name`, `#local-install`, `#open`) or bilingual selectors on `app://setup/`. Always allocate a fresh free CDP port on relaunch.
 - Reusable live harness:
 
 ```bash
@@ -56,50 +56,51 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
 
 ## Test cases
 
-### `SETUP-01` — Cold-start launch, intro handoff, kit download, SHA-256 verification & sealing
+### `SETUP-01` — Cold-start launch, intro handoff, lazy kit download, SHA-256 verification & sealing
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
 - **Source & contracts:** `apps/desktop/src/main/setup-window.ts`, `apps/desktop/src/shell/setup.html`, `packages/local-installation/src/localmodels-tool.ts`, `apps/desktop/distribution/*.json` (`localmodelsTool` `0.2.10rc6`).
 - **Preconditions:** Packaged Desktop build verified against `SHA256SUMS.txt`; empty isolated `LINGER_HOME`, `LINGER_DESKTOP_USER_DATA`, and `LINGER_BRIDGE_STATE_DIR`; outbound network access (or pre-bundled kit archive via `LINGER_LOCALMODELS_TOOL_ARCHIVE`).
 - **Procedure:**
   1. Launch Desktop with `--remote-debugging-port=<port>` and attach Playwright CDP to the `app://setup/` target.
-  2. Observe `section[data-step="welcome"][data-stage="intro"]` (`#welcome-title` `"Welcome to Linger"`) auto-transition to `data-stage="choose"` (~2.6 s, or ~1.2 s with `--force-prefers-reduced-motion`).
-  3. While inspection runs, confirm `.source-card[data-value="local"]` displays `"Checking this computer…"` (shimmer, no spinner, no internal tool names).
-  4. Wait for kit bootstrap and `setup inspect` to finish.
+  2. Observe `section[data-step="welcome"][data-stage="intro"]` (`#welcome-title` `"Welcome to Linger"`) auto-transition to `data-stage="choose"` (`"Create your first agent"`, ~2.6 s, or ~1.2 s with `--force-prefers-reduced-motion`).
+  3. Confirm cold launch does **not** eagerly download the `localmodels` kit (`localModels.state === "unchecked"`, `.source-card[data-value="local"]` shows `"Running AI models on this device"`, and `"subscription"` is preselected by default).
+  4. Click `.source-card[data-value="local"]` to trigger lazy `local.recheck` (kit bootstrap + `setup inspect`), confirm the card displays `"Checking this computer…"` (shimmer, no spinner, no internal tool names), and wait for inspection to finish.
 - **Expected UI, backend & disk criteria:**
   - Setup opens automatically because `<userData>/config.json` has no `computerId` or `serverUrl`.
-  - Pinned kit is extracted to `<LINGER_HOME>/tools/localmodels/<sha256>/` with sibling stamp `<LINGER_HOME>/tools/localmodels/<sha256>.verified.json`.
-  - Kit directory and files satisfy platform protection rules: owner-writable `0700` dirs / `0600` non-executable files on current Linux builds (sealed `0500`/`0400` on macOS and legacy Linux fixtures; read-only `0400` + owner/SYSTEM DACL on Windows).
-  - Tampering with a verified kit file causes `installedPinnedTool()` to fail closed with `LOCALMODELS_KIT_VERIFICATION_FAILED`.
+  - Pinned kit is extracted to `<LINGER_HOME>/tools/localmodels/<sha256>/` with sibling stamp `<LINGER_HOME>/tools/localmodels/<sha256>.verified.json` only after Local model inspection is triggered.
+  - Kit directory and files satisfy platform protection rules: owner-writable `0700` dirs / `0600` non-executable files on current Linux builds (sealed `0500`/`0400` on macOS and legacy Linux fixtures; read-only `0400` + owner/SYSTEM ACL on Windows).
+  - Tampering with a verified kit file causes `installedPinnedTool()` to fail closed with `LOCALMODELS_KIT_VERIFICATION_FAILED`, and host version checks (`lingerVersion`/`daemonVersion`) fail closed when incompatible.
 
-### `SETUP-02` — Hardware/VRAM/RAM/disk probe, Step 1 card & auto-pick
+### `SETUP-02` — Step 1 source cards, lazy hardware probe & selection preservation
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
 - **Source & contracts:** `apps/desktop/src/main/local-server.ts` (`installer.js --home <home> --inspect`), `packages/local-installation/src/setup-plan.ts`, `packages/local-installation/src/setup-models.ts`, `apps/computer/local-daemon/internal/localmodels/setup_cli.go` (`linger-computer-daemon localmodels setup-inspect`), `setup.html` (`.source-card[data-value="local|byok|subscription"]`).
 - **Preconditions:** `SETUP-01` reached `data-stage="choose"`.
 - **Procedure:**
-  1. Observe `.source-card[data-value="local"]`, `.source-card[data-value="byok"]` (`"Your API key"`), and `.source-card[data-value="subscription"]` (`"ChatGPT or Claude plan"`).
-  2. Verify which radio card is preselected by recommendation advice.
-  3. Before the probe completes (on a fresh cold run), click another card (e.g. `byok`) and verify arriving probe results never overwrite the user's explicit selection.
+  1. Observe `.source-card[data-value="local"]` (`"Local model"`), `.source-card[data-value="byok"]` (`"Model API key"` / `"Connect with your own model API key"`), and `.source-card[data-value="subscription"]` (`"Subscription"` / `"Use your existing AI subscription"`).
+  2. Click `.source-card[data-value="local"]` to start inspection; while inspection is in flight on a fresh cold run, click another card (e.g., `byok`) and verify arriving probe results never overwrite the user's explicit selection.
 - **Expected UI, backend & disk criteria:**
-  - On supported hardware with sufficient free GPU/unified memory and disk, Local card subtitle transitions to `"{model} · {engine} · On this computer"` (or `"{model} · On this computer"`) and auto-selects `"local"` (unless a signed-in Subscription runtime already exists, in which case `"subscription"` is preselected; `"byok"` is never auto-selected).
-  - Step 1 also renders `"Continue"` (`#source-continue`). The `"Connect to an existing server"` link (`#get-started[data-go="server"]`) is hidden on local-capable hosts, and `[data-go="server"]` matches two DOM nodes in `setup.html`; use a visible-scoped locator (`[data-go="server"]:visible`) rather than bare `[data-go="server"]`.
+  - Initially `"subscription"` is selected (`defaults()`) and no kit download runs unless the user picks `"local"`.
+  - After clicking `"local"` on supported hardware with sufficient free GPU/unified memory and disk, Local card subtitle transitions to `"{model} · {engine} · On this computer"` (or `"{model} · On this computer"`).
+  - Step 1 also renders `"Continue"` (`#source-continue`). The `"Get Started"` server-connect button (`#get-started[data-go="server"]`) is hidden on local-capable hosts, and `[data-go="server"]` matches two DOM nodes in `setup.html`; use a visible-scoped locator (`[data-go="server"]:visible`) rather than bare `[data-go="server"]`.
   - Selecting `"local"` or `"byok"` triggers `local.pi.prewarm` in the background (`BundledPiPrewarmModule`).
 
-### `SETUP-03` — Step 2 model review, `#model-sheet` switch & custom install drive validation
+### `SETUP-03` — Step 2 model review, `#model-sheet` switch, `Workspace folder` & Step 3 Profile
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
-- **Source & contracts:** `setup.html` (`data-stage="settings"`, `#local-row`, `#model-change`, `#model-sheet`, `#model-list`, `#location-row`, `#location-change`, `#location-reset`), `apps/linger-installer/src/main.ts` (`--inspect-target`, `--check-local-model`).
+- **Source & contracts:** `setup.html` (`data-stage="settings"`, `#local-row`, `#model-change`, `#model-sheet`, `#model-list`, `#location-row`, `#location-change`, `#location-reset`, `#settings-continue`, `data-stage="profile"`, `#profile-panel`, `#profile-name`, `#profile-avatar-btn`, `#profile-avatar-input`, `#local-install`), `apps/linger-installer/src/main.ts` (`--inspect-target`, `--check-local-model`).
 - **Preconditions:** Eligible local-model host on Step 1.
 - **Procedure:**
-  1. Select `.source-card[data-value="local"]` and click `#source-continue`.
+  1. Select `.source-card[data-value="local"]`, wait for probe ready, and click `#source-continue`.
   2. Inspect `#local-row` (clean model name, engine/fidelity/recommended badges, baseline savings, Quality/Speed/Context tiles, split GPU VRAM + System RAM bars).
   3. Click `#model-change` (`"Change"`) to open `#model-sheet`, pick an alternate catalog entry `.mrow[data-library]`, and verify `--check-local-model` re-validates fit/disk/ports.
-  4. Where a secondary drive/mount or unwritable directory is testable, exercise `#location-change` (`"Change…"`): pick an unwritable or undersized folder first, then pick a valid custom folder, and test `#location-reset` (`"Reset"`).
+  4. Where a secondary drive/mount or unwritable directory is testable, exercise `#location-change` (`"Change…"`) on `"Workspace folder"` (`#location-row`): pick an unwritable or undersized folder first, then pick a valid custom folder, and test `#location-reset` (`"Reset"`).
+  5. Click `#settings-continue` (`"Continue"`) to advance to **Step 3 (`data-stage="profile"`, `"What should we call you?"`)**: verify `#local-install` (`"Set up workspace"`) stays disabled while `#profile-name` is empty, enter a valid display name (1–120 UTF-8 bytes; optionally pick an avatar via `#profile-avatar-input`), and verify `#local-install` enables.
 - **Expected UI, backend & disk criteria:**
   - Choosing a non-default folder re-runs `--inspect-target <selectedHome>` while keeping the `localmodels` kit cache in `<defaultHome>/tools/localmodels/`.
-  - An unwritable or undersized (`< 6 GiB + model budget`) folder surfaces an inline error in `#location-row` and keeps `#local-install` disabled until fixed or reset. On Windows, symlink/junction-parented rejection (`UNSAFE_PARENT_LINK`) is enforced in the Electron main process (`LocalServerManager` -> `windowsPrivateLocation` in `apps/desktop/src/main/local-server.ts`) before spawning `installer.js --inspect-target`; invoking `installer.js --inspect-target` directly from CLI on a junction returns exit `0` unless validated through Desktop's main-process folder check.
-  - Clicking `#source-back` (`"Back"`) returns cleanly to Step 1 preserving state.
+  - An unwritable or undersized (`< 6 GiB + model budget`) folder surfaces an inline error in `#location-row` and keeps `#settings-continue` disabled until fixed or reset. On Windows, symlink/junction-parented rejection (`UNSAFE_PARENT_LINK`) is enforced in the Electron main process (`LocalServerManager` -> `windowsPrivateLocation` in `apps/desktop/src/main/local-server.ts`) before spawning `installer.js --inspect-target`; invoking `installer.js --inspect-target` directly from CLI on a junction returns exit `0` unless validated through Desktop's main-process folder check.
+  - Clicking `#source-back` (`"Back"`) returns cleanly across Profile -> Settings -> Step 1 preserving state.
 
 ### `SETUP-04` — Constrained / `blocked-now` / `unavailable` & Windows NVIDIA driver blocker
 
@@ -107,40 +108,40 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
 - **Source & contracts:** `packages/local-installation/src/setup-plan.ts`, `apps/desktop/src/main/driver-updater.ts`, `setup.html` (`#plan-line`, `#local-error`, `#plan-why`, `#local-driver-status`, `#local-recheck`, `#local-driver-install`, `#local-driver-action`, `#local-driver-guide`).
 - **Preconditions:** Host with memory currently held by another process (`blocked-now`), unsupported GPU (`unavailable`), or outdated NVIDIA driver on Windows (`cuda-driver-update-required` / `cuda-driver-version-unknown`). (Mark `verified-unreachable` with exact hardware prerequisite if the test host cannot produce a specific blocker state; complement with `setup-plan.test.ts` and `driver-updater.test.ts`.)
 - **Procedure:**
-  1. For `blocked-now`: occupy GPU/RAM below required headroom, open Setup, verify Local card displays `"On hold"` with free vs required memory and `#local-recheck` (`"Check again"`), and Subscription is preselected. Free the memory and click `#local-recheck`.
-  2. For `unavailable`: verify Local card displays `"Not available here"` with actionable reason (`no-supported-gpu`, `insufficient-memory`, `disk-space-required`) and BYOK/Subscription remain selectable.
+  1. For `blocked-now`: occupy GPU/RAM below required headroom, open Setup, click `.source-card[data-value="local"]`, verify Local card displays `"Temporarily unavailable"` with free vs required memory and icon-only `#local-recheck` (`aria-label="Check again"`). Free the memory and click `#local-recheck`.
+  2. For `unavailable`: verify Local card displays `"Not available here"` with actionable reason (`gpu-unsupported`, `plan-unavailable`, `unsupported-platform`, `facts-unavailable`, `free-memory-required`, `gpu-memory-required`, `gateway-port-in-use`, `ports-in-use`, `port-check-failed`, `harness-unavailable`) and `Model API key` / `Subscription` remain selectable.
   3. For Windows outdated NVIDIA driver: verify `#local-driver-install` (`"Install driver update"`, GeForce RTX auto-install path) or `#local-driver-action` (`"Open NVIDIA App"` / `"Download NVIDIA driver"`) + `#local-driver-guide` (`"Upgrade guide"`), and confirm focus-back auto-recheck.
 - **Expected UI, backend & disk criteria:**
-  - `blocked-now` transitions cleanly to `ready` after freeing memory and clicking `"Check again"` without relaunching Desktop.
+  - `blocked-now` transitions cleanly to `ready` after freeing memory and clicking `#local-recheck` (`aria-label="Check again"`) without relaunching Desktop.
   - Windows auto-installer verifies NVIDIA Authenticode signature and persists `pendingDriverUpdate` across reboot in `<userData>/config.json`.
 
 ### `SETUP-05` — Engine + recommended model download progress
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
 - **Source & contracts:** `packages/local-installation/src/local-models.ts` (`prepareLocalModels`), `setup.html` (`section[data-step="installing"]`, `#installing-bar`, `#installing-fill`, `#installing-step`), `setup.messages.ts`.
-- **Preconditions:** Step 2 with an eligible local model selected and valid install location.
+- **Preconditions:** Step 3 (`data-stage="profile"`) with an eligible local model selected, valid `Workspace folder`, and non-empty `#profile-name`.
 - **Procedure:**
-  1. Click `#local-install` (`"Install"`).
-  2. Observe `section[data-step="installing"]` progress across stages (`node` -> `source` -> `services` -> `local-models` -> `runtime` -> `account` -> `agents`).
+  1. Click `#local-install` (`"Set up workspace"`).
+  2. Observe `section[data-step="installing"]` progress across installer HTTP stages (`preflight` -> `release` -> `runtime` -> `images` -> `services` -> `account` -> `computer`, mapped to Desktop `LOCAL_STEPS`: `prepare` -> `download` -> `services` -> `workspace` -> `[signin]` -> `connect` -> `agents`).
   3. Inspect installer job logs / `local-models` JSONL events during download and load.
 - **Expected UI, backend & disk criteria:**
   - `#installing-bar` (`role="progressbar"`) advances smoothly without premature timeout.
-  - `#installing-step` displays clean stage copy (`"Downloading {model}"` / `"Downloading the local model"` / `"Downloading {engine} engine"`) without raw byte-size clutter or broken wrapping, while underlying `LocalServerStatus.transfer` and `library download --jsonl` / `library load --jsonl` carry monotonic `downloaded_bytes`, `total_bytes`, `speed_bytes_per_sec`, and `eta_seconds`.
+  - `#installing-step` displays clean stage copy (`"Downloading {model} · {percent}%"` / `"Downloading the local model · {percent}%"` / `"Downloading {engine} engine"`) without raw byte-size clutter or broken wrapping, while underlying `LocalServerStatus.transfer` and `library download --jsonl` / `library load --jsonl` carry monotonic `downloaded_bytes`, `total_bytes`, `speed_bytes_per_sec`, and `eta_seconds`.
   - `<LINGER_HOME>/runtime/localmodels/plan.json` (`linger.local-model-plan/v1`) is written (legacy `plan-inputs.json`, `binding.json`, `stack apply`, and Bifrost are no longer created on current builds).
 
-### `SETUP-06` — Mid-download switch-away (`Use Subscription or BYOK meanwhile`) & background handoff
+### `SETUP-06` — Mid-download switch-away (`Use Subscription or a model API key meanwhile`) & background handoff
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
 - **Source & contracts:** `apps/desktop/src/main/local-server.ts` (`leaveLocalModel`), `apps/desktop/src/main/setup-sources.ts` (`BackgroundModel`), `setup.html` (`#local-model-leave button[data-leave="choose"]`, `#model-behind`).
 - **Preconditions:** Active local model download in `SETUP-05` (`section[data-step="installing"]`).
 - **Procedure:**
-  1. While the local model download is actively advancing (> 1% and < 90%), click **`"Use Subscription or BYOK meanwhile"`** (`#local-model-leave button[data-leave="choose"]`).
-  2. Inspect Step 1 Local card subtitle and switch to Step 2 of **BYOK** or **Subscription**.
-  3. Confirm `#model-behind` badge and `#local-install` label, and verify background download process status.
+  1. While the local model download is actively advancing (> 1% and < 90%), click **`"Use Subscription or a model API key meanwhile"`** (`#local-model-leave button[data-leave="choose"]`).
+  2. Inspect Step 1 Local card subtitle and switch to Step 2 of **Model API key** or **Subscription**, then advance to Step 3 (`data-stage="profile"`).
+  3. Confirm `#model-behind` badge on Step 2/3 and `#local-install` label on Step 3, and verify background download process status.
 - **Expected UI, backend & disk criteria:**
   - Active installer job cancels cleanly (`POST /api/jobs/:id/cancel`), and Desktop hands off weight download to `BackgroundModel` (`installer.js --download-local-model <libraryId>`).
-  - Step 1 Local card shows `"Downloading · {percent}%"`; Step 2 of BYOK/Subscription displays `"Local model {percent}%"` (`#model-behind`) and changes the primary button to `"Continue setup"`.
-  - Proceeding with BYOK or Subscription finishes setup cleanly without waiting on the local model download.
+  - Step 1 Local card shows `"Downloading · {percent}%"`; Step 2 shows `"Local model {percent}%"` (`#model-behind`) with `#settings-continue` (`"Continue"`), and Step 3 (`data-stage="profile"`) changes `#local-install` to `"Continue setup"`.
+  - Proceeding with Model API key or Subscription finishes setup cleanly without waiting on the local model download.
 
 ### `SETUP-07` — Mid-setup abnormal kill (`SIGKILL`/`taskkill /F`) -> lock release -> reopen & resume
 
@@ -170,32 +171,31 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
   - Setup never hangs indefinitely with a stuck spinner; failure surfaces an actionable message plus **`Back to choices`** and **`Report issue`** (`Save Diagnostics` / `Send Diagnostics`).
   - Restoring network and retrying recovers cleanly in the same sandbox without deleting `LINGER_HOME`.
 
-### `SETUP-09` — Skip local model via BYOK (3-field direct Pi) or Subscription path
+### `SETUP-09` — Skip local model via `Model API key` (3-field direct Pi) or `Subscription` path
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
-- **Source & contracts:** `setup.html` (`simpleByok`, `#byok-fields`, `#byok-url`, `#byok-key`, `#byok-model`, `#byok-status`; `.choice.runtime[data-runtime="claude|codex"]`), `packages/local-installation/src/byok-source.ts`.
+- **Source & contracts:** `setup.html` (`simpleByok`, `#byok-fields`, `#byok-url`, `#byok-key`, `#byok-model`, `#byok-list`, `#byok-test`, `#byok-check-ok`, `#byok-status`; `.choice.runtime[data-runtime="claude|codex|antigravity"]`), `packages/local-installation/src/byok-source.ts`.
 - **Preconditions:** Fresh sandbox; ephemeral loopback OpenAI-compatible endpoint (for deterministic BYOK test, clearly marked as simulated endpoint in evidence) or real provider key.
 - **Procedure:**
-  1. On Step 1, pick **BYOK** (`data-value="byok"`) -> click `#source-continue`. Verify it never waits on hardware probe and offers no local model download.
-  2. Enter an invalid API key and click `#local-install` -> verify quiet `local.byok.check` fails inline in `#byok-status` without starting install.
-  3. Enter valid URL, key, and model -> click `#local-install` and wait for `Linger is ready`.
-  4. Separately inspect **Subscription** (`data-value="subscription"`) Step 2: confirm only Claude Code and Codex are listed (Pi hidden) and `#local-install` stays disabled until one is signed in.
+  1. On Step 1, pick **Model API key** (`data-value="byok"`) -> click `#source-continue`. Verify it never triggers `localmodels` kit download or hardware probe and offers no local model download.
+  2. Enter an invalid API key and click `#byok-test` (or `#settings-continue`) -> verify `local.byok.check` fails inline in `#byok-status` without advancing to Step 3.
+  3. Enter valid URL and key -> optionally click `#byok-list` (model discovery) and `#byok-test` (`#byok-check-ok` `"Connected"`) -> click `#settings-continue`, fill `#profile-name` on Step 3, click `#local-install` (`"Set up workspace"`), and wait for `Linger is ready`.
+  4. Separately inspect **Subscription** (`data-value="subscription"`) Step 2: confirm Claude Code, Codex, and Antigravity are listed (`.choice.runtime[data-runtime="claude|codex|antigravity"]`, Pi hidden) and `#settings-continue` stays disabled until one is signed in.
 - **Expected UI, backend & disk criteria:**
-  - BYOK setup writes `<LINGER_HOME>/runtime/localmodels/state/model-source.json` (`mode: "byok"`, `runtime: "pi"`) and owner-only `byok.json` (`0600` / owner+SYSTEM DACL), downloads zero local model weights, and starts zero Bifrost processes.
+  - BYOK setup writes `<LINGER_HOME>/runtime/localmodels/state/model-source.json` (`mode: "byok"`, `runtime: "pi"`) and owner-only `byok.json` (`0600` / owner+SYSTEM DACL), downloads zero local model weights or kits, and starts zero Bifrost processes.
 
-### `SETUP-10` — Completion screen (`Linger is ready`), Sign-in details, password change & main app handoff
+### `SETUP-10` — Passwordless completion screen (`Linger is ready`) & main app handoff
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
-- **Source & contracts:** `setup.html` (`section[data-step="ready"]`, `#open`, `#account-toggle`, `#account-body`, `#account-copy-email`, `#account-show`, `#account-copy`, `#account-change-open`, `form#account-change`, `#account-new-password`, `#account-new-save`, `#account-new-cancel`), `apps/desktop/src/main/setup-window.ts` (`finish`).
+- **Source & contracts:** `apps/desktop/src/shell/setup.html` (`section[data-step="ready"]`, `#ready-title`, `#open`, `#legacy-note`), `apps/desktop/src/main/setup-window.ts` (`finish` -> `windows.openFromSetup()`), `apps/desktop/src/main/local-server.ts` (`preloadAuthenticated`).
 - **Preconditions:** Installation in `SETUP-05` or `SETUP-09` reached `localServer.phase === "ready"`.
 - **Procedure:**
-  1. Verify `section[data-step="ready"]` shows `"Linger is ready"` and `"Sign-in details"` (`#account-toggle`) is collapsed by default.
-  2. Expand `#account-toggle`: confirm default email is `admin@gmail.com`, test `#account-copy-email`, `#account-show`, and `#account-copy` (verify password is masked by default).
-  3. Click `#account-change-open` (`"Change password"`) to reveal `form#account-change` (`#account-new-password`, `#account-new-save`, `#account-new-cancel`): verify a too-short password is rejected inline; optionally save a valid password and verify `local-account.json` stays owner-private (`0600` / owner DACL).
-  4. Click `#open` (`"Open Linger"`).
+  1. Verify `section[data-step="ready"]` shows `"Linger is ready"` (`#ready-title`) and `"Open Linger"` (`#open`).
+  2. Confirm zero local sign-in credential or password-change controls (`#account-*`, `admin@gmail.com`) appear on the Ready screen.
+  3. Click `#open` (`"Open Linger"`).
 - **Expected UI, backend & disk criteria:**
-  - Setup window closes and preloaded main window (`windows.preloadAuthenticated`) appears signed in with zero manual login prompt.
-  - Passwordless HMAC sign-in (`POST /v0/local/identity` + `POST /v0/local/session`) succeeds; no credentials are printed to logs.
+  - Setup window closes and preloaded main window (`windows.preloadAuthenticated` -> `windows.openFromSetup`) appears signed in with zero manual login prompt.
+  - Passwordless HMAC sign-in (`POST /v0/local/identity` + `POST /v0/local/session`) succeeds; `local-account.json` stays owner-private (`0600` / owner DACL) and no credentials are printed to logs.
 
 ### `SETUP-11` — Post-setup on-disk state, Computer `Online`, Pi ready & starter-room local model reply
 
@@ -221,7 +221,7 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
   2. Trigger graceful Quit (tray/menu/SIGTERM — not `kill -9`).
   3. Confirm all processes under `LINGER_HOME` / `LINGER_DESKTOP_USER_DATA` exit and GPU VRAM returns to baseline; inspect `<userData>/logs/desktop-*.log`, `<LINGER_HOME>/installer/quit-stop.log`, and `<LINGER_HOME>/runtime/localmodels/resume-models.json`.
   4. Relaunch Desktop with the same isolated dirs and a fresh CDP port; verify it resumes directly into the main window (never re-entering setup), restores the loaded local model automatically via Go daemon `StartStartupRestore` (clearing `resume-models.json` once settled), and answers a fresh Room prompt.
-  5. Separately verify `offline.html?failed=...` (`Try Again`, `Show Logs`, `Save Diagnostics`, and `Set Up Again` confirmation returning to Welcome while preserving instance data).
+  5. Separately verify `offline.html?failed=...` (`Try Again` `#retry`, `Send Diagnostics` `#send`, and expanding `#disclosure-btn` `"Error details & more options"` to access `Show Logs` `#logs`, `Save Diagnostics` `#diagnostics`, and `Set Up Again` `#reset` -> `#reset-confirm` `"Reset setup"`, returning to Welcome while preserving instance data).
 - **Expected UI, backend & disk criteria:**
   - On builds with Go daemon lifecycle ownership (post-`b65acfe68`), Desktop stops local models via `linger-computer-daemon localmodels stop` before stopping `ComputerDaemon` and then runs `installer.js --stop --skip-localmodels --instance desktop`. (Older `0.2.1` builds run localmodels stop inside `installer.js --stop`; record build SHA when comparing.)
   - Zero orphan engine, speech/TTS sidecar, daemon, or service processes remain after Quit, and zero duplicate listeners appear after Reopen.
@@ -229,7 +229,7 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
 ## Automated checks to reuse
 
 - Desktop setup, resume & driver updater unit tests:
-  `pnpm --filter @linger/desktop exec vitest run src/main/distribution.test.ts src/main/setup-command.test.ts src/main/local-server.test.ts src/main/local-server-resume.test.ts src/main/driver-updater.test.ts src/shell/setup-page.test.ts`
+  `pnpm --filter @linger/desktop exec vitest run src/main/distribution.test.ts src/main/setup-command.test.ts src/main/setup-window.test.ts src/main/local-server.test.ts src/main/local-server-resume.test.ts src/main/driver-updater.test.ts src/shell/setup-page.test.ts src/shell/offline-page.test.ts`
 - Local installation kit, setup planning & download resume tests:
   `pnpm --filter @linger/local-installation exec vitest run src/setup-plan.test.ts src/localmodels-tool.test.ts src/localmodels-active.test.ts src/local-models.test.ts src/download.test.ts src/download-resume-cancel.test.ts src/byok-source.test.ts`
 - Installer CLI, resume, stop & validation tests:

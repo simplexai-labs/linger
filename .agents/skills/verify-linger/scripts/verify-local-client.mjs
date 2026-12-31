@@ -1183,7 +1183,7 @@ async function main() {
       await runStep(
         "daemon-localmodels-go",
         "go",
-        ["test", "-count=1", "./internal/localmodels"],
+        ["test", "-trimpath=false", "-count=1", "./internal/localmodels"],
         { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
       ),
     );
@@ -1193,11 +1193,12 @@ async function main() {
         "go",
         [
           "test",
+          "-trimpath=false",
           "-count=1",
           "./cmd/linger-computer-daemon",
           "./internal/linger/control",
           "-run",
-          "Test(RunLocalModels|ResolveStartupLocalModels|ReconcileStartupLocalModels|BuildDaemonKitUpdater|DesktopChannelShutsDownOnStdinEOF|ServerLocalModels)",
+          "Test(RunLocalModels|ResolveStartupLocalModels|ReconcileStartupLocalModels|BuildDaemonKitUpdater|DesktopChannelShutsDownOnStdinEOF|ServerLocalModels|ResolveHeadlessLocalModelsCompat)",
         ],
         { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
       ),
@@ -1208,11 +1209,12 @@ async function main() {
         "go",
         [
           "test",
+          "-trimpath=false",
           "-count=1",
           "./internal/daemon",
           "./internal/computerconfig",
           "-run",
-          "Test.*(ModelSource|AgentRuntimeModel|LocalModels|LocalSpeech|Speech|LocalTts|EngineUpdate|UpgradeEngine|ByokAuth|DownloadSource)",
+          "Test.*(ModelSource|AgentRuntimeModel|LocalModels|LocalImport|Custom|SelfHosted|LocalSpeech|Speech|LocalTts|EngineUpdate|UpgradeEngine|ByokAuth|DownloadSource)",
         ],
         { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
       ),

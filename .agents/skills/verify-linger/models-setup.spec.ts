@@ -78,9 +78,11 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       "General",
       "Computers",
       "Phones",
+      "Channels",
       "Models",
+      "Plugins",
       "Voice",
-      "Services",
+      "Third party",
     ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
@@ -256,6 +258,211 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     );
   });
 
+  await test.step("ADD-SEC-01 & Self-hosted/Kit/Metrics API contracts: validate custom hub, local import, static metrics, kit-update & self-hosted envelopes", async () => {
+    const missingComputer = "comp_missing_add_model_proof";
+
+    // Custom hub search: 400 on out-of-range limit, 404 on valid missing-Computer request.
+    const badCustomSearchRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/search`,
+      { data: { query: "qwen", limit: 99 } },
+    );
+    expect(badCustomSearchRes.status()).toBe(400);
+    expect(await badCustomSearchRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingCustomSearchRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/search`,
+      { data: { query: "qwen", hub: "all", format: "compatible", limit: 10 } },
+    );
+    expect(missingCustomSearchRes.status()).toBe(404);
+    expect(await missingCustomSearchRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    // Custom hub probe: 400 on path traversal in file_name, 404 on valid missing-Computer probe.
+    const badCustomProbeRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/probe`,
+      {
+        data: {
+          target: "bartowski/Qwen3-0.6B-GGUF",
+          file_name: "../escape.gguf",
+        },
+      },
+    );
+    expect(badCustomProbeRes.status()).toBe(400);
+    expect(await badCustomProbeRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingCustomProbeRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/probe`,
+      { data: { target: "bartowski/Qwen3-0.6B-GGUF" } },
+    );
+    expect(missingCustomProbeRes.status()).toBe(404);
+    expect(await missingCustomProbeRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    // Custom hub download: 400 on traversal in files, 404 on valid missing-Computer request.
+    const badCustomDownloadRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/download`,
+      {
+        data: {
+          hub: "huggingface",
+          repo_id: "bartowski/Qwen3-0.6B-GGUF",
+          variant_id: "Q4_K_M",
+          files: ["../escape.gguf"],
+        },
+      },
+    );
+    expect(badCustomDownloadRes.status()).toBe(400);
+    expect(await badCustomDownloadRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingCustomDownloadRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/custom/download`,
+      {
+        data: {
+          hub: "huggingface",
+          repo_id: "bartowski/Qwen3-0.6B-GGUF",
+          variant_id: "Q4_K_M",
+        },
+      },
+    );
+    expect(missingCustomDownloadRes.status()).toBe(404);
+    expect(await missingCustomDownloadRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    // Local GGUF import discover/import/relink/roots: 400 validation + 404 missing Computer.
+    const badDiscoverRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/discover`,
+      { data: { mode: "auto", max_depth: 99 } },
+    );
+    expect(badDiscoverRes.status()).toBe(400);
+    expect(await badDiscoverRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingDiscoverRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/discover`,
+      { data: { mode: "auto" } },
+    );
+    expect(missingDiscoverRes.status()).toBe(404);
+    expect(await missingDiscoverRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const badImportRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/import`,
+      { data: {} },
+    );
+    expect(badImportRes.status()).toBe(400);
+    expect(await badImportRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingImportRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/import`,
+      { data: { primary_path: "/models/sample.gguf" } },
+    );
+    expect(missingImportRes.status()).toBe(404);
+    expect(await missingImportRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const badRelinkRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/relink`,
+      { data: { primary_path: "/models/moved.gguf" } },
+    );
+    expect(badRelinkRes.status()).toBe(400);
+    expect(await badRelinkRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingRelinkRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/relink`,
+      {
+        data: { model_id: "local-sample", primary_path: "/models/moved.gguf" },
+      },
+    );
+    expect(missingRelinkRes.status()).toBe(404);
+    expect(await missingRelinkRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const badRootsRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/roots`,
+      { data: { op: "add" } },
+    );
+    expect(badRootsRes.status()).toBe(400);
+    expect(await badRootsRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingRootsRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/local-import/roots`,
+      { data: { op: "list" } },
+    );
+    expect(missingRootsRes.status()).toBe(404);
+    expect(await missingRootsRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    // Static metrics, kit-update actions, and self-hosted model listing envelopes.
+    const missingMetricsRes = await page.request.get(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/static-metrics`,
+    );
+    expect(missingMetricsRes.status()).toBe(404);
+    expect(await missingMetricsRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const badKitActionRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/kit-update/actions`,
+      { data: { action: "set_auto_update" } },
+    );
+    expect(badKitActionRes.status()).toBe(400);
+    expect(await badKitActionRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingKitActionRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/kit-update/actions`,
+      { data: { action: "check" } },
+    );
+    expect(missingKitActionRes.status()).toBe(404);
+    expect(await missingKitActionRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const missingSelfHostedModelsRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/model-source/models`,
+      {
+        data: {
+          base_url: "http://127.0.0.1:8080",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          self_hosted: true,
+        },
+      },
+    );
+    expect(missingSelfHostedModelsRes.status()).toBe(404);
+    expect(await missingSelfHostedModelsRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    outcomes.push({
+      id: "ADD-SEC-01",
+      status: "PASS",
+      detail:
+        "Verified 400 INVALID_REQUEST validation and 404 LOCAL_COMPUTER_NOT_FOUND envelopes across custom/{search,probe,download}, local-import/{discover,import,relink,roots}, static-metrics, kit-update/actions, and self_hosted model-source/models.",
+    });
+  });
+
   await test.step("MOD-VOICE-01 & MOD-VOICE-05: Voice models live exclusively in Settings Voice and respect LINGER_LOCAL_SPEECH", async () => {
     await page.goto(`/t/${tenantId}/settings/models`);
     await expect(
@@ -364,7 +571,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
         outcomes,
         verifiedUnreachable: [
           "SETUP-01..SETUP-12 (requires packaged Electron Desktop app and isolated LINGER_HOME; run verify-models-setup-live.mjs)",
-          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04 (requires online enrolled Local Computer >= 0.75.0 with GPU/Metal and localmodels kit 0.2.10rc6; run verify-models-setup-live.mjs)",
+          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-HOST-01..03, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04, ADD-HUB-01..07, ADD-LOCAL-01..06, ADD-SEC-02 (requires online enrolled Local Computer >= 0.83.0 with GPU/Metal, custom/local-import capabilities, and localmodels kit 0.2.10rc6; run verify-models-setup-live.mjs)",
         ],
       },
       null,
