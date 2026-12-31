@@ -1280,6 +1280,46 @@ describe("Model context window", () => {
   const runtimeModels = (computerId: string, runtimeType: string) =>
     catalogs[computerId]?.[runtimeType] ?? [];
 
+  it("does not treat a managed Pi standby nominal cap as executable background context", async () => {
+    const placement: ModelPlacement = {
+      ...alice,
+      runtimeType: "pi",
+      model: "localmodels-library/qwen3",
+    };
+    let loaded = false;
+    const { modelCall, invokeModel } = setup({
+      placements: [placement],
+      ready: (_computer, runtime) => runtime === "pi",
+      runtimeModels: () => [
+        {
+          id: "localmodels-library/qwen3",
+          runtimeModel: "localmodels-library/qwen3",
+          isDefault: true,
+          contextWindow: loaded ? 65_536 : 131_072,
+          backgroundReady: loaded,
+        },
+      ],
+    });
+    await expect(modelCall.contextWindow!({ placement })).resolves.toBe(
+      131_072,
+    );
+    await expect(
+      modelCall.contextWindow!({ placement }, undefined, {
+        requireBackgroundReady: true,
+      }),
+    ).rejects.toMatchObject({
+      kind: "computer_offline",
+      message: `${COMPUTER_OFFLINE_MESSAGE}: Local model is not loaded for background work`,
+    });
+    loaded = true;
+    await expect(
+      modelCall.contextWindow!({ placement }, undefined, {
+        requireBackgroundReady: true,
+      }),
+    ).resolves.toBe(65_536);
+    expect(invokeModel).not.toHaveBeenCalled();
+  });
+
   it("is the window of the default model on the Runtime the calls run on", async () => {
     const { modelCall } = setup({ runtimeModels });
     await expect(

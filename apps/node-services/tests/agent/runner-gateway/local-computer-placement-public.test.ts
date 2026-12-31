@@ -1998,6 +1998,7 @@ describe("RunnerGateway", () => {
       makeSnapshot("loaded", 16_384),
     );
     expect(loadedDegraded.pi[0]?.contextWindow).toBe(16_384);
+    expect(loadedDegraded.pi[0]?.backgroundReady).toBe(true);
     expect(loadedDegraded.codex[0]?.contextWindow).toBe(128_000);
 
     const idleRestored = runtimeModelCatalogForComputer(
@@ -2006,6 +2007,7 @@ describe("RunnerGateway", () => {
       makeSnapshot("idle"),
     );
     expect(idleRestored.pi[0]?.contextWindow).toBe(131_072);
+    expect(idleRestored.pi[0]?.backgroundReady).toBe(false);
 
     const loadedWithoutPosture = runtimeModelCatalogForComputer(
       helloWithPi(65_536),
@@ -2013,6 +2015,7 @@ describe("RunnerGateway", () => {
       makeSnapshot("loaded"),
     );
     expect(loadedWithoutPosture.pi[0]?.contextWindow).toBe(65_536);
+    expect(loadedWithoutPosture.pi[0]?.backgroundReady).toBe(true);
 
     // Mixed legacy-prefix hello ID vs direct-Pi snapshot pi_model still overlays
     // live effective_posture context windows.

@@ -1016,6 +1016,9 @@ describe("Agent memory sized to the model's context window", () => {
       expect(f.contextWindow.mock.calls[0]![0]).toEqual({
         placement: extractions[0]!.placement,
       });
+      expect(f.contextWindow.mock.calls[0]![2]).toEqual({
+        requireBackgroundReady: true,
+      });
     } finally {
       await f.coordinator.close();
     }
@@ -2278,6 +2281,307 @@ describe("Agent memory sized to the model's context window", () => {
       );
       expect(f.documents.get("A")!.pending).toBeUndefined();
       expect(f.documents.get("A")!.memory).toContain("lantern-482");
+    } finally {
+      await f.coordinator.close();
+    }
+  });
+  it.each([24_576, 49_152, 65_536, undefined])(
+    "reopens exhausted same-target consolidation only when persisted cap %s is lower",
+    async (priorLimit) => {
+      const f = fixture({ contextWindow: () => 131_072 });
+      f.documents.set("A", {
+        revision: 3,
+        summary: "",
+        memory: "",
+        sessions: {
+          ["a".repeat(64)]: {
+            context_key: encodeExecutionContextRef({
+              kind: "meta",
+              agentId: "A",
+              roomId: "room-A",
+            }),
+            thread_id: "thread-A",
+            through: 1,
+            updated_revision: 3,
+            summary: "Discussed lantern-482",
+            raw_memory: "Remember lantern-482",
+          },
+        },
+        cursors: {},
+        pending: {
+          stage: "consolidate",
+          prompt: JSON.stringify({
+            previous: { summary: "", memory: "" },
+            memory_sections: [],
+            extractions: [],
+            max_memory_bytes: priorLimit,
+          }),
+          attempt: 3,
+          target: JSON.stringify(["computer-1", "codex", ""]),
+        },
+      });
+      try {
+        await f.coordinator.wake("A");
+        if (priorLimit !== undefined && priorLimit < 49_152) {
+          expect(f.logger.log).toHaveBeenCalledWith(
+            "info",
+            "agent_memory.pending_reset",
+            expect.objectContaining({ reason: "memory_limit_increased" }),
+          );
+          expect(
+            f.respond.mock.calls.some(
+              ([request]) =>
+                stageOf(request) === "consolidate" &&
+                JSON.parse(request.input).max_memory_bytes === 49_152,
+            ),
+          ).toBe(true);
+          expect(f.documents.get("A")!.pending).toBeUndefined();
+          expect(f.documents.get("A")!.memory).toContain("lantern-482");
+        } else {
+          expect(f.documents.get("A")!.pending?.attempt).toBe(3);
+          expect(f.respond).not.toHaveBeenCalled();
+        }
+      } finally {
+        await f.coordinator.close();
+      }
+    },
+  );
+
+  it("keeps exhausted local Pi retries when the nominal standby cap is not executable", async () => {
+    let contextWindow = 131_072;
+    const f = fixture({
+      contextWindow: () => contextWindow,
+      ghostRuntime: {
+        type: "local",
+        placement: { ...OWNER, computerId: "computer-1", runtimeType: "pi" },
+      },
+    });
+    const pending = {
+      stage: "consolidate" as const,
+      prompt: JSON.stringify({
+        previous: { summary: "", memory: "" },
+        memory_sections: [],
+        extractions: [],
+        max_memory_bytes: 24_576,
+      }),
+      attempt: 3,
+      target: JSON.stringify(["computer-1", "pi", ""]),
+    };
+    f.documents.set("A", {
+      revision: 3,
+      summary: "",
+      memory: "",
+      sessions: {
+        ["a".repeat(64)]: {
+          context_key: encodeExecutionContextRef({
+            kind: "meta",
+            agentId: "A",
+            roomId: "room-A",
+          }),
+          thread_id: "thread-A",
+          through: 1,
+          summary: "Discussed lantern-482",
+          raw_memory: "Remember lantern-482",
+          updated_revision: 3,
+        },
+      },
+      cursors: {},
+      pending,
+    });
+    try {
+      for (let cycle = 0; cycle < 2; cycle++) {
+        contextWindow = 131_072;
+        f.respond.mockRejectedValue(
+          new ModelCallError("computer_offline", "standby"),
+        );
+        await f.coordinator.wake("A");
+        expect(f.documents.get("A")!.pending).toEqual(pending);
+        const calls = f.respond.mock.calls.length;
+        f.advance(60 * 60_000);
+        contextWindow = 65_536;
+        f.respond.mockRejectedValue(
+          new ModelCallError("invalid_output", "degraded"),
+        );
+        await f.coordinator.wake("A");
+        expect(f.respond).toHaveBeenCalledTimes(calls);
+        expect(f.documents.get("A")!.pending).toEqual(pending);
+        f.advance(60 * 60_000);
+      }
+    } finally {
+      await f.coordinator.close();
+    }
+  });
+
+  it("retains the highest attempted cap when later retries use a degraded window", async () => {
+    let contextWindow = 131_072;
+    const f = fixture({ contextWindow: () => contextWindow });
+    f.documents.set("A", {
+      revision: 3,
+      summary: "",
+      memory: "",
+      sessions: {},
+      cursors: {},
+      pending: {
+        stage: "consolidate",
+        prompt: JSON.stringify({
+          previous: { summary: "", memory: "" },
+          memory_sections: [],
+          extractions: [],
+          max_memory_bytes: 24_576,
+        }),
+        attempt: 3,
+        target: JSON.stringify(["computer-1", "codex", ""]),
+      },
+    });
+    f.respond.mockRejectedValue(
+      new ModelCallError("invalid_output", "fixture"),
+    );
+    try {
+      // The actual larger-cap failure opens a bounded new retry budget.
+      await f.coordinator.wake("A");
+      expect(f.documents.get("A")!.pending?.attempt).toBe(1);
+      expect(
+        JSON.parse(f.respond.mock.calls[0]![0].input).max_memory_bytes,
+      ).toBe(49_152);
+      expect(
+        JSON.parse(f.documents.get("A")!.pending!.prompt).max_memory_bytes,
+      ).toBe(49_152);
+      contextWindow = 65_536;
+      f.advance(60 * 60_000);
+      await f.coordinator.wake("A");
+      expect(
+        JSON.parse(f.documents.get("A")!.pending!.prompt).max_memory_bytes,
+      ).toBe(49_152);
+      expect(f.documents.get("A")!.pending?.attempt).toBe(2);
+      expect(
+        JSON.parse(f.respond.mock.calls.at(-1)![0].input).max_memory_bytes,
+      ).toBe(24_576);
+      f.advance(60 * 60_000);
+      await f.coordinator.wake("A");
+      expect(f.documents.get("A")!.pending?.attempt).toBe(3);
+      const calls = f.respond.mock.calls.length;
+      contextWindow = 131_072;
+      f.advance(60 * 60_000);
+      await f.coordinator.wake("A");
+      expect(f.respond).toHaveBeenCalledTimes(calls);
+    } finally {
+      await f.coordinator.close();
+    }
+  });
+
+  it("shrinks oversized prompts in larger-cap recovery and eventually exhausts retries", async () => {
+    const f = fixture({
+      contextWindow: () => 131_072,
+      canReadHistory: () => false,
+    });
+    const sessionKey = "e".repeat(64);
+    const rawMemory = Array.from(
+      { length: 24 },
+      (_, index) => `fact-${index} ${"x".repeat(500)}`,
+    ).join("\n\n");
+    const pending = {
+      stage: "consolidate" as const,
+      prompt: JSON.stringify({
+        previous: { summary: "", memory: "" },
+        memory_sections: [],
+        extractions: [
+          {
+            key: sessionKey,
+            context_key: "source",
+            summary: "summary",
+            raw_memory: rawMemory,
+          },
+        ],
+        max_memory_bytes: 24_576,
+      }),
+      attempt: 3,
+      target: JSON.stringify(["computer-1", "codex", ""]),
+    };
+    f.documents.set("A", {
+      revision: 3,
+      summary: "",
+      memory: "",
+      sessions: { [sessionKey]: waitingSession(rawMemory, 3) },
+      cursors: {},
+      pending,
+    });
+    f.respond.mockRejectedValue(
+      new ModelCallError("invalid_request", "context_too_long"),
+    );
+    try {
+      await f.coordinator.wake("A");
+      expect(f.logger.log).toHaveBeenCalledWith(
+        "info",
+        "agent_memory.pending_reset",
+        expect.objectContaining({ reason: "memory_limit_increased" }),
+      );
+      expect(f.logger.log).toHaveBeenCalledWith(
+        "warn",
+        "agent_memory.batch_shrunk",
+        expect.objectContaining({ reason: "invalid_request" }),
+      );
+      for (let i = 0; i < 12; i++) {
+        f.advance(60 * 60_000);
+        await f.coordinator.wake("A");
+      }
+      const calls = f.respond.mock.calls.length;
+      const first = Buffer.byteLength(
+        f.respond.mock.calls[0]![0].input,
+        "utf8",
+      );
+      expect(
+        f.respond.mock.calls
+          .slice(1)
+          .some(
+            ([request]) => Buffer.byteLength(request.input, "utf8") < first,
+          ),
+      ).toBe(true);
+      expect(f.documents.get("A")!.pending?.attempt).toBe(3);
+      f.advance(60 * 60_000);
+      await f.coordinator.wake("A");
+      expect(f.respond).toHaveBeenCalledTimes(calls);
+      expect(f.documents.get("A")!.sessions[sessionKey]!.raw_memory).toBe(
+        rawMemory,
+      );
+    } finally {
+      await f.coordinator.close();
+    }
+  });
+
+  it("records the actual attempted cap and does not reopen an unchanged exhausted stage repeatedly", async () => {
+    const f = fixture({ contextWindow: () => 131_072 });
+    f.documents.set("A", {
+      revision: 3,
+      summary: "",
+      memory: "",
+      sessions: {},
+      cursors: {},
+      pending: {
+        stage: "consolidate",
+        prompt: JSON.stringify({
+          previous: { summary: "", memory: "" },
+          memory_sections: [],
+          extractions: [],
+          max_memory_bytes: 24_576,
+        }),
+        attempt: 2,
+        target: JSON.stringify(["computer-1", "codex", ""]),
+      },
+    });
+    f.respond.mockRejectedValue(
+      new ModelCallError("invalid_output", "fixture rejection"),
+    );
+    try {
+      await f.coordinator.wake("A");
+      const pending = f.documents.get("A")!.pending!;
+      expect(pending.attempt).toBe(3);
+      expect(JSON.parse(pending.prompt).max_memory_bytes).toBe(49_152);
+      const calls = f.respond.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      f.advance(60 * 60_000);
+      await f.coordinator.wake("A");
+      expect(f.respond).toHaveBeenCalledTimes(calls);
+      expect(f.documents.get("A")!.pending?.attempt).toBe(3);
     } finally {
       await f.coordinator.close();
     }

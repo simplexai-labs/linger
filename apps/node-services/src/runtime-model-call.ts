@@ -263,10 +263,12 @@ export interface ModelCall {
   ): Promise<T>;
   /** The context window in tokens of the model the target's calls run on,
    * as its Computer reports it; undefined when unknown. Rejects with
-   * computer_offline while that Computer is offline. */
+   * computer_offline while that Computer is offline, or for a known unloaded
+   * local model when background readiness is required. */
   contextWindow?(
     target: ModelTarget,
     signal?: AbortSignal,
+    options?: { readonly requireBackgroundReady?: boolean },
   ): Promise<number | undefined>;
 }
 
@@ -381,6 +383,8 @@ export interface RuntimeModelInfo {
   readonly runtimeModel?: string;
   /** Context length in tokens; undefined when unknown. */
   readonly contextWindow?: number;
+  /** Known managed model readiness: false means a background call cannot wake it. */
+  readonly backgroundReady?: boolean;
   /** The model the Runtime runs when none is selected. */
   readonly isDefault?: boolean;
   /** Allowed reasoning efforts the model advertises; undefined when unknown. */
@@ -876,7 +880,7 @@ export function createRuntimeModelCall(
         ),
       ),
     chain: (spec, body) => runModelChain(state, spec, body),
-    contextWindow: async (target, signal) => {
+    contextWindow: async (target, signal, contextOptions) => {
       let placement: ModelPlacement;
       try {
         ({ placement } = await resolvePlacement(
@@ -897,6 +901,14 @@ export function createRuntimeModelCall(
       // Computer is back, so an offline Computer fails it now.
       if (offline)
         throw new ModelCallError("computer_offline", COMPUTER_OFFLINE_MESSAGE);
+      if (
+        contextOptions?.requireBackgroundReady &&
+        model?.backgroundReady === false
+      )
+        throw new ModelCallError(
+          "computer_offline",
+          `${COMPUTER_OFFLINE_MESSAGE}: Local model is not loaded for background work`,
+        );
       return model?.contextWindow;
     },
     close: () => closeModelCall(state),

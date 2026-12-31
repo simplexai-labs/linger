@@ -128,25 +128,48 @@ function bytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-/**
- * Normalizes a consolidation input so `max_memory_bytes` sits at the end with
- * the current enforced limit, covering both legacy checkpoints persisted
- * without the field and resumed checkpoints after a budget change.
- */
-function withConsolidateMemoryLimit(
+/** The request always advertises the currently enforced limit. For a failed
+ * counted attempt the checkpoint records the highest attempted limit instead,
+ * so a degraded Runtime cannot move the recovery watermark backwards. A stage
+ * that has not actually attempted a call has no attempted-limit evidence. */
+function consolidationInputs(
   prompt: string,
   memoryLimit: number,
-): string {
+  attempt: number,
+): {
+  readonly sendInput: string;
+  readonly failurePrompt: string;
+  readonly previousLimit?: number;
+} {
   try {
     const parsed: unknown = JSON.parse(prompt);
     if (isRecord(parsed)) {
-      const { max_memory_bytes: _previous, ...rest } = parsed;
-      return JSON.stringify({ ...rest, max_memory_bytes: memoryLimit });
+      const { max_memory_bytes: stored, ...rest } = parsed;
+      const previousLimit =
+        attempt > 0 &&
+        typeof stored === "number" &&
+        Number.isSafeInteger(stored) &&
+        stored > 0
+          ? stored
+          : undefined;
+      const sendInput = JSON.stringify({
+        ...rest,
+        max_memory_bytes: memoryLimit,
+      });
+      const highestLimit = Math.max(previousLimit ?? 0, memoryLimit);
+      return {
+        sendInput,
+        failurePrompt:
+          highestLimit === memoryLimit
+            ? sendInput
+            : JSON.stringify({ ...rest, max_memory_bytes: highestLimit }),
+        previousLimit,
+      };
     }
   } catch {
     // Non-JSON legacy checkpoint: leave untouched.
   }
-  return prompt;
+  return { sendInput: prompt, failurePrompt: prompt };
 }
 
 /**
@@ -719,6 +742,7 @@ export class AgentMemoryCoordinator {
         value: await this.options.modelCall.contextWindow?.(
           { placement },
           signal,
+          { requireBackgroundReady: true },
         ),
       };
       const adaptive = this.#adaptiveInputBytes.get(agentId);
@@ -1112,7 +1136,7 @@ export class AgentMemoryCoordinator {
         pending;
         pending = document.pending
       ) {
-        const attempt = pending.attempt ?? 0;
+        let attempt = pending.attempt ?? 0;
         let output: Record<string, unknown>;
         let consolidated: string;
         const { stage } = pending;
@@ -1124,10 +1148,25 @@ export class AgentMemoryCoordinator {
             : currentBudget.memory;
         const instructions = memoryInstructions(stage);
         const outputSchema = memoryOutputSchema(stage);
-        const sendInput =
+        const consolidateInput =
           stage === "consolidate"
-            ? withConsolidateMemoryLimit(pending.prompt, memoryLimit)
-            : pending.prompt;
+            ? consolidationInputs(
+                pending.prompt,
+                memoryLimit,
+                pending.target === targetKey ? attempt : 0,
+              )
+            : undefined;
+        const sendInput = consolidateInput?.sendInput ?? pending.prompt;
+        const failurePrompt = consolidateInput?.failurePrompt ?? sendInput;
+        let recoveringLargerLimit = false;
+        const logLargerLimitRecovery = (): void => {
+          if (recoveringLargerLimit)
+            this.options.logger.log("info", "agent_memory.pending_reset", {
+              agentId,
+              stage,
+              reason: "memory_limit_increased",
+            });
+        };
         const sendInputBytes = bytes(sendInput);
         // Drop and rebuild an oversized checkpoint persisted before a tighter
         // budget or model switch through the single stage builder.
@@ -1168,6 +1207,16 @@ export class AgentMemoryCoordinator {
               pending.target === undefined
                 ? "legacy_target_unknown"
                 : "runtime_changed";
+          } else if (stage === "consolidate") {
+            const previousLimit = consolidateInput?.previousLimit;
+            if (previousLimit !== undefined && memoryLimit > previousLimit) {
+              // A standby Pi model can advertise a nominal, larger window but
+              // refuse background invocation. Do not drop or reset the durable
+              // checkpoint until a real counted attempt at the larger cap.
+              // The existing checkpoint fits the larger limit already.
+              recoveringLargerLimit = true;
+              attempt = 0;
+            }
           } else if (stage === "extract" && readable && pending.thread_id) {
             try {
               const parsed = JSON.parse(pending.prompt) as {
@@ -1200,9 +1249,10 @@ export class AgentMemoryCoordinator {
             rebuildStage = stage;
             break;
           }
-          throw new Error(
-            `Memory ${pending.stage} produced no valid output in ${MAX_STAGE_ATTEMPTS} attempts`,
-          );
+          if (!recoveringLargerLimit)
+            throw new Error(
+              `Memory ${pending.stage} produced no valid output in ${MAX_STAGE_ATTEMPTS} attempts`,
+            );
         }
         // Throws what the output schema cannot express; a consolidation
         // returns the memory its edits produce.
@@ -1248,6 +1298,10 @@ export class AgentMemoryCoordinator {
             error instanceof ModelCallError &&
             error.kind === "invalid_request"
           ) {
+            // A real context-limit rejection is not a standby/availability
+            // failure. Let the normal bounded adaptive path handle it even
+            // during recovery from a previously exhausted smaller limit.
+            logLargerLimitRecovery();
             const promptBytes = sendInputBytes;
             const totalSentBytes =
               bytes(instructions) +
@@ -1315,6 +1369,9 @@ export class AgentMemoryCoordinator {
             if (
               canRebuild &&
               !builtInPass &&
+              // At the input floor, rebuilding a counted consolidation on
+              // every wake discards its attempt count without shrinking it.
+              (stage !== "consolidate" || attempt === 0) &&
               shrinkSteps < MAX_SHRINK_STEPS_PER_PASS
             ) {
               shrinkSteps += 1;
@@ -1369,6 +1426,7 @@ export class AgentMemoryCoordinator {
                 ...document,
                 pending: {
                   ...pending,
+                  prompt: failurePrompt,
                   attempt: attempt + 1,
                   target: targetKey,
                 },
@@ -1391,16 +1449,23 @@ export class AgentMemoryCoordinator {
             )
           )
             throw error;
+          logLargerLimitRecovery();
           await memory.commit(
             agentId,
             {
               ...document,
-              pending: { ...pending, attempt: attempt + 1, target: targetKey },
+              pending: {
+                ...pending,
+                prompt: failurePrompt,
+                attempt: attempt + 1,
+                target: targetKey,
+              },
             },
             signal,
           );
           throw error;
         }
+        logLargerLimitRecovery();
         shrinkSteps = 0;
         builtInPass = false;
         lastBuiltExtract = undefined;

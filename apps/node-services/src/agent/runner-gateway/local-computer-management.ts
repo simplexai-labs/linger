@@ -352,6 +352,8 @@ export type LocalReasoningEffort = string;
 export const MAX_RUNTIME_MODEL_REASONING_EFFORTS = 32;
 
 export interface LocalRuntimeModelDefinition extends LocalComputerModel {
+  /** For a known managed Pi model, whether it is already loaded for background work. */
+  readonly backgroundReady?: boolean;
   /** Exact provider model sent over the Gateway; omitted selects the host Runtime default. */
   readonly runtimeModel?: string;
 }
@@ -1221,12 +1223,14 @@ export const runtimeModelCatalogForComputer = (
         allowedReasoningEffort,
         model.default_reasoning_effort,
       );
+      const localModel =
+        runtimeType === "pi"
+          ? localModelsByPiId.get(normalizeLocalPiModel(model.id))
+          : undefined;
       const contextWindow = resolveModelContextWindow(
         runtimeType,
         model,
-        runtimeType === "pi"
-          ? localModelsByPiId.get(normalizeLocalPiModel(model.id))
-          : undefined,
+        localModel,
       );
       const explicitConcurrency =
         typeof model.concurrency === "number" &&
@@ -1241,6 +1245,9 @@ export const runtimeModelCatalogForComputer = (
         allowedReasoningEffort,
         ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(localModel
+          ? { backgroundReady: localModel.state === "loaded" }
+          : {}),
         ...(model.is_default ? { isDefault: true } : {}),
         ...(model.link ? { link: model.link } : {}),
         ...(explicitConcurrency !== undefined
