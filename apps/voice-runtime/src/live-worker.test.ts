@@ -141,7 +141,10 @@ import {
   liveDataTopic,
   liveReplyEventId,
   liveTurnId,
+  liveVisionTopic,
   LiveVoiceWorker,
+  maxVisionFrameBytes,
+  minVisionFrameIntervalMs,
   parseLiveClientEvent,
   runToolRound,
   withoutRepeat,
@@ -178,6 +181,7 @@ class FakeSession {
     this.audio.push(frame);
     this.audioMetas.push(meta);
   };
+  appendVideoFrame = vi.fn();
   setPlaybackPositionReader =
     vi.fn<NonNullable<LiveSession["setPlaybackPositionReader"]>>();
   mute = vi.fn();
@@ -6304,5 +6308,58 @@ describe("clientTools", () => {
     );
     expect(cascadedReadProps.focus?.type).toBe("string");
     expect(cascadedReadProps.focus?.description).toBeUndefined();
+  });
+
+  it("forwards valid publisher JPEG frames on linger.voice.live.vision with 800 ms throttling", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const { room, session, shutdown } = await harness();
+
+    const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02]);
+    const invalidHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const tooShort = new Uint8Array([0xff, 0xd8, 0xff]);
+    const tooLarge = new Uint8Array(maxVisionFrameBytes + 1);
+    tooLarge[0] = 0xff;
+    tooLarge[1] = 0xd8;
+
+    // Wrong participant, wrong magic, too short, and oversized frames are ignored.
+    room.emit(
+      "data",
+      validJpeg,
+      { identity: "other-participant" },
+      undefined,
+      liveVisionTopic,
+    );
+    room.emit("data", invalidHeader, publisher, undefined, liveVisionTopic);
+    room.emit("data", tooShort, publisher, undefined, liveVisionTopic);
+    room.emit("data", tooLarge, publisher, undefined, liveVisionTopic);
+    expect(session().appendVideoFrame).not.toHaveBeenCalled();
+
+    // First valid publisher JPEG is forwarded immediately.
+    room.emit("data", validJpeg, publisher, undefined, liveVisionTopic);
+    expect(session().appendVideoFrame).toHaveBeenCalledTimes(1);
+    expect(session().appendVideoFrame).toHaveBeenLastCalledWith(validJpeg, {
+      capturedAtMs: 10_000,
+    });
+
+    // A frame arriving within minVisionFrameIntervalMs (800 ms) is dropped.
+    vi.advanceTimersByTime(minVisionFrameIntervalMs - 1);
+    room.emit("data", validJpeg, publisher, undefined, liveVisionTopic);
+    expect(session().appendVideoFrame).toHaveBeenCalledTimes(1);
+
+    // Once minVisionFrameIntervalMs has elapsed, the next frame is forwarded.
+    vi.advanceTimersByTime(1);
+    const secondJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xdb, 0x03, 0x04]);
+    room.emit("data", secondJpeg, publisher, undefined, liveVisionTopic);
+    expect(session().appendVideoFrame).toHaveBeenCalledTimes(2);
+    expect(session().appendVideoFrame).toHaveBeenLastCalledWith(secondJpeg, {
+      capturedAtMs: 10_000 + minVisionFrameIntervalMs,
+    });
+
+    // Stopped worker ignores subsequent vision frames.
+    await shutdown();
+    vi.advanceTimersByTime(2_000);
+    room.emit("data", secondJpeg, publisher, undefined, liveVisionTopic);
+    expect(session().appendVideoFrame).toHaveBeenCalledTimes(2);
   });
 });

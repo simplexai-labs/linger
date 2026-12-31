@@ -27,6 +27,7 @@ func TestVoiceDispatchIsolatesOpenAIFromLegacyWorkers(t *testing.T) {
 		{PurposeChatLive, `{"provider":"cloud","live_engine":"xai"}`, "linger-live-runtime"},
 		{PurposeChatLive, `{"provider":"local","live_engine":"cascaded"}`, "linger-live-runtime"},
 		{PurposeChatLive, `{"provider":"cloud","live_engine":"openai"}`, "linger-openai-live-runtime"},
+		{PurposeChatLive, `{"provider":"local","live_engine":"polystrata"}`, "linger-polystrata-live-runtime"},
 		{PurposeChatLive, `{"provider":"cloud","live_engine":"future"}`, ""},
 		{PurposeChatLive, "{", ""},
 	} {

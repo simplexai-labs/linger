@@ -115,4 +115,59 @@ describe("voiceModes", () => {
     });
     expect(voiceModeAvailable(legacyPolicy, "local")).toBe(false);
   });
+
+  it("prefers PolyStrata Live over cascaded Live for local source and as fallback when cloud live is unavailable", () => {
+    const localWithBoth = makePolicy({
+      active_speech_provider: "local",
+      cascaded_live_supported: true,
+      live_supported: true,
+      polystrata_live_supported: true,
+      speech_provider: "local",
+    });
+    expect(voiceModes(localWithBoth)).toEqual({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+
+    const fallbackWithoutCloud = makePolicy({
+      active_speech_provider: "none",
+      cascaded_live_supported: true,
+      live_supported: false,
+      polystrata_live_supported: true,
+      speech_provider: "auto",
+    });
+    expect(voiceModes(fallbackWithoutCloud)).toEqual({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+
+    // Explicit Cloud source with cloud Live still uses Cloud Live.
+    const cloudWithPolystrata = makePolicy({
+      active_speech_provider: "cloud",
+      cascaded_live_supported: true,
+      live_supported: true,
+      polystrata_live_supported: true,
+      speech_provider: "cloud",
+      openai_key: { source: "stored", can_save: true },
+    });
+    expect(voiceModes(cloudWithPolystrata)).toEqual({
+      dictation: true,
+      live: true,
+      liveEngine: "openai",
+    });
+
+    // When polystrata_live_supported is false, behavior stays identical to cascaded.
+    expect(
+      voiceModes({
+        ...localWithBoth,
+        polystrata_live_supported: false,
+      }),
+    ).toEqual({
+      dictation: true,
+      live: true,
+      liveEngine: "cascaded",
+    });
+  });
 });

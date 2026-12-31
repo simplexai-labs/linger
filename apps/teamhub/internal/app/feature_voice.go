@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,6 +67,8 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 	// key service's Enabled drives the policy, saves and the key read.
 	a.voiceMedia = media
 	a.voiceLocalASRURL = cfg.Voice.LocalASRURL
+	a.voicePolyStrataLiveURL = strings.TrimSpace(cfg.Voice.PolyStrataLiveURL)
+	a.voicePolyStrataLiveAPIKey = strings.TrimSpace(cfg.Voice.PolyStrataLiveAPIKey)
 	a.voiceLocalSpeech = media != nil && cfg.Voice.LocalSpeechEnabled
 	a.voiceKeys = voicekey.New(a.queries, checker, voicekey.Config{
 		Enabled: media != nil,

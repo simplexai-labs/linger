@@ -24,15 +24,33 @@ const live = vi.hoisted(() => ({
   failToOpen: false,
   providerReady: true,
   opened: undefined as undefined | Opened,
+  stopMediaListeners: new Set<() => void>(),
   connection: {
     voiceSessionId: "live-session",
     active: vi.fn(() => true),
     send: vi.fn(),
+    sendVisionFrame: vi.fn(async () => true),
+    onStopMedia: vi.fn((listener: () => void) => {
+      live.stopMediaListeners.add(listener);
+      return () => {
+        live.stopMediaListeners.delete(listener);
+      };
+    }),
     setSoundOff: vi.fn(),
     setMuted: vi.fn(async () => undefined),
     commit: async () => undefined,
-    close: vi.fn(async () => undefined),
+    close: vi.fn(async () => {
+      for (const listener of [...live.stopMediaListeners]) listener();
+      live.stopMediaListeners.clear();
+    }),
   },
+}));
+const screenShareMock = vi.hoisted(() => ({
+  start: vi.fn(),
+}));
+vi.mock("./live/voice-live-screen", () => ({
+  startVoiceLiveScreenShare: (options: unknown) =>
+    screenShareMock.start(options),
 }));
 vi.mock("./live/voice-live-transport", () => ({
   openVoiceLive: async (input: Opened) => {
@@ -87,7 +105,13 @@ const target = {
 };
 const prefix = { body: "", documentReferences: [], mentions: [] };
 
-function start() {
+function start(
+  modes: {
+    dictation: boolean;
+    live: boolean;
+    liveEngine?: "xai" | "openai" | "cascaded" | "polystrata";
+  } = { dictation: true, live: true },
+) {
   let session: VoiceModeSession | undefined;
   const engine = createVoiceModeSessionEngine({
     bindings: new Map(),
@@ -104,7 +128,7 @@ function start() {
     },
     publishLevel: vi.fn(),
   });
-  engine.start(target, prefix, { dictation: true, live: true });
+  engine.start(target, prefix, modes);
   return { engine, session: () => session };
 }
 
@@ -113,6 +137,7 @@ afterEach(() => {
   live.failToOpen = false;
   live.opened = undefined;
   live.providerReady = true;
+  live.stopMediaListeners.clear();
   dictation.opened = undefined;
   live.connection.active.mockReturnValue(true);
 });
@@ -400,5 +425,151 @@ describe("Voice Mode session engine live mode", () => {
     expect(session?.replySoundOff).toBe(true);
     expect(session?.muted).toBe(false);
     engine.dispose();
+  });
+
+  it("enables screen sharing only for polystrata live and stops tracks on stop, fallback, exit, and dispose", async () => {
+    const stopHandle = vi.fn();
+    let capturedOptions:
+      | {
+          sendFrame: (jpeg: Uint8Array) => boolean | Promise<boolean> | void;
+          onStateChange?: (active: boolean) => void;
+        }
+      | undefined;
+    screenShareMock.start.mockImplementation(
+      async (options: {
+        sendFrame: (jpeg: Uint8Array) => boolean | Promise<boolean> | void;
+        onStateChange?: (active: boolean) => void;
+      }) => {
+        capturedOptions = options;
+        let active = true;
+        options.onStateChange?.(true);
+        return {
+          get active() {
+            return active;
+          },
+          stop: () => {
+            if (!active) return;
+            active = false;
+            stopHandle();
+            options.onStateChange?.(false);
+          },
+        };
+      },
+    );
+
+    // Non-polystrata live engines do not advertise or start screen sharing.
+    const xai = start({ dictation: true, live: true, liveEngine: "xai" });
+    await vi.waitFor(() =>
+      expect(xai.session()?.state.status).toBe("listening"),
+    );
+    expect(xai.session()?.live?.screenShareSupported).toBeUndefined();
+    await xai.engine.setScreenSharing(true);
+    expect(screenShareMock.start).not.toHaveBeenCalled();
+    xai.engine.dispose();
+
+    // PolyStrata live advertises screenShareSupported and forwards JPEG frames.
+    const poly = start({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+    await vi.waitFor(() =>
+      expect(poly.session()?.state.status).toBe("listening"),
+    );
+    expect(poly.session()?.live).toEqual(
+      expect.objectContaining({
+        screenShareSupported: true,
+        screenSharing: false,
+      }),
+    );
+
+    await poly.engine.setScreenSharing(true);
+    expect(screenShareMock.start).toHaveBeenCalledTimes(1);
+    expect(poly.session()?.live?.screenSharing).toBe(true);
+
+    const frame = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    expect(await capturedOptions!.sendFrame(frame)).toBe(true);
+    expect(live.connection.sendVisionFrame).toHaveBeenCalledWith(frame);
+
+    // Falling back to dictation stops screen sharing immediately.
+    live.opened!.fail(new Error("polystrata_disconnected"));
+    await vi.waitFor(() => expect(dictation.open).toHaveBeenCalledOnce());
+    expect(stopHandle).toHaveBeenCalledTimes(1);
+    expect(capturedOptions!.sendFrame(frame)).toBe(false);
+    expect(poly.session()?.live).toBeUndefined();
+    poly.engine.dispose();
+
+    // Exiting Voice Mode stops screen sharing synchronously before shutdown completes.
+    const polyExit = start({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+    await vi.waitFor(() =>
+      expect(polyExit.session()?.state.status).toBe("listening"),
+    );
+    await polyExit.engine.setScreenSharing(true);
+    expect(polyExit.session()?.live?.screenSharing).toBe(true);
+    const exiting = polyExit.engine.exit();
+    expect(stopHandle).toHaveBeenCalledTimes(2);
+    await exiting;
+
+    // Disposing while an OS picker is still pending immediately stops the late stream.
+    let resolvePicker!: (share: { active: boolean; stop: () => void }) => void;
+    const lateStop = vi.fn();
+    screenShareMock.start.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        }),
+    );
+    const polyDispose = start({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+    await vi.waitFor(() =>
+      expect(polyDispose.session()?.state.status).toBe("listening"),
+    );
+    const pendingShare = polyDispose.engine.setScreenSharing(true);
+    polyDispose.engine.dispose();
+    resolvePicker({ active: true, stop: lateStop });
+    await pendingShare;
+    expect(lateStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats cross-realm NotAllowedError and AbortError picker cancellations silently while rethrowing other capture errors", async () => {
+    const poly = start({
+      dictation: true,
+      live: true,
+      liveEngine: "polystrata",
+    });
+    await vi.waitFor(() =>
+      expect(poly.session()?.state.status).toBe("listening"),
+    );
+
+    screenShareMock.start.mockRejectedValueOnce({
+      name: "NotAllowedError",
+      message: "Permission denied",
+    });
+    await expect(poly.engine.setScreenSharing(true)).resolves.toBeUndefined();
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    screenShareMock.start.mockRejectedValueOnce({
+      name: "AbortError",
+      message: "User cancelled",
+    });
+    await expect(poly.engine.setScreenSharing(true)).resolves.toBeUndefined();
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    const unreadable = {
+      name: "NotReadableError",
+      message: "Could not start video source",
+    };
+    screenShareMock.start.mockRejectedValueOnce(unreadable);
+    await expect(poly.engine.setScreenSharing(true)).rejects.toBe(unreadable);
+    expect(poly.session()?.live?.screenSharing).toBe(false);
+
+    poly.engine.dispose();
   });
 });

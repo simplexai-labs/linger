@@ -39,9 +39,44 @@ const pip = vi.hoisted(() => ({
   close: vi.fn(),
   open: vi.fn(async () => undefined),
 }));
+const liveTransport = vi.hoisted(() => ({
+  open: vi.fn(),
+  sendVisionFrame: vi.fn(async () => true),
+}));
+const screenShare = vi.hoisted(() => ({
+  start: vi.fn(),
+}));
 vi.mock("./voice-pip", () => ({
   closeVoicePip: pip.close,
   openVoicePip: pip.open,
+}));
+vi.mock("./live/voice-live-screen", () => ({
+  startVoiceLiveScreenShare: (options: unknown) => screenShare.start(options),
+}));
+vi.mock("./live/voice-live-transport", () => ({
+  openVoiceLive: async (input: {
+    liveEngine?: string;
+    microphone?: (microphone: VoiceModeMicrophone | undefined) => void;
+    channel?: (connection: unknown) => void;
+    providerReady?: (ready: boolean) => void;
+  }) => {
+    await liveTransport.open(input);
+    const connection = {
+      voiceSessionId: "live-session",
+      active: () => true,
+      send: vi.fn(),
+      sendVisionFrame: liveTransport.sendVisionFrame,
+      onStopMedia: () => () => undefined,
+      setSoundOff: vi.fn(),
+      setMuted: transport.setMuted,
+      commit: transport.commit,
+      close: transport.close,
+    };
+    input.microphone?.({ setMuted: transport.setMuted });
+    input.channel?.(connection);
+    input.providerReady?.(true);
+    return connection;
+  },
 }));
 vi.mock("./voice-mode-transport", () => ({
   openVoiceMode: async (input: {
@@ -1140,5 +1175,237 @@ describe("Voice Mode without a voice key", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
     await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
     expect(onVoiceModeStart).toHaveBeenCalledOnce();
+  });
+
+  it("shows the PolyStrata hint and exposes screen sharing only for PolyStrata live sessions", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        active_speech_provider: "local" as const,
+        cascaded_live_supported: true,
+        live_supported: true,
+        polystrata_live_supported: true,
+        speech_provider: "local" as const,
+        voice_available: true,
+        voice_media_supported: true,
+      }),
+    );
+    const stopShare = vi.fn();
+    screenShare.start.mockImplementationOnce(
+      async (options: { onStateChange?: (active: boolean) => void }) => {
+        let active = true;
+        options.onStateChange?.(true);
+        return {
+          get active() {
+            return active;
+          },
+          stop: () => {
+            if (!active) return;
+            active = false;
+            stopShare();
+            options.onStateChange?.(false);
+          },
+        };
+      },
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Voice Mode: a live local conversation with PolyStrata",
+      ),
+    );
+
+    fireEvent.click(start);
+    await waitFor(() => expect(liveTransport.open).toHaveBeenCalledOnce());
+    expect(liveTransport.open).toHaveBeenCalledWith(
+      expect.objectContaining({ liveEngine: "polystrata" }),
+    );
+
+    const shareButton = await screen.findByRole("button", {
+      name: "Share screen",
+    });
+    await waitFor(() => expect(shareButton).toBeEnabled());
+    expect(shareButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(shareButton);
+
+    const stopButton = await screen.findByRole("button", {
+      name: "Stop sharing screen",
+    });
+    expect(stopButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(stopButton);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Share screen" }),
+      ).toHaveAttribute("aria-pressed", "false"),
+    );
+    expect(stopShare).toHaveBeenCalledTimes(1);
+
+    // Failures surface an accessible alert without crashing the call.
+    screenShare.start.mockRejectedValueOnce(new Error("capture denied"));
+    fireEvent.click(screen.getByRole("button", { name: "Share screen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to share screen",
+    );
+  });
+
+  it("hides the screen sharing button for non-PolyStrata live sessions", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        active_speech_provider: "local" as const,
+        cascaded_live_supported: true,
+        live_supported: false,
+        speech_provider: "local" as const,
+        voice_available: true,
+        voice_media_supported: true,
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start Voice Mode" }),
+    );
+    await waitFor(() => expect(liveTransport.open).toHaveBeenCalledOnce());
+    expect(liveTransport.open).toHaveBeenCalledWith(
+      expect.objectContaining({ liveEngine: "cascaded" }),
+    );
+    expect(screen.queryByRole("button", { name: "Share screen" })).toBeNull();
+  });
+
+  it("disables the Share screen button while connecting or closing and enables it once the microphone is active", async () => {
+    let resolveOpen!: () => void;
+    liveTransport.open.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    let releaseClose!: () => void;
+    transport.close.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseClose = resolve;
+        }),
+    );
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        active_speech_provider: "local" as const,
+        cascaded_live_supported: true,
+        live_supported: true,
+        polystrata_live_supported: true,
+        speech_provider: "local" as const,
+        voice_available: true,
+        voice_media_supported: true,
+      }),
+    );
+
+    const onChange = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={onChange}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Voice Mode: a live local conversation with PolyStrata",
+      ),
+    );
+    fireEvent.click(start);
+    await waitFor(() => expect(liveTransport.open).toHaveBeenCalledOnce());
+
+    const shareButton = await screen.findByRole("button", {
+      name: "Share screen",
+    });
+    expect(shareButton).toBeDisabled();
+
+    await act(async () => resolveOpen());
+    await waitFor(() =>
+      expect(onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          status: "listening",
+          microphoneActive: true,
+        }),
+      ),
+    );
+    expect(shareButton).toBeEnabled();
+
+    // Entering the closing state disables the Share screen button alongside Mute and Exit.
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await waitFor(() => expect(transport.close).toHaveBeenCalledOnce());
+    expect(shareButton).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Exit Voice Mode" }),
+    ).toBeDisabled();
+
+    await act(async () => releaseClose());
   });
 });

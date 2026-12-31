@@ -40,8 +40,10 @@ import {
 } from "./voice-live-audio-stats";
 import { getLanguage, subscribeToLanguage, translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "../voice-session.messages";
+import { isValidVisionJpeg, voiceLiveVisionTopic } from "./voice-live-screen";
 
 export const voiceLiveTopic = "linger.voice.live";
+export { voiceLiveVisionTopic };
 export const voiceLiveReplyTrack = "linger-live-reply";
 /** The browser's own identity; never a source of replies or events. */
 const publisherPrefix = "publisher-";
@@ -53,6 +55,13 @@ export type VoiceLiveConnection = VoiceModeConnection & {
   /** False once the session failed, is closing, or the Human left. */
   active(): boolean;
   send(event: TeamHubVoiceLiveClientEvent): void;
+  /**
+   * Sends a single JPEG screen frame over the vision DataChannel.
+   * Resolves `true` only when `publishData` succeeds, or `false` if dropped or failed.
+   */
+  sendVisionFrame(jpeg: Uint8Array): Promise<boolean>;
+  /** Registers a cleanup hook run immediately when media stops or closes. */
+  onStopMedia?(listener: () => void): () => void;
   /** Silences the reply speaker only; the microphone is unaffected. */
   setSoundOff(soundOff: boolean): void;
 };
@@ -66,7 +75,7 @@ export type VoiceLiveConnection = VoiceModeConnection & {
 export async function openVoiceLive(input: {
   client: TeamHubClient;
   roomId: string;
-  liveEngine?: "xai" | "openai" | "cascaded";
+  liveEngine?: "xai" | "openai" | "cascaded" | "polystrata";
   acquireMicrophone: () => Promise<() => Promise<void>>;
   deviceId?: string;
   /** Transcripts, in the dictation event shape the controller queues. */
@@ -113,12 +122,23 @@ export async function openVoiceLive(input: {
   let activity = false;
   let turns = 0;
   let runtimeIdentity: string | undefined;
+  let visionSendInFlight = false;
+  const stopMediaListeners = new Set<() => void>();
   const live = () => !closed && !stopping && !signal.aborted;
   const failed = (error: unknown) => {
     if (live()) input.fail(error);
   };
   // Leaving stops what the Human hears and says at once.
   const stopMedia = () => {
+    visionSendInFlight = false;
+    for (const listener of stopMediaListeners) {
+      try {
+        listener();
+      } catch {
+        // Best-effort cleanup for attached media producers such as screen share.
+      }
+    }
+    stopMediaListeners.clear();
     meter?.();
     meter = undefined;
     track?.stop();
@@ -339,6 +359,46 @@ export async function openVoiceLive(input: {
             topic: voiceLiveTopic,
           })
           .catch(() => undefined);
+      },
+      sendVisionFrame(jpeg) {
+        if (!live() || visionSendInFlight || !isValidVisionJpeg(jpeg)) {
+          return Promise.resolve(false);
+        }
+        visionSendInFlight = true;
+        const payload =
+          jpeg.buffer instanceof ArrayBuffer
+            ? new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength)
+            : Uint8Array.from(jpeg);
+        try {
+          return Promise.resolve(
+            media.localParticipant.publishData(payload, {
+              reliable: true,
+              topic: voiceLiveVisionTopic,
+            }),
+          ).then(
+            () => {
+              visionSendInFlight = false;
+              return true;
+            },
+            () => {
+              visionSendInFlight = false;
+              return false;
+            },
+          );
+        } catch {
+          visionSendInFlight = false;
+          return Promise.resolve(false);
+        }
+      },
+      onStopMedia(listener) {
+        if (!live()) {
+          listener();
+          return () => undefined;
+        }
+        stopMediaListeners.add(listener);
+        return () => {
+          stopMediaListeners.delete(listener);
+        };
       },
       setSoundOff(next) {
         soundOff = next;

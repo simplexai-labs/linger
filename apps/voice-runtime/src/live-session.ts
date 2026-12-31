@@ -29,6 +29,12 @@ export function outputStatus(output: string) {
   }
 }
 
+export interface LiveVideoFrameMeta {
+  readonly width?: number;
+  readonly height?: number;
+  readonly capturedAtMs?: number;
+}
+
 export interface LiveSetup {
   instructions: string;
   tools: LiveTool[];
@@ -37,7 +43,7 @@ export interface LiveSetup {
   ownerActorId?: string;
   agentActorId?: string;
   agentName?: string;
-  liveEngine?: "xai" | "openai" | "cascaded";
+  liveEngine?: "xai" | "openai" | "cascaded" | "polystrata";
   interfaceLanguage?: () => string | undefined;
 }
 
@@ -130,6 +136,8 @@ export interface LiveSession {
     frame: Int16Array,
     meta?: LiveAudioFrameMeta,
   ): void | Promise<void>;
+  /** Forwards a single compressed JPEG screen/camera frame to a multimodal engine. */
+  appendVideoFrame?(jpeg: Uint8Array, meta?: LiveVideoFrameMeta): void;
   mute(): void;
   unmute(): void;
   /** Drop old output immediately. Local speech waits for provider onset before editing the conversation. */

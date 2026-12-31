@@ -28,6 +28,7 @@ import { LocalInferenceEotDetector } from "./turn-controller.js";
 import { SileroSpeechActivityDetector } from "./voice-activity.js";
 import { XaiLiveSession } from "./xai-live.js";
 import { OpenAILiveSession } from "./openai-live.js";
+import { PolystrataLiveSession } from "./polystrata-live.js";
 
 // Local batch-segment ASR timing for Live mode: close segments after a 280 ms
 // pause so local ASR begins decoding early, start partials with adaptive
@@ -289,6 +290,22 @@ export default defineAgent({
           OpenAILiveSession.open({
             apiKey: config.openaiLiveApiKey,
             proxy: config.providerProxy,
+            setup,
+          }),
+        { startedAt: Date.now() },
+      ).run(ctx);
+      return;
+    }
+    if (speech?.liveEngine === "polystrata") {
+      if (!config.polystrataLiveUrl)
+        throw new Error("PolyStrata Live requires VOICE_POLYSTRATA_LIVE_URL");
+      const polystrataUrl = config.polystrataLiveUrl;
+      await new LiveVoiceWorker(
+        client,
+        (setup) =>
+          PolystrataLiveSession.open({
+            url: polystrataUrl,
+            apiKey: config.polystrataApiKey,
             setup,
           }),
         { startedAt: Date.now() },

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
@@ -121,6 +122,14 @@ func (a *App) getVoiceProviderKeys(c *gin.Context) {
 		if a.voiceLocalASRURL != "" {
 			url := a.voiceLocalASRURL
 			keys.LocalAsrUrl = &url
+		}
+	}
+	if a.voiceMedia != nil && a.voiceKeys.Enabled() {
+		if url := strings.TrimSpace(a.voicePolyStrataLiveURL); url != "" {
+			keys.PolystrataLiveUrl = &url
+			if apiKey := strings.TrimSpace(a.voicePolyStrataLiveAPIKey); apiKey != "" {
+				keys.PolystrataLiveApiKey = &apiKey
+			}
 		}
 	}
 	c.JSON(http.StatusOK, keys)

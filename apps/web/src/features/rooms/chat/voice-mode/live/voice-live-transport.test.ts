@@ -11,6 +11,7 @@ import {
   openVoiceLive,
   voiceLiveReplyTrack,
   voiceLiveTopic,
+  voiceLiveVisionTopic,
 } from "./voice-live-transport";
 
 type Listener = (...args: unknown[]) => void;
@@ -670,5 +671,77 @@ describe("live Voice Mode transport", () => {
         value: previousMediaDevices,
       });
     }
+  });
+
+  it("opens polystrata live sessions, sends valid vision JPEGs reliably without overlap, and notifies onStopMedia on close", async () => {
+    const f = fixture();
+    const connection = await openVoiceLive({
+      ...f.options,
+      liveEngine: "polystrata",
+    });
+    expect(f.routes.createVoiceSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { purpose: "chat_live", live_engine: "polystrata" },
+      }),
+    );
+
+    const stopSpy = vi.fn();
+    connection.onStopMedia?.(stopSpy);
+
+    // Invalid payloads (non-JPEG SOI, too small, or > 60 KiB) return false and never publish.
+    expect(
+      await connection.sendVisionFrame(
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      ),
+    ).toBe(false);
+    expect(await connection.sendVisionFrame(new Uint8Array([0xff, 0xd8]))).toBe(
+      false,
+    );
+    const oversized = new Uint8Array(60 * 1024 + 1);
+    oversized[0] = 0xff;
+    oversized[1] = 0xd8;
+    expect(await connection.sendVisionFrame(oversized)).toBe(false);
+    expect(media.publishData).not.toHaveBeenCalled();
+
+    // Non-overlapping in-flight guard resolves false for concurrent frames while a send is pending.
+    let resolveFirst!: () => void;
+    media.publishData.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveFirst = () => resolve(undefined);
+        }),
+    );
+    const frameA = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const frameB = new Uint8Array([0xff, 0xd8, 0x01, 0xd9]);
+    const firstSend = connection.sendVisionFrame(frameA);
+    expect(await connection.sendVisionFrame(frameB)).toBe(false);
+    expect(media.publishData).toHaveBeenCalledTimes(1);
+    expect(media.publishData).toHaveBeenCalledWith(frameA, {
+      reliable: true,
+      topic: voiceLiveVisionTopic,
+    });
+
+    resolveFirst();
+    expect(await firstSend).toBe(true);
+
+    // Rejected publishData resolves false and clears the in-flight guard so the next frame sends.
+    media.publishData.mockRejectedValueOnce(new Error("PublishDataError"));
+    expect(await connection.sendVisionFrame(frameB)).toBe(false);
+    expect(media.publishData).toHaveBeenCalledTimes(2);
+
+    // Subsequent frame publishes normally and resolves true.
+    expect(await connection.sendVisionFrame(frameB)).toBe(true);
+    expect(media.publishData).toHaveBeenCalledTimes(3);
+    expect(media.publishData).toHaveBeenLastCalledWith(frameB, {
+      reliable: true,
+      topic: voiceLiveVisionTopic,
+    });
+
+    await connection.close();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+
+    // Closed connections resolve false and never publish vision frames.
+    expect(await connection.sendVisionFrame(frameA)).toBe(false);
+    expect(media.publishData).toHaveBeenCalledTimes(3);
   });
 });

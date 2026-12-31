@@ -1206,6 +1206,17 @@ helperSha256`), then delegates full parallel tree verification
   each allowed `UNREACHABLE_PROBE_TIMEOUT_MS` (longer than the launch's 1 s
   fast check), so a server slowed by heavy load is not taken for a stopped
   one; a resume that fails shows the start failure page as on launch.
+  Main-session screen sharing (`session.defaultSession.setDisplayMediaRequestHandler`)
+  enforces same-origin top-level main-frame video requests (keeping display-capture
+  pre-flight off macOS microphone TCC and failing closed on subframes, cross-origin
+  callers, detached frames, or audio-only requests), reuses
+  `ArtifactScreenPickerController` with custom screen-share copy for thumbnail
+  selection, concurrency serialization, and automatic dismissal on
+  hide/close/navigation/quit (also allowing a standalone, parentless picker when
+  the main window is hidden while the floating voice window is active, and
+  dismissing that display-media picker when the floating voice window closes),
+  and re-validates the server origin and frame before returning `{ video }`
+  (never audio).
 - `src/main/voice-window.ts`: the floating voice window. Electron cannot open
   Document Picture-in-Picture windows, so the SPA opens a small native window
   with `window.open("")` under the target `linger-voice-window-<n>`

@@ -141,8 +141,10 @@ type App struct {
 	browserTakeoverSettleCard       func(context.Context, string, string, string, bool) error
 	voiceMedia                      voicemedia.Plane
 	// voiceKeys resolves the Soniox and xAI keys at each use.
-	voiceKeys        *voicekey.Service
-	voiceLocalASRURL string
+	voiceKeys                 *voicekey.Service
+	voiceLocalASRURL          string
+	voicePolyStrataLiveURL    string
+	voicePolyStrataLiveAPIKey string
 	// voiceLocalSpeech is LINGER_LOCAL_SPEECH: off, transcription is cloud
 	// Soniox alone and the local speech routes answer unavailable.
 	voiceLocalSpeech bool

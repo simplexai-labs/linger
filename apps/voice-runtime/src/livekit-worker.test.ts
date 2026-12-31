@@ -33,7 +33,7 @@ function claimEpochs() {
 }
 
 describe("VoiceTrackWorker identities", () => {
-  it("retains the selected cloud engine through LiveKit dispatch", () => {
+  it("retains the selected cloud and local engines through LiveKit dispatch", () => {
     expect(
       voiceSpeechFromMetadata(
         JSON.stringify({
@@ -42,6 +42,14 @@ describe("VoiceTrackWorker identities", () => {
         }),
       ),
     ).toMatchObject({ provider: "cloud", liveEngine: "openai" });
+    expect(
+      voiceSpeechFromMetadata(
+        JSON.stringify({
+          voice_purpose: "chat_live",
+          speech: { provider: "local", live_engine: "polystrata" },
+        }),
+      ),
+    ).toMatchObject({ provider: "local", liveEngine: "polystrata" });
   });
 
   it("rejects an unknown explicit Live engine while accepting legacy metadata", () => {

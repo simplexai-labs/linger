@@ -25,6 +25,7 @@ describe("runWorkerMain", () => {
   it.each([
     ["--live", "linger-live-runtime"],
     ["--openai-live", "linger-openai-live-runtime"],
+    ["--polystrata-live", "linger-polystrata-live-runtime"],
   ])(
     "registers %s on its own LiveKit dispatch name",
     async (flag, agentName) => {
@@ -187,6 +188,13 @@ describe("runWorkerMain", () => {
     await expect(
       runWorkerMain({
         argv: ["node", "main.js", "start", "--recorder", "--bridge"],
+        env: agentBaseEnv,
+        registerProcessHandlers: false,
+      }),
+    ).rejects.toThrow("Worker roles are exclusive");
+    await expect(
+      runWorkerMain({
+        argv: ["node", "main.js", "start", "--live", "--polystrata-live"],
         env: agentBaseEnv,
         registerProcessHandlers: false,
       }),

@@ -45,6 +45,9 @@ components:
         cascaded_live_supported:
           type: boolean
           description: Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode.
+        polystrata_live_supported:
+          type: boolean
+          description: Whether a local PolyStrata full-duplex realtime engine is configured for Voice Mode.
         live_enabled:
           type: boolean
           description: Whether this tenant may enter live voice mode.
@@ -282,10 +285,15 @@ components:
         - chat_live
     VoiceLiveEngine:
       type: string
-      enum: [xai, cascaded, openai]
+      enum: [xai, cascaded, openai, polystrata]
       x-enum-varnames:
-        [VoiceLiveEngineXai, VoiceLiveEngineCascaded, VoiceLiveEngineOpenAI]
-      description: Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
+        [
+          VoiceLiveEngineXai,
+          VoiceLiveEngineCascaded,
+          VoiceLiveEngineOpenAI,
+          VoiceLiveEnginePolyStrata,
+        ]
+      description: Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS. PolyStrata runs a local full-duplex realtime engine.
     VoiceSessionCreateRequest:
       type: object
       additionalProperties: false

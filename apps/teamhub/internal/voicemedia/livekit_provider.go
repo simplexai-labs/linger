@@ -146,8 +146,9 @@ func (p *LiveKitProvider) EnsureSession(ctx context.Context, session providerSes
 	return p.ensureAgentDispatch(ctx, session.RoomName, voiceRecorderAgentName, dispatches.AgentDispatches, metadata, participantIdentities, time.Time{})
 }
 
-// Older Live workers default unknown engines to Grok. Give GPT-Live its
-// own dispatch target so a rolling upgrade cannot route audio to xAI.
+// Older Live workers default unknown engines to Grok. Give GPT-Live and
+// PolyStrata their own dispatch targets so a rolling upgrade cannot route
+// audio to xAI.
 func voiceDispatchAgent(purpose string, speech json.RawMessage) (string, error) {
 	if purpose != PurposeChatLive {
 		return voiceRuntimeAgentName, nil
@@ -163,6 +164,8 @@ func voiceDispatchAgent(purpose string, speech json.RawMessage) (string, error) 
 		return "linger-live-runtime", nil
 	case LiveEngineOpenAI:
 		return "linger-openai-live-runtime", nil
+	case LiveEnginePolyStrata:
+		return "linger-polystrata-live-runtime", nil
 	default:
 		return "", errors.New("unknown Live dispatch engine")
 	}

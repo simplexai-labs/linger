@@ -62,6 +62,9 @@ export { createDetectorResampler } from "./voice-activity.js";
 import { liveInputRate } from "./xai-live.js";
 
 export const liveDataTopic = "linger.voice.live";
+export const liveVisionTopic = "linger.voice.live.vision";
+export const maxVisionFrameBytes = 128 * 1024;
+export const minVisionFrameIntervalMs = 800;
 export const liveReplyTrackName = "linger-live-reply";
 /** "1" while the provider session is open, "0" while it opens or reconnects. */
 export const providerReadyAttribute = "linger.voice_provider_ready";
@@ -569,6 +572,7 @@ export function sentenceEnded(text: string) {
 export class LiveVoiceWorker {
   private voiceSessionId = "";
   private audioStatsLoggedAt = -Infinity;
+  private lastVisionFrameAt = -Infinity;
   private publisherIdentity = "";
   private sessionCreatedAtMs = 0;
   private ctx!: JobContext;
@@ -764,11 +768,24 @@ export class LiveVoiceWorker {
     this.timing("entry");
     const room = ctx.room;
     room.on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
-      if (
-        topic !== liveDataTopic ||
-        participant?.identity !== this.publisherIdentity
-      )
+      if (participant?.identity !== this.publisherIdentity) return;
+      if (topic === liveVisionTopic) {
+        if (
+          this.stopped ||
+          !this.session?.appendVideoFrame ||
+          payload.byteLength < 4 ||
+          payload.byteLength > maxVisionFrameBytes ||
+          payload[0] !== 0xff ||
+          payload[1] !== 0xd8
+        )
+          return;
+        const now = Date.now();
+        if (now - this.lastVisionFrameAt < minVisionFrameIntervalMs) return;
+        this.lastVisionFrameAt = now;
+        this.session.appendVideoFrame(payload, { capturedAtMs: now });
         return;
+      }
+      if (topic !== liveDataTopic) return;
       const event = parseLiveClientEvent(payload);
       if (event) this.onClientEvent(event);
     });

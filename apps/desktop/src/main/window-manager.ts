@@ -14,8 +14,10 @@ import {
   shell,
   type BaseWindowConstructorOptions,
   type BrowserWindow,
+  type DisplayMediaRequestHandlerHandlerRequest,
   type IpcMainEvent,
   type MessageBoxOptions,
+  type Streams,
   type WebContents,
 } from "electron";
 
@@ -42,11 +44,7 @@ import {
   ArtifactPreviewViews,
   type ArtifactPreviewViewsHost,
 } from "./artifact-preview-views.js";
-import {
-  ArtifactScreenPickerController,
-  formatArtifactDisplaySourceLabels,
-} from "./artifact-screen-picker.js";
-export { formatArtifactDisplaySourceLabels };
+import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
 import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
 import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
 import { dialogMessages } from "./dialogs.messages.js";
@@ -165,6 +163,7 @@ const ERROR_SURFACE_PROBE_TIMEOUT_MS = 250;
 const ROUTE_ERROR_SURFACE_PROBE = `Boolean(document.querySelector('[data-route-error-surface], main.unreachable-stage[data-state]:not([data-state="recovered"])'))`;
 const CANVAS = "#f6f6f6";
 const COMMANDS = new Set<ShellCommand>(["minimize", "maximize", "close"]);
+const DISPLAY_MEDIA_PICKER_ID = "__display_media__";
 
 function toInt(value: number): number {
   const rounded = Math.round(value);
@@ -371,13 +370,7 @@ export class WindowManagerModule implements Module {
     this.#options = options;
     this.#screenPicker = new ArtifactScreenPickerController({
       window: () => this.#window,
-      canShow: () =>
-        Boolean(
-          !this.#quitting &&
-          this.#window &&
-          !this.#window.isDestroyed() &&
-          !this.#isWindowHidden(this.#window),
-        ),
+      canShow: () => !this.#quitting && this.#hasVisibleMainWindow(),
       strings: (filename) => {
         const t = this.#language().t;
         return {
@@ -685,6 +678,18 @@ export class WindowManagerModule implements Module {
 
   #isWindowHidden(window: BaseWindow): boolean {
     return typeof window.isVisible === "function" ? !window.isVisible() : false;
+  }
+
+  #hasVisibleMainWindow(): boolean {
+    return Boolean(
+      this.#window &&
+      !this.#window.isDestroyed() &&
+      !this.#isWindowHidden(this.#window),
+    );
+  }
+
+  #hasActiveVoiceWindow(): boolean {
+    return Boolean(this.#voiceWindow && !this.#voiceWindow.child.isDestroyed());
   }
 
   #reloadForShow(hidden: boolean): void {
@@ -1485,7 +1490,10 @@ export class WindowManagerModule implements Module {
         }
       }
       child.on("closed", () => {
-        if (this.#voiceWindow === tracked) this.#voiceWindow = undefined;
+        if (this.#voiceWindow === tracked) {
+          this.#voiceWindow = undefined;
+          this.#screenPicker.dismiss(DISPLAY_MEDIA_PICKER_ID);
+        }
       });
     });
     contents.on("will-attach-webview", (event) => event.preventDefault());
@@ -1827,15 +1835,35 @@ export class WindowManagerModule implements Module {
     const target = session.defaultSession;
     target.setPermissionRequestHandler(
       (_contents, permission, done, details) => {
+        const server = this.#serverUrl();
+        const mediaTypes =
+          "mediaTypes" in details ? details.mediaTypes : undefined;
+        // Electron <= 44 emits a `media` permission request with empty
+        // `mediaTypes` (or `display-capture`) before invoking
+        // `setDisplayMediaRequestHandler`. Keep it off microphone TCC and let
+        // the display-media handler enforce explicit user consent.
+        const isDisplayCaptureRequest =
+          ((permission === "media" &&
+            Array.isArray(mediaTypes) &&
+            mediaTypes.length === 0) ||
+            permission === "display-capture") &&
+          details.isMainFrame !== false &&
+          Boolean(
+            details.requestingUrl &&
+            server &&
+            sameOrigin(details.requestingUrl, server),
+          );
+        if (isDisplayCaptureRequest) {
+          done(true);
+          return;
+        }
         const allowed = permissionAllowed(
           permission,
           {
             requestingUrl: details.requestingUrl,
-            ...("mediaTypes" in details
-              ? { mediaTypes: details.mediaTypes ?? [] }
-              : {}),
+            ...(mediaTypes !== undefined ? { mediaTypes } : {}),
           },
-          this.#serverUrl(),
+          server,
         );
         if (!allowed) {
           done(false);
@@ -1866,6 +1894,11 @@ export class WindowManagerModule implements Module {
         return true;
       },
     );
+    if (typeof target.setDisplayMediaRequestHandler === "function") {
+      target.setDisplayMediaRequestHandler((request, callback) => {
+        void this.#handleDisplayMediaRequest(request, callback);
+      });
+    }
     // Frames in the app's own page, such as the link preview panel.
     target.webRequest.onHeadersReceived((details, done) => {
       const contents = this.#content?.webContents;
@@ -1896,6 +1929,67 @@ export class WindowManagerModule implements Module {
         contents.send(IPC.previewFrameRefused, name, details.url);
       done({});
     });
+  }
+
+  async #handleDisplayMediaRequest(
+    request: DisplayMediaRequestHandlerHandlerRequest,
+    callback: (streams: Streams | null) => void,
+  ): Promise<void> {
+    const finish = (streams: Streams): void => {
+      try {
+        callback(streams);
+      } catch {
+        // Ignore if Electron already invalidated the callback on navigation/teardown.
+      }
+    };
+    const server = this.#serverUrl();
+    const frame = request.frame;
+    if (
+      this.#quitting ||
+      !server ||
+      !frame ||
+      frame.detached ||
+      !frame.url ||
+      frame.parent != null ||
+      (frame.top != null && frame.top !== frame) ||
+      !sameOrigin(frame.url, server) ||
+      (request.securityOrigin && !sameOrigin(request.securityOrigin, server)) ||
+      request.videoRequested === false
+    ) {
+      finish({});
+      return;
+    }
+
+    const t = this.#language().t;
+    const chosen = await this.#screenPicker
+      .pick("", DISPLAY_MEDIA_PICKER_ID, {
+        title: t(dialogMessages.screenSharePickerTitle),
+        detail: t(dialogMessages.screenSharePickerDetail),
+        canShow: () =>
+          !this.#quitting &&
+          (this.#hasVisibleMainWindow() || this.#hasActiveVoiceWindow()),
+        parent: () => (this.#hasVisibleMainWindow() ? this.#window : undefined),
+      })
+      .catch((error: unknown) => {
+        this.#ctx?.log.warn("window.display_media_picker_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      });
+    const currentServer = this.#serverUrl();
+    if (
+      !chosen ||
+      this.#quitting ||
+      !currentServer ||
+      !sameOrigin(currentServer, server) ||
+      frame.detached ||
+      !frame.url ||
+      !sameOrigin(frame.url, currentServer)
+    ) {
+      finish({});
+      return;
+    }
+    finish({ video: chosen });
   }
 
   #serveApp(request: Request): Response {

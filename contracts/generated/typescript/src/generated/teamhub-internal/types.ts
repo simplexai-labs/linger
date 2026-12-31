@@ -1742,6 +1742,10 @@ export interface components {
       local_asr_enabled?: boolean;
       /** @description Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer. */
       local_asr_url?: string;
+      /** @description Optional PolyStrata full-duplex realtime WebSocket endpoint URL for native local Voice Mode. */
+      polystrata_live_url?: string;
+      /** @description Optional bearer API key for the configured PolyStrata realtime endpoint. */
+      polystrata_live_api_key?: string;
     };
     VoiceObservationReceipt: {
       event_id: components["schemas"]["VoiceId"];
@@ -1792,7 +1796,7 @@ export interface components {
        * @description Live voice backend engine selected for this session; absent means xai.
        * @enum {string}
        */
-      live_engine?: "xai" | "cascaded" | "openai";
+      live_engine?: "xai" | "cascaded" | "openai" | "polystrata";
       tenant_id?: components["schemas"]["VoiceId"];
       owner_actor_id?: components["schemas"]["VoiceId"];
       agent_actor_id?: components["schemas"]["VoiceId"];

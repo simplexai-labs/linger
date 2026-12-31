@@ -10,6 +10,7 @@ export const voiceModeMessages = defineMessages("voiceMode", {
   onInAnotherRoom: "Voice Mode is on in another Room",
   liveHint: "Voice Mode: a live conversation with Grok",
   cascadedLiveHint: "Voice Mode: a live conversation with your agent",
+  polystrataLiveHint: "Voice Mode: a live local conversation with PolyStrata",
   gptLiveHint: "Voice Mode: a live conversation with GPT-Live 1.1",
   dictationHint: "Voice Mode: sends when you finish speaking",
   cloudKeyHint: "Voice Mode: add an OpenAI, xAI or Soniox key to start",
@@ -26,6 +27,9 @@ export const voiceModeMessages = defineMessages("voiceMode", {
   unmute: "Unmute microphone",
   replySoundOn: "Turn reply sound on",
   replySoundOff: "Turn reply sound off",
+  shareScreen: "Share screen",
+  stopSharingScreen: "Stop sharing screen",
+  screenShareFailed: "Unable to share screen",
   exit: "Exit Voice Mode",
 
   // What Voice Mode is doing, read to screen readers.

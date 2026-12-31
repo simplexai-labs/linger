@@ -49,15 +49,34 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name           string
-		body           string
-		resolution     voice.SpeechResolution
-		wantStatus     int
-		wantErrorCode  string
-		wantLiveEngine string
-		wantTtsEngine  string
-		openAIKey      string
+		name              string
+		body              string
+		resolution        voice.SpeechResolution
+		wantStatus        int
+		wantErrorCode     string
+		wantLiveEngine    string
+		wantTtsEngine     string
+		openAIKey         string
+		polystrataLiveURL string
+		polystrataAPIKey  string
 	}{
+		{
+			name:              "PolyStrata dispatch works with local speech policy and no cloud keys",
+			body:              `{"purpose":"chat_live","live_engine":"polystrata"}`,
+			polystrataLiveURL: "ws://127.0.0.1:18105/v1/realtime",
+			polystrataAPIKey:  "ps-secret-token",
+			resolution: voice.SpeechResolution{
+				Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderLocal},
+				ActiveSpeechProvider: "local",
+			},
+			wantStatus:     http.StatusCreated,
+			wantLiveEngine: voicemedia.LiveEnginePolyStrata,
+		},
+		{
+			name:       "PolyStrata dispatch rejects session when VOICE_POLYSTRATA_LIVE_URL is unset",
+			body:       `{"purpose":"chat_live","live_engine":"polystrata"}`,
+			wantStatus: http.StatusServiceUnavailable,
+		},
 		{
 			name:           "OpenAI dispatch persists the selected engine without TTS",
 			body:           `{"purpose":"chat_live","live_engine":"openai"}`,
@@ -148,8 +167,10 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			plane := &recordingVoicePlane{}
 			a := &App{
-				voiceMedia: plane,
-				// Deliberately omit xAI key to prove cascaded live does not require it.
+				voiceMedia:                plane,
+				voicePolyStrataLiveURL:    tc.polystrataLiveURL,
+				voicePolyStrataLiveAPIKey: tc.polystrataAPIKey,
+				// Deliberately omit xAI key to prove cascaded and PolyStrata live do not require it.
 				voiceKeys: voicekey.New(nil, nil, voicekey.Config{
 					Enabled:     true,
 					Environment: map[voicekey.Provider]string{voicekey.Soniox: "soniox-key", voicekey.OpenAI: tc.openAIKey},
@@ -205,6 +226,13 @@ func TestVoiceSessionCreateCascadedLiveEngine(t *testing.T) {
 			if tc.wantLiveEngine == voicemedia.LiveEngineOpenAI {
 				if decoded.Provider != "cloud" || decoded.Tts != nil || strings.Contains(string(plane.created[0].SpeechConfig), tc.openAIKey) {
 					t.Fatal("expected cloud dispatch without local TTS or secrets")
+				}
+				return
+			}
+			if tc.wantLiveEngine == voicemedia.LiveEnginePolyStrata {
+				if decoded.Provider != "local" || decoded.Tts != nil ||
+					(tc.polystrataAPIKey != "" && strings.Contains(string(plane.created[0].SpeechConfig), tc.polystrataAPIKey)) {
+					t.Fatalf("expected local PolyStrata dispatch without TTS or secrets, got %s", string(plane.created[0].SpeechConfig))
 				}
 				return
 			}
@@ -400,9 +428,12 @@ func TestBuildVoiceMediaPolicyCascadedLiveSupported(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, tc.speech, noKey, tc.xai, noKey, "")
+			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, false, tc.speech, noKey, tc.xai, noKey, "")
 			if policy.CascadedLiveSupported == nil || *policy.CascadedLiveSupported != tc.wantCascadedLive {
 				t.Fatalf("CascadedLiveSupported = %v, want %t", policy.CascadedLiveSupported, tc.wantCascadedLive)
+			}
+			if policy.PolystrataLiveSupported == nil || *policy.PolystrataLiveSupported {
+				t.Fatalf("PolystrataLiveSupported = %v, want false when unconfigured", policy.PolystrataLiveSupported)
 			}
 			if policy.LiveSupported == nil || *policy.LiveSupported != tc.wantLive {
 				t.Fatalf("LiveSupported = %v, want %t", policy.LiveSupported, tc.wantLive)

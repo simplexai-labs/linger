@@ -558,7 +558,10 @@ func TestLiveEngineFromSpeechConfig(t *testing.T) {
 		{"empty defaults to xai", "", "xai"},
 		{"malformed defaults to xai", "{bad json", "xai"},
 		{"explicit xai", `{"provider":"local","live_engine":"xai"}`, "xai"},
+		{"explicit openai", `{"provider":"cloud","live_engine":"openai"}`, "openai"},
 		{"explicit cascaded", `{"provider":"local","live_engine":"cascaded"}`, "cascaded"},
+		{"explicit polystrata", `{"provider":"local","live_engine":"polystrata"}`, "polystrata"},
+		{"unknown defaults to xai", `{"provider":"local","live_engine":"future"}`, "xai"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := liveEngineFromSpeechConfig([]byte(tc.raw)); got != tc.want {

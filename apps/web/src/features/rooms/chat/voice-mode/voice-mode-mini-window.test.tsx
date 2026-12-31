@@ -62,6 +62,7 @@ const voice = vi.hoisted(() => ({
   retry: vi.fn(),
   session: undefined as VoiceModeSession | undefined,
   setMuted: vi.fn(async () => undefined),
+  setScreenSharing: vi.fn(async () => undefined),
   setSoundOff: vi.fn(),
 }));
 vi.mock("./voice-mode-session", () => ({
@@ -76,6 +77,8 @@ beforeEach(() => {
     message("a1", "2026-10-02T03:01:05.000Z", codex, "Ship the fix."),
   ];
   voice.exit.mockReset();
+  voice.setScreenSharing.mockReset();
+  voice.setScreenSharing.mockResolvedValue(undefined);
   voice.level = 0;
   voice.session = {
     closing: false,
@@ -1535,5 +1538,141 @@ describe("Voice Mode mini window", () => {
     expect(
       screen.queryByRole("button", { name: /Switch to Local Speech/ }),
     ).toBeNull();
+  });
+
+  it("renders the screen share button only when screenShareSupported is true and toggles it cleanly", async () => {
+    voice.session!.live = {
+      soundOff: false,
+      waking: false,
+      transcript: [],
+    };
+    const view = renderWindow({ conversation: false });
+    expect(
+      screen.queryByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    ).toBeNull();
+
+    voice.session!.live = {
+      soundOff: false,
+      screenShareSupported: true,
+      screenSharing: false,
+      waking: false,
+      transcript: [],
+    };
+    view.refresh();
+    const shareButton = screen.getByRole("button", {
+      name: "Share screen from the voice window",
+    });
+    expect(shareButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(shareButton);
+    expect(voice.setScreenSharing).toHaveBeenCalledWith(true);
+
+    voice.session!.live = {
+      ...voice.session!.live,
+      screenSharing: true,
+    };
+    view.refresh();
+    const stopButton = screen.getByRole("button", {
+      name: "Stop sharing screen from the voice window",
+    });
+    expect(stopButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(stopButton);
+    expect(voice.setScreenSharing).toHaveBeenCalledWith(false);
+
+    // Failures surface a concise voice notice.
+    voice.session!.live = {
+      ...voice.session!.live,
+      screenSharing: false,
+    };
+    view.refresh();
+    voice.setScreenSharing.mockRejectedValueOnce(new Error("capture failed"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    );
+    expect(
+      await screen.findByText("Unable to share screen"),
+    ).toBeInTheDocument();
+  });
+
+  it("disables starting screen share while connecting, waking, or closing, while keeping active screen share stoppable during reconnect", () => {
+    voice.session!.live = {
+      soundOff: false,
+      screenShareSupported: true,
+      screenSharing: false,
+      waking: false,
+      transcript: [],
+    };
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: false,
+      status: "connecting",
+    };
+    const view = renderWindow({ conversation: false });
+    const shareButton = screen.getByRole("button", {
+      name: "Share screen from the voice window",
+    });
+    expect(shareButton).toBeDisabled();
+
+    // Starting stays disabled while the live model is waking even if the
+    // microphone is active.
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "listening",
+    };
+    voice.session!.live = {
+      ...voice.session!.live,
+      waking: true,
+    };
+    view.refresh();
+    expect(shareButton).toBeDisabled();
+
+    // An active screen share remains stoppable while reconnecting (waking=true).
+    voice.session!.live = {
+      ...voice.session!.live,
+      screenSharing: true,
+      waking: true,
+    };
+    view.refresh();
+    const stopButton = screen.getByRole("button", {
+      name: "Stop sharing screen from the voice window",
+    });
+    expect(stopButton).toBeEnabled();
+    fireEvent.click(stopButton);
+    expect(voice.setScreenSharing).toHaveBeenCalledWith(false);
+
+    // Still disabled while closing.
+    voice.session!.live = {
+      ...voice.session!.live,
+      screenSharing: false,
+      waking: false,
+    };
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "closing",
+    };
+    view.refresh();
+    expect(
+      screen.getByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    ).toBeDisabled();
+
+    // Enabled once active, awake, and not closing.
+    voice.session!.state = {
+      ...voice.session!.state,
+      microphoneActive: true,
+      status: "listening",
+    };
+    view.refresh();
+    expect(
+      screen.getByRole("button", {
+        name: "Share screen from the voice window",
+      }),
+    ).toBeEnabled();
   });
 });

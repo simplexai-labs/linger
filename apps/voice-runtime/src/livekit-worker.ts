@@ -1434,7 +1434,7 @@ export interface VoiceTtsDispatchMetadata {
 
 export interface VoiceSpeechDispatchMetadata {
   readonly provider: "local" | "cloud";
-  readonly liveEngine?: "xai" | "openai" | "cascaded";
+  readonly liveEngine?: "xai" | "openai" | "cascaded" | "polystrata";
   readonly computerId?: string;
   readonly modelId?: string;
   readonly language?: string;
@@ -1517,7 +1517,8 @@ export function voiceSpeechFromMetadata(
     liveEngine !== undefined &&
     liveEngine !== "xai" &&
     liveEngine !== "openai" &&
-    liveEngine !== "cascaded"
+    liveEngine !== "cascaded" &&
+    liveEngine !== "polystrata"
   )
     throw new Error("Voice Runtime dispatch Live engine is invalid");
   return {

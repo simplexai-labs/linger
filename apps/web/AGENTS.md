@@ -717,6 +717,19 @@ computer` group. An absent model is downloadable unless the Computer refuses
   spoken notices on connection and language changes. Show an unplayed
   `timeout_notice` once, falling back to localizing the code for older runtimes.
   Distinguish an unstarted action from an uncertain result.
+- PolyStrata Live Voice Mode supports opt-in 1 fps live screen sharing
+  (`src/features/rooms/chat/voice-mode/live/voice-live-screen.ts`): it captures
+  video-only frames (`getDisplayMedia`, `audio: false`), skips unchanged static
+  frames between 5 s keyframes, encodes bounded JPEGs (`<= 60 KiB`, `<= 640x480`)
+  over the LiveKit `linger.voice.live.vision` DataChannel, and exposes Share
+  Screen controls only for `liveEngine === "polystrata"` in both the Room
+  composer bar (`VoiceModeControls`, disabled while `!microphoneActive` or
+  `closing`) and the floating Voice Mode window (`VoiceModeMiniWindow`,
+  disabled while `!microphoneActive`, `closing`, or `!screenSharing && waking`,
+  so `waking` gates starting only while an active share remains stoppable).
+  Screen-picker cancellations (`AbortError` / `NotAllowedError`) resolve
+  silently, and capture tracks stop immediately on stop, OS track end,
+  dictation fallback, exit, or teardown.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a

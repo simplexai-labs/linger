@@ -285,6 +285,12 @@ type VoiceConfig struct {
 	// speech transcription base URL for headless deployments without an
 	// enrolled Computer.
 	LocalASRURL string
+	// PolyStrataLiveURL is VOICE_POLYSTRATA_LIVE_URL: an optional local
+	// PolyStrata full-duplex realtime WebSocket endpoint URL for Voice Mode.
+	PolyStrataLiveURL string
+	// PolyStrataLiveAPIKey is VOICE_POLYSTRATA_API_KEY: an optional bearer
+	// API key for PolyStrataLiveURL.
+	PolyStrataLiveAPIKey string
 	// LiveKitURL is the ws(s) origin browsers dial. LiveKitAPIURL is where
 	// TeamHub calls the LiveKit API: LIVEKIT_API_URL when TeamHub reaches
 	// LiveKit at another address (the root docker-compose.yml), otherwise the
@@ -485,6 +491,8 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.Voice.XaiAPIKey, "XAI_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.OpenAILiveAPIKey, "OPENAI_LIVE_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
+	setNonemptyEnvironment(&cfg.Voice.PolyStrataLiveURL, "VOICE_POLYSTRATA_LIVE_URL")
+	setNonemptyEnvironment(&cfg.Voice.PolyStrataLiveAPIKey, "VOICE_POLYSTRATA_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_RELAY_URL"); ok {
 		trimmed := strings.TrimSpace(value)
@@ -525,6 +533,13 @@ func validate(cfg *Config) error {
 		}
 	}
 
+	cfg.Voice.PolyStrataLiveURL = strings.TrimSpace(cfg.Voice.PolyStrataLiveURL)
+	cfg.Voice.PolyStrataLiveAPIKey = strings.TrimSpace(cfg.Voice.PolyStrataLiveAPIKey)
+	if cfg.Voice.PolyStrataLiveURL != "" {
+		if err := validatePolystrataLiveURL(cfg.Voice.PolyStrataLiveURL); err != nil {
+			return err
+		}
+	}
 	liveKitURL, err := url.Parse(cfg.Voice.LiveKitURL)
 	if err != nil || liveKitURL.Host == "" || liveKitURL.User != nil || (liveKitURL.Path != "" && liveKitURL.Path != "/") || liveKitURL.RawQuery != "" || liveKitURL.Fragment != "" || (liveKitURL.Scheme != "ws" && liveKitURL.Scheme != "wss") {
 		return errors.New("LIVEKIT_URL must be an absolute ws or wss origin without credentials, path, query, or fragment")
@@ -791,4 +806,22 @@ func setNonemptyEnvironment(target *string, name string) {
 	if value := os.Getenv(name); value != "" {
 		*target = value
 	}
+}
+
+// validatePolystrataLiveURL mirrors Voice Runtime's validatePolystrataLiveUrl so
+// TeamHub never advertises PolyStrata Live for an endpoint Voice Runtime rejects.
+func validatePolystrataLiveURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(raw, "?#") {
+		return errors.New("VOICE_POLYSTRATA_LIVE_URL must be an absolute ws, wss, http, or https URL without credentials, query, or fragment")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "ws", "wss", "http", "https":
+	default:
+		return errors.New("VOICE_POLYSTRATA_LIVE_URL must be an absolute ws, wss, http, or https URL without credentials, query, or fragment")
+	}
+	if !isLoopbackHostname(strings.ToLower(parsed.Hostname())) {
+		return errors.New("VOICE_POLYSTRATA_LIVE_URL must target a loopback host (127.0.0.1, localhost, or ::1)")
+	}
+	return nil
 }
