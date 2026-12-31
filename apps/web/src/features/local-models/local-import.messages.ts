@@ -32,6 +32,10 @@ export const localImportMessages = defineMessages("localModelImport", {
   filesStayNote:
     "Files stay where they are. Linger never copies or deletes them.",
   missingFilesOfTotal: "Missing {missing} of {total} files",
+  splitWeightFiles: {
+    one: "{count} split weight",
+    other: "{count} split weights",
+  },
 
   // Empty state.
   noDiscoveredTitle: "No models found yet",
@@ -52,6 +56,8 @@ export const localImportMessages = defineMessages("localModelImport", {
   chooseFileAction: "Choose .gguf file…",
   pickerFailed:
     "Couldn't open the native file picker. Check desktop permissions and try again.",
+  pickerInvalidPath:
+    "That path isn't supported. Choose a local file or folder on this computer.",
 
   // Relink dialog.
   relinkTitle: "Relink {name}",
@@ -77,7 +83,7 @@ export const localImportMessages = defineMessages("localModelImport", {
   // Structured error codes.
   errorPathInvalid: "That path is not valid. Enter a full file or folder path.",
   errorPathForbidden:
-    "For safety, system directories and Linger's managed models directory cannot be imported.",
+    "System folders and Linger's models folder can't be imported.",
   errorPathNotFound: "No file or folder was found at that path.",
   errorDatalessCloud:
     "This file is stored in iCloud or OneDrive and has not been downloaded locally. Download it first before importing.",

@@ -12,10 +12,16 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { resetLanguageForTest } from "@/i18n/language";
+import { resetLanguageForTest, translate } from "@/i18n/language";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
+import { localImportMessages as im } from "./local-import.messages";
+import {
+  isAuxiliaryLocalImportPath,
+  localImportErrorCopy,
+  localImportPickerErrorCopy,
+} from "./local-import-queries";
 import { ModelsPage } from "./local-models-page";
 import type { LocalModelsView } from "./local-models-queries";
 import {
@@ -419,10 +425,14 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
   });
 
   it("uses native Desktop pickDirectory and pickModelFile when available and manages saved scan roots", async () => {
-    const pickDirectory = vi.fn(async () => ({
-      ok: true as const,
-      path: "/Volumes/ModelsSSD/gguf",
-    }));
+    const pickDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false as const, code: "INVALID_PATH" })
+      .mockResolvedValueOnce({ ok: true as const, path: "/denied" })
+      .mockResolvedValue({
+        ok: true as const,
+        path: "/Volumes/ModelsSSD/gguf",
+      });
     const pickModelFile = vi.fn(async () => ({
       ok: true as const,
       path: "/Volumes/ModelsSSD/custom.gguf",
@@ -455,28 +465,131 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
       path: string;
     }[] = [];
     const importCalls: unknown[] = [];
+    const baseCand = {
+      source_kind: "hf_cache",
+      source_label: "Hugging Face Cache",
+      alternate_paths: [],
+      files: [],
+      sharded: false,
+      shard_count: 1,
+      missing_shards: [],
+      mmproj_bytes: 0,
+      mmproj_candidates: [],
+      quant: "Q4_K_M",
+      memory_estimate_basis: "gguf_header",
+      memory_status: "comfortable",
+      importable: true,
+      already_managed: false,
+    };
+    const cand = (
+      id: string,
+      display_name: string,
+      p: string,
+      size: number,
+    ) => ({
+      ...baseCand,
+      candidate_id: id,
+      display_name,
+      suggested_model_id: `local-${id}:Q4_K_M`,
+      primary_path: p,
+      canonical_path: p,
+      weights_bytes: gb(size),
+      estimated_memory_bytes: gb(size),
+    });
+    let failDiscover = false;
     renderModelsPage(view, (runtime) => {
       runtime.server
         .on("POST", discoverPath, () =>
-          Response.json({
-            mode: "auto",
-            scanned_at: "2026-12-28T10:00:00Z",
-            truncated: false,
-            host: {
-              platform: "darwin",
-              arch: "arm64",
-              pool_total_bytes: gb(64),
-              pool_soft_budget_bytes: gb(44),
-              pool_hard_ceiling_bytes: gb(51),
-              gpu_supported: true,
-            },
-            sources: [],
-            candidates: [],
-            warnings: [],
-          }),
+          failDiscover
+            ? teamHubErrorResponse(502, "LOCAL_IMPORT_FAILED", "scan err")
+            : Response.json({
+                mode: "auto",
+                scanned_at: "2026-12-28T10:00:00Z",
+                truncated: false,
+                host: {
+                  platform: "darwin",
+                  arch: "arm64",
+                  pool_total_bytes: gb(64),
+                  pool_soft_budget_bytes: gb(44),
+                  pool_hard_ceiling_bytes: gb(51),
+                  gpu_supported: true,
+                },
+                sources: [],
+                candidates: [
+                  cand(
+                    "aux",
+                    "o/r / dflash-Q8",
+                    "/h/snapshots/a/MTP/dflash.gguf",
+                    3.5,
+                  ),
+                  {
+                    ...cand(
+                      "aux-managed",
+                      "o/r / mtp-managed",
+                      "/h/snapshots/a/MTP/mtp.gguf",
+                      1.2,
+                    ),
+                    already_managed: true,
+                  },
+                  cand(
+                    "main",
+                    "dealignai/Qwen4 / Qwen4-MTP-Q4_K_M",
+                    "/h/snapshots/a/Qwen4-MTP-Q4_K_M.gguf",
+                    22.1,
+                  ),
+                  {
+                    ...cand(
+                      "sharded-vl",
+                      "unsloth/Qwen4-35B-A3B-GGUF / Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002",
+                      "/h/snapshots/a/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                      32.8,
+                    ),
+                    mmproj_bytes: gb(0.8),
+                    mmproj_path: "/h/snapshots/a/mmproj-BF16.gguf",
+                    quant: "UD-Q4_K_M",
+                    shard_count: 2,
+                    sharded: true,
+                  },
+                  {
+                    ...cand(
+                      "sharded-only",
+                      "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002",
+                      "/m/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
+                      21.2,
+                    ),
+                    quant: "UD-IQ1_S",
+                    shard_count: 2,
+                    sharded: true,
+                  },
+                  {
+                    ...cand(
+                      "single-vl",
+                      "unsloth/Vision-4B-GGUF / Vision-4B-Q4_K_M",
+                      "/h/snapshots/b/Vision-4B-Q4_K_M.gguf",
+                      2.5,
+                    ),
+                    mmproj_bytes: gb(0.5),
+                    mmproj_path: "/h/snapshots/b/mmproj-F16.gguf",
+                  },
+                  {
+                    ...cand(
+                      "no-quant",
+                      "Custom Local GGUF",
+                      "/m/custom-local.gguf",
+                      6.4,
+                    ),
+                    quant: "unknown",
+                  },
+                  cand("user", "Real Model", "/u/drafts/real-Q4_K_M.gguf", 8),
+                ],
+                warnings: [],
+              }),
         )
         .on("POST", rootsPath, async ({ request }) => {
           const body = (await request.json()) as { op: string; path?: string };
+          if (body.op === "add" && body.path === "/denied") {
+            return teamHubErrorResponse(422, "LOCAL_PATH_FORBIDDEN");
+          }
           rootOps.push(body);
           if (body.op === "add" && body.path) {
             currentRoots = [
@@ -502,10 +615,94 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
     });
 
     await openFromComputerTab();
+    await screen.findByText("dealignai/Qwen4");
+    expect(document.querySelector('[data-import-candidate="aux"]')).toBeNull();
+    expect(
+      document.querySelector('[data-import-candidate="aux-managed"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-import-candidate="user"]'),
+    ).not.toBeNull();
+    const mainRow = document.querySelector(
+      '[data-import-candidate="main"]',
+    ) as HTMLElement;
+    expect(within(mainRow).getByText("dealignai/Qwen4")).toBeTruthy();
+    expect(within(mainRow).getByText("Q4_K_M · 22.1 GB")).toBeTruthy();
+    expect(mainRow.textContent).not.toContain("Qwen4-MTP-Q4_K_M.gguf");
+    expect(mainRow.textContent).not.toContain("Hugging Face Cache");
+    const mainHover = mainRow.querySelector("[title]")?.getAttribute("title");
+    expect(mainHover).toContain("/h/snapshots/a/Qwen4-MTP-Q4_K_M.gguf");
+    expect(mainHover).toContain("Hugging Face Cache");
 
-    const addFolderBtn = await screen.findByRole("button", {
-      name: "Choose folder…",
-    });
+    const shardedVlRow = document.querySelector(
+      '[data-import-candidate="sharded-vl"]',
+    ) as HTMLElement;
+    expect(
+      within(shardedVlRow).getByText("unsloth/Qwen4-35B-A3B-GGUF"),
+    ).toBeTruthy();
+    expect(within(shardedVlRow).getByText("UD-Q4_K_M · 33.6 GB")).toBeTruthy();
+    expect(shardedVlRow.textContent).not.toContain("-00001-of-00002");
+    expect(shardedVlRow.textContent).not.toContain("3 files");
+    expect(shardedVlRow.textContent).not.toContain("Hugging Face");
+    const shardedVlHover = shardedVlRow
+      .querySelector("[title]")
+      ?.getAttribute("title");
+    expect(shardedVlHover).toContain(
+      "/h/snapshots/a/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+    );
+    expect(shardedVlHover).toContain("Hugging Face Cache");
+    expect(shardedVlHover).toContain("2 split weights");
+    expect(shardedVlHover).toContain("Vision projector: mmproj-BF16.gguf");
+
+    const shardedOnlyRow = document.querySelector(
+      '[data-import-candidate="sharded-only"]',
+    ) as HTMLElement;
+    expect(shardedOnlyRow.textContent).not.toContain("-00001-of-00002");
+    expect(
+      within(shardedOnlyRow).getByText("Qwen4-35B-A3B-UD-IQ1_S"),
+    ).toBeTruthy();
+    expect(within(shardedOnlyRow).getByText("UD-IQ1_S · 21.2 GB")).toBeTruthy();
+    expect(shardedOnlyRow.textContent).not.toContain("2 split files");
+
+    const singleVlRow = document.querySelector(
+      '[data-import-candidate="single-vl"]',
+    ) as HTMLElement;
+    expect(
+      within(singleVlRow).getByText("unsloth/Vision-4B-GGUF"),
+    ).toBeTruthy();
+    expect(within(singleVlRow).getByText("Q4_K_M · 3 GB")).toBeTruthy();
+    expect(singleVlRow.textContent).not.toContain("2 files");
+    expect(
+      singleVlRow.querySelector("[title]")?.getAttribute("title"),
+    ).toContain("mmproj-F16.gguf");
+
+    const noQuantRow = document.querySelector(
+      '[data-import-candidate="no-quant"]',
+    ) as HTMLElement;
+    expect(
+      within(noQuantRow).getByText("Hugging Face Cache · 6.4 GB"),
+    ).toBeTruthy();
+
+    const addFolderBtn = screen.getByRole("button", { name: "Choose folder…" });
+    fireEvent.click(addFolderBtn);
+    await screen.findByText(translate(im.pickerInvalidPath));
+    fireEvent.click(addFolderBtn);
+    await screen.findByText(translate(im.errorPathForbidden));
+    fireEvent.click(screen.getByRole("button", { name: "Rescan" }));
+    await waitFor(() =>
+      expect(screen.queryByText(translate(im.errorPathForbidden))).toBeNull(),
+    );
+
+    failDiscover = true;
+    fireEvent.click(screen.getByRole("button", { name: "Rescan" }));
+    await screen.findByText(translate(im.errorFailed));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    failDiscover = false;
+    fireEvent.click(within(mainRow).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(screen.queryByText(translate(im.errorFailed))).toBeNull(),
+    );
+
     fireEvent.click(addFolderBtn);
 
     await waitFor(() =>
@@ -519,8 +716,8 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
       name: "Choose file…",
     });
     fireEvent.click(chooseFileBtn);
-    await waitFor(() => expect(importCalls).toHaveLength(1));
-    expect(importCalls[0]).toMatchObject({
+    await waitFor(() => expect(importCalls).toHaveLength(2));
+    expect(importCalls[1]).toMatchObject({
       primary_path: "/Volumes/ModelsSSD/custom.gguf",
       source_tool: "manual",
     });
@@ -932,5 +1129,74 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
     expect(brandFor("cand-llama")).toBe("meta");
     expect(brandFor("cand-deepseek")).toBe("deepseek");
     expect(brandFor("cand-spark")).toBe("xhtoken");
+  });
+
+  it("maps structured error codes, picker errors, and narrow auxiliary GGUF paths", () => {
+    expect([
+      localImportErrorCopy("LOCAL_PATH_FORBIDDEN", translate),
+      localImportErrorCopy("LOCAL_IMPORT_UNSUPPORTED", translate),
+      localImportErrorCopy("LOCAL_IMPORT_FAILED", translate),
+      localImportErrorCopy("UNKNOWN_CODE", translate),
+      localImportPickerErrorCopy("INVALID_PATH", translate),
+      localImportPickerErrorCopy("FAILED", translate),
+    ]).toEqual([
+      translate(im.errorPathForbidden),
+      translate(im.errorUnsupported),
+      translate(im.errorFailed),
+      translate(im.errorFailed),
+      translate(im.pickerInvalidPath),
+      translate(im.pickerFailed),
+    ]);
+    expect([
+      isAuxiliaryLocalImportPath("/m/dflash.gguf"),
+      isAuxiliaryLocalImportPath("/m/dflash2-Qwen4-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/h/snapshots/a/dflash2/Qwen4-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/dspark-DeepSeek-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/lora-adapter.gguf"),
+      isAuxiliaryLocalImportPath("/h/snapshots/a/lora/adapter-q4.gguf"),
+      isAuxiliaryLocalImportPath("/m/mtp.gguf"),
+      isAuxiliaryLocalImportPath("/m/mtp_head.gguf"),
+      isAuxiliaryLocalImportPath("/m/drafter-qwen.gguf"),
+      isAuxiliaryLocalImportPath("/m/imatrix-qwen.gguf"),
+      isAuxiliaryLocalImportPath("/m/ggml-vocab-qwen.gguf"),
+      isAuxiliaryLocalImportPath("/h/snapshots/a/MTP/dflash.gguf"),
+      isAuxiliaryLocalImportPath("C:\\x\\snapshots\\a\\drafts\\m.gguf"),
+      isAuxiliaryLocalImportPath("/h/snapshots/a/MTP/dflash.bin"),
+      isAuxiliaryLocalImportPath("/m/Eagle-7B-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/Eagle-1-Mini.Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/Eagle-X5-7B-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/Medusa-13B-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/Qwen4-35B-A3B-MTP-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath(
+        "/m/Llama-3.1-8B-Instruct-LoRA-merged-Q4_K_M.gguf",
+      ),
+      isAuxiliaryLocalImportPath("/m/Qwen2.5-7B-LoRA-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/m/Flora-7B-Q4_K_M.gguf"),
+      isAuxiliaryLocalImportPath("/u/drafts/real-model-Q4_K_M.gguf"),
+    ]).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });

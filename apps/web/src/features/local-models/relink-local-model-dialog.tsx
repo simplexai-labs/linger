@@ -17,6 +17,7 @@ import { getDesktopLocalModelsPicker } from "./desktop-local-models-storage";
 import { localImportMessages as im } from "./local-import.messages";
 import {
   localImportErrorCopy,
+  localImportPickerErrorCopy,
   missingReasonCopy,
   relinkLocalModel,
 } from "./local-import-queries";
@@ -97,7 +98,7 @@ export function RelinkLocalModelDialog({
       const picked = await desktopPicker.pickModelFile();
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
-          setErrorText(t(im.pickerFailed));
+          setErrorText(localImportPickerErrorCopy(picked.code, t));
         }
         return;
       }
@@ -114,7 +115,7 @@ export function RelinkLocalModelDialog({
       const picked = await desktopPicker.pickModelFile();
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
-          setErrorText(t(im.pickerFailed));
+          setErrorText(localImportPickerErrorCopy(picked.code, t));
         }
         return;
       }
