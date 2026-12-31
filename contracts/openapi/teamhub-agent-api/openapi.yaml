@@ -1076,6 +1076,46 @@ paths:
           $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
         default:
           $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
+  /api/agent/v1/privileged-exec-requests:
+    post:
+      tags: [Agent Business API]
+      operationId: createAgentPrivilegedExecRequest
+      summary: Post a zero-disk, command-bound privileged_exec decision card for the Agent's sponsor
+      description: >-
+        Resolves the Agent from its Bearer credential, validates the single-command
+        argv[] and working directory, freezes command_display and command_digest,
+        and posts a privileged_exec decision card. When the sponsor confirms and
+        optionally submits their OS administrator password, TeamHub dispatches the
+        bound command directly to the local computer daemon in memory only and
+        returns only redacted output and exit code to the Agent.
+      security:
+        - agentBearer: []
+      x-deadline-ms: 10000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-collaboration.yaml#/components/schemas/AgentPrivilegedExecRequestCreateRequest"
+      responses:
+        "200":
+          description: The privileged_exec card is posted and waiting for the sponsor.
+          content:
+            application/json:
+              schema:
+                $ref: "../components/agent-collaboration.yaml#/components/schemas/AgentPrivilegedExecRequestCreateResponse"
+        "400":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+        "403":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+        "409":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/Conflict"
+        "503":
+          $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
+        default:
+          $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"
   /api/agent/v1/team-md:
     post:
       tags: [Agent Business API]

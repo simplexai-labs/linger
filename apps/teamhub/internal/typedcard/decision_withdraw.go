@@ -133,7 +133,7 @@ func (s *Service) ExpireStoppedRunApprovals(ctx context.Context, runID string) e
 	rows, err := s.pool.Query(ctx, `SELECT decision.id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE msg.local_run_id=$1 AND decision.kind IN ('connector_write','browser_takeover') AND decision.status='pending'
+ WHERE msg.local_run_id=$1 AND decision.kind IN ('connector_write','browser_takeover','privileged_exec') AND decision.status='pending'
  ORDER BY decision.id`, runID)
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func (s *Service) expireStoppedRunApproval(ctx context.Context, decisionID, runI
 	err = tx.QueryRow(ctx, `SELECT decision.tenant_id, decision.room_id, decision.decider_actor_id, decision.message_id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE decision.id=$1 AND msg.local_run_id=$2 AND decision.kind IN ('connector_write','browser_takeover') AND decision.status='pending'
+ WHERE decision.id=$1 AND msg.local_run_id=$2 AND decision.kind IN ('connector_write','browser_takeover','privileged_exec') AND decision.status='pending'
  FOR UPDATE OF decision SKIP LOCKED`, decisionID, runID).Scan(&tenantID, &roomID, &deciderActorID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -188,11 +188,15 @@ func (s *Service) expireStoppedRunApproval(ctx context.Context, decisionID, runI
 }
 
 func connectorWriteDecisionRunID(ctx context.Context, tx pgx.Tx, decisionID string) (string, error) {
+	return decisionLocalRunID(ctx, tx, decisionID, DecisionKindConnectorWrite)
+}
+
+func decisionLocalRunID(ctx context.Context, tx pgx.Tx, decisionID, kind string) (string, error) {
 	var runID pgtype.Text
 	err := tx.QueryRow(ctx, `SELECT msg.local_run_id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE decision.id=$1 AND decision.kind='connector_write'`, decisionID).Scan(&runID)
+ WHERE decision.id=$1 AND decision.kind=$2`, decisionID, kind).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

@@ -626,6 +626,187 @@ components:
           type: boolean
         has_cover:
           type: boolean
+    PrivilegedExecResultSummary:
+      type: object
+      additionalProperties: false
+      description: >-
+        Redacted execution summary recorded after a privileged_exec card
+        finishes. Never contains passwords or raw unredacted secrets.
+      properties:
+        exit_code:
+          type: integer
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        output_preview:
+          type: string
+          maxLength: 2048
+    PrivilegedExecDecisionView:
+      type: object
+      additionalProperties: false
+      description: >-
+        Frozen command metadata for a zero-disk privileged_exec decision card.
+        Passwords are never persisted in this view, decisions.answer, Postgres,
+        or Room messages.
+      required:
+        - title
+        - purpose
+        - command_display
+        - argv
+        - cwd
+        - computer_id
+        - host_name
+        - platform
+        - command_digest
+        - risk_level
+        - requires_password
+        - expires_at
+        - max_attempts
+        - attempts_used
+        - exec_timeout_seconds
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        command_display:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        argv:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        cwd:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        computer_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        host_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        platform:
+          type: string
+          enum: [darwin, linux]
+          x-enum-varnames:
+            [PrivilegedExecPlatformDarwin, PrivilegedExecPlatformLinux]
+        command_digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        risk_level:
+          type: string
+          enum: [medium, high]
+          x-enum-varnames: [PrivilegedExecRiskMedium, PrivilegedExecRiskHigh]
+        requires_password:
+          type: boolean
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
+        attempts_used:
+          type: integer
+          minimum: 0
+          maximum: 10
+        exec_timeout_seconds:
+          type: integer
+          minimum: 5
+          maximum: 300
+        result:
+          $ref: "#/components/schemas/PrivilegedExecResultSummary"
+    SubmitDecisionPrivilegedExecRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_version, confirm_digest]
+      description: >-
+        Out-of-band confirmation and optional OS administrator password for a
+        pending privileged_exec card. Dispatched in memory only over the
+        private local daemon socket and zeroed immediately after handoff.
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        confirm_digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 4096
+    PrivilegedExecErrorCode:
+      description: >-
+        Domain error.code values returned by POST /v0/decisions/{decisionId}/privileged-exec.
+        INVALID_PASSWORD (403): submitted OS administrator password was rejected by sudo while
+        keeping HTTP 401 strictly reserved for TeamHub session expiration.
+        AUTH_FAILED_LIMIT (409): maximum wrong password attempts reached and card locked.
+        COMMAND_DIGEST_MISMATCH (409): confirm_digest did not match the frozen command digest.
+        COMPUTER_MISMATCH (409): paired local daemon computer_id did not match the card's target computer.
+        CARD_EXPIRED (410): card TTL elapsed before or during execution.
+        LOCAL_DAEMON_REQUIRED (503): TeamHub is not bound to a supported macOS/Linux local computer daemon.
+        LOCAL_DAEMON_UNAVAILABLE (503): local computer daemon socket could not be reached before dispatch.
+      type: string
+      enum:
+        - INVALID_PASSWORD
+        - AUTH_FAILED_LIMIT
+        - COMMAND_DIGEST_MISMATCH
+        - COMPUTER_MISMATCH
+        - CARD_EXPIRED
+        - LOCAL_DAEMON_REQUIRED
+        - LOCAL_DAEMON_UNAVAILABLE
+      x-enum-varnames:
+        - PrivilegedExecErrorInvalidPassword
+        - PrivilegedExecErrorAuthFailedLimit
+        - PrivilegedExecErrorCommandDigestMismatch
+        - PrivilegedExecErrorComputerMismatch
+        - PrivilegedExecErrorCardExpired
+        - PrivilegedExecErrorLocalDaemonRequired
+        - PrivilegedExecErrorLocalDaemonUnavailable
+    PrivilegedExecError:
+      description: The common error body with error.code narrowed to PrivilegedExecErrorCode.
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/PrivilegedExecErrorCode"
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable summary safe to display; clients branch on code, not message.
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    PrivilegedExecErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/PrivilegedExecError"
     RoomCreationDecisionView:
       description: >-
         The view of a room_creation decision: the Room TeamHub froze when the
@@ -655,6 +836,7 @@ components:
           search_key,
           web_site_auth,
           browser_takeover,
+          privileged_exec,
         ]
       x-enum-varnames:
         [
@@ -673,6 +855,7 @@ components:
           DecisionKindSearchKey,
           DecisionKindWebSiteAuth,
           DecisionKindBrowserTakeover,
+          DecisionKindPrivilegedExec,
         ]
       description: >-
         profile_setup_apps, profile_setup_web_search, and profile_setup_sources
@@ -916,6 +1099,8 @@ components:
           $ref: "#/components/schemas/WebSiteAuthDecisionView"
         browser_takeover:
           $ref: "#/components/schemas/BrowserTakeoverDecisionView"
+        privileged_exec:
+          $ref: "#/components/schemas/PrivilegedExecDecisionView"
     DecisionRequest:
       type: object
       additionalProperties: false

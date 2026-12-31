@@ -863,6 +863,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/privileged-exec-requests": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Post a zero-disk, command-bound privileged_exec decision card for the Agent's sponsor
+     * @description Resolves the Agent from its Bearer credential, validates the single-command argv[] and working directory, freezes command_display and command_digest, and posts a privileged_exec decision card. When the sponsor confirms and optionally submits their OS administrator password, TeamHub dispatches the bound command directly to the local computer daemon in memory only and returns only redacted output and exit code to the Agent.
+     */
+    post: operations["createAgentPrivilegedExecRequest"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/team-md": {
     parameters: {
       query?: never;
@@ -2934,6 +2954,27 @@ export interface components {
       /** @enum {string} */
       status: "pending";
     };
+    /** @description Request a one-shot, command-bound privileged_exec decision card for the Agent's sponsor in its active Room (or a Thread of it, or the sponsor's confirmation Room when running in a delegated Task). */
+    AgentPrivilegedExecRequestCreateRequest: {
+      invocation_id: components["schemas"]["AgentInvocationId"];
+      thread_id?: components["schemas"]["Id"];
+      title: string;
+      purpose: string;
+      argv: string[];
+      cwd: string;
+      requires_password?: boolean;
+      ttl_seconds?: number;
+      exec_timeout_seconds?: number;
+    };
+    AgentPrivilegedExecRequestCreateResponse: {
+      interaction_id: components["schemas"]["Id"];
+      message_id: components["schemas"]["Id"];
+      room_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      status: "pending";
+      command_digest: string;
+      expires_at: components["schemas"]["Timestamp"];
+    };
     /** @description Infrastructure-owned active Run provenance plus one complete teamMD collaboration protocol document. TeamHub parses and validates the content, stores it as the owning Room's team.md, which Agents read through teamhub room protocol, and notifies every declared participant except the publishing Agent, including a separately appointed Orchestrator. TeamHub rejects the whole submission when any rule fails. */
     AgentCreateTeamMdRequest: {
       invocation_id: components["schemas"]["AgentInvocationId"];
@@ -4909,6 +4950,36 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AgentAskUserResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  createAgentPrivilegedExecRequest: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AgentPrivilegedExecRequestCreateRequest"];
+      };
+    };
+    responses: {
+      /** @description The privileged_exec card is posted and waiting for the sponsor. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentPrivilegedExecRequestCreateResponse"];
         };
       };
       400: components["responses"]["BadRequest"];

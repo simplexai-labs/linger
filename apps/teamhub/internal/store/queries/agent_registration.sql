@@ -400,3 +400,21 @@ JOIN local_computers computer
  AND computer.owner_tenant_id=registration.tenant_id AND computer.owner_actor_id=registration.created_by_actor_id
 WHERE registration.actor_id=sqlc.arg(actor_id)::text AND registration.tenant_id=sqlc.arg(tenant_id)::text
   AND coalesce(registration.computer_id,'')<>'';
+
+-- name: GetAgentLocalComputerPlacementDetails :one
+-- The active non-removed Computer an Agent runs on, its owner, display name,
+-- and last reported host platform, while its Sponsor still owns it.
+SELECT registration.computer_id::text AS computer_id,
+       computer.owner_actor_id,
+       computer.display_name,
+       coalesce(computer.platform, '')::text AS platform
+FROM agent_registrations registration
+JOIN local_computers computer
+  ON computer.computer_id=registration.computer_id
+ AND computer.removed_at IS NULL
+ AND computer.status<>'removed'
+ AND computer.owner_tenant_id=registration.tenant_id
+ AND computer.owner_actor_id=registration.created_by_actor_id
+WHERE registration.actor_id=sqlc.arg(actor_id)::text
+  AND registration.tenant_id=sqlc.arg(tenant_id)::text
+  AND coalesce(registration.computer_id,'')<>'';

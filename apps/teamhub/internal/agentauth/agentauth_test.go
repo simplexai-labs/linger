@@ -69,6 +69,12 @@ func TestRoomMemberAdditionNeedsTheMetaOfARoom(t *testing.T) {
 	if !businessAction("add_room_member") {
 		t.Fatal("add_room_member is not exposed")
 	}
+	if !businessAction("request_privileged_exec") {
+		t.Fatal("request_privileged_exec is not exposed")
+	}
+	if taskContextBlocked("request_privileged_exec") {
+		t.Fatal("request_privileged_exec must be allowed from delegated Task contexts")
+	}
 	for _, agentType := range []string{"general", "anotherme"} {
 		principal := &agentcredential.Principal{AgentType: agentType}
 		for _, test := range []struct {

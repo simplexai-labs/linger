@@ -8,6 +8,7 @@ import {
   Link01Icon,
   Note01Icon,
   Search01Icon,
+  Shield01Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
@@ -563,6 +564,11 @@ function receiptIcon(card: DecisionMessageCard): {
     case "profile_setup_sources":
       return {
         icon: <Icon icon={Link01Icon} size={14} />,
+        iconVariant: "system",
+      };
+    case "privileged_exec":
+      return {
+        icon: <Icon icon={Shield01Icon} size={14} />,
         iconVariant: "system",
       };
   }

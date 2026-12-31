@@ -494,6 +494,49 @@ func (q *Queries) GetAgentLocalComputerPlacement(ctx context.Context, arg GetAge
 	return i, err
 }
 
+const getAgentLocalComputerPlacementDetails = `-- name: GetAgentLocalComputerPlacementDetails :one
+SELECT registration.computer_id::text AS computer_id,
+       computer.owner_actor_id,
+       computer.display_name,
+       coalesce(computer.platform, '')::text AS platform
+FROM agent_registrations registration
+JOIN local_computers computer
+  ON computer.computer_id=registration.computer_id
+ AND computer.removed_at IS NULL
+ AND computer.status<>'removed'
+ AND computer.owner_tenant_id=registration.tenant_id
+ AND computer.owner_actor_id=registration.created_by_actor_id
+WHERE registration.actor_id=$1::text
+  AND registration.tenant_id=$2::text
+  AND coalesce(registration.computer_id,'')<>''
+`
+
+type GetAgentLocalComputerPlacementDetailsParams struct {
+	ActorID  string `json:"actor_id"`
+	TenantID string `json:"tenant_id"`
+}
+
+type GetAgentLocalComputerPlacementDetailsRow struct {
+	ComputerID   string `json:"computer_id"`
+	OwnerActorID string `json:"owner_actor_id"`
+	DisplayName  string `json:"display_name"`
+	Platform     string `json:"platform"`
+}
+
+// The active non-removed Computer an Agent runs on, its owner, display name,
+// and last reported host platform, while its Sponsor still owns it.
+func (q *Queries) GetAgentLocalComputerPlacementDetails(ctx context.Context, arg GetAgentLocalComputerPlacementDetailsParams) (GetAgentLocalComputerPlacementDetailsRow, error) {
+	row := q.db.QueryRow(ctx, getAgentLocalComputerPlacementDetails, arg.ActorID, arg.TenantID)
+	var i GetAgentLocalComputerPlacementDetailsRow
+	err := row.Scan(
+		&i.ComputerID,
+		&i.OwnerActorID,
+		&i.DisplayName,
+		&i.Platform,
+	)
+	return i, err
+}
+
 const getAgentRegistration = `-- name: GetAgentRegistration :one
 SELECT actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,created_by_actor_id,
        created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,

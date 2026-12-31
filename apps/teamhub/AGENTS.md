@@ -891,6 +891,35 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   explicitly excludes `decision.kind = 'browser_takeover'` from
   `GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so
   takeover cards never satisfy a Run's reply obligation.
+- Zero-disk `privileged_exec` Decision Cards (migration
+  `00945_privileged_exec_decisions.sql`,
+  `internal/typedcard/decision_privileged_exec_policy.go`,
+  `internal/typedcard/decision_privileged_exec.go`,
+  `internal/app/handlers_privileged_exec.go`): an Agent creates a card via
+  `POST /api/agent/v1/privileged-exec-requests`; TeamHub resolves the Agent's
+  active non-removed `LocalComputerPlacementDetails` (never reading `a.pool`
+  from `internal/app` or checking TeamHub's own `runtime.GOOS`), sets
+  `DeciderActorID` to the Computer owner, freezes `computer_id` in the view and
+  canonical SHA-256 `command_digest(computer_id, argv, cwd)`, and enforces the
+  V1 non-interpreter single-command policy. Confirmation goes exclusively to
+  `POST /v0/decisions/:decisionId/privileged-exec` (allowlisted in
+  `mobilegateway`, rejecting generic `/v0/decisions/:decisionId` approves),
+  re-verifies live `local_computers` ownership and explicit Run Stop inside
+  `BeginPrivilegedExecExecution`, schedules an orphan execution recovery job at
+  `decided_at + exec_timeout_seconds + 30s`, holds submitted passwords solely in
+  mutable `[]byte` buffers (`<= 4096` bytes, no NUL/`\r`/`\n`, zeroed as soon as
+  decoded and before settlement, never persisted to Postgres/WAL/logs), and
+  dispatches over the private local daemon `/privileged-exec` bridge (`sudo -k
+-A` via a private `SUDO_ASKPASS` FIFO). Domain failures use OpenAPI
+  `PrivilegedExecErrorCode` (with wrong OS passwords returning `403
+INVALID_PASSWORD` so `401` stays strictly TeamHub session auth). Pre-connect
+  dial failures and retryable wrong passwords (`< 3` attempts) settle
+  immediately to `expired` if `expires_at` elapsed during execution or roll back
+  to `pending` while re-enqueueing `DecisionExpireArgs`; post-write
+  transport/timeout failures and orphaned `executing` cards settle to
+  `status='unknown'` (`exec_unknown`) so side-effecting commands are never
+  replayed. Background expiry uses `lockDecisionRoomScan` and settles cleanly
+  even if the Room started deleting mid-execution.
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

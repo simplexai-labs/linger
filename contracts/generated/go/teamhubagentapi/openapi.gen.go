@@ -635,6 +635,21 @@ func (e AgentPresentationSequencePause) Valid() bool {
 	}
 }
 
+// Defines values for AgentPrivilegedExecRequestCreateResponseStatus.
+const (
+	AgentPrivilegedExecRequestCreateResponseStatusPending AgentPrivilegedExecRequestCreateResponseStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the AgentPrivilegedExecRequestCreateResponseStatus enum.
+func (e AgentPrivilegedExecRequestCreateResponseStatus) Valid() bool {
+	switch e {
+	case AgentPrivilegedExecRequestCreateResponseStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentReadMessageAuthorKind.
 const (
 	AgentReadMessageAuthorKindAgent AgentReadMessageAuthorKind = "agent"
@@ -2774,6 +2789,44 @@ type AgentPresentationSequenceItems = []AgentPresentationSequenceItem
 // AgentPresentationSequencePause Delay tier before this bubble is published. The first item must be none.
 type AgentPresentationSequencePause string
 
+// AgentPrivilegedExecRequestCreateRequest Request a one-shot, command-bound privileged_exec decision card for the Agent's sponsor in its active Room (or a Thread of it, or the sponsor's confirmation Room when running in a delegated Task).
+type AgentPrivilegedExecRequestCreateRequest struct {
+	Argv               []string `json:"argv"`
+	Cwd                string   `json:"cwd"`
+	ExecTimeoutSeconds *int     `json:"exec_timeout_seconds,omitempty"`
+
+	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
+	InvocationId     AgentInvocationId `json:"invocation_id"`
+	Purpose          string            `json:"purpose"`
+	RequiresPassword *bool             `json:"requires_password,omitempty"`
+
+	// ThreadId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ThreadId   *Id    `json:"thread_id,omitempty"`
+	Title      string `json:"title"`
+	TtlSeconds *int   `json:"ttl_seconds,omitempty"`
+}
+
+// AgentPrivilegedExecRequestCreateResponse defines model for AgentPrivilegedExecRequestCreateResponse.
+type AgentPrivilegedExecRequestCreateResponse struct {
+	CommandDigest string `json:"command_digest"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expires_at"`
+
+	// InteractionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	InteractionId Id `json:"interaction_id"`
+
+	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	MessageId Id `json:"message_id"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id                                             `json:"room_id"`
+	Status AgentPrivilegedExecRequestCreateResponseStatus `json:"status"`
+}
+
+// AgentPrivilegedExecRequestCreateResponseStatus defines model for AgentPrivilegedExecRequestCreateResponse.Status.
+type AgentPrivilegedExecRequestCreateResponseStatus string
+
 // AgentReadMessage defines model for AgentReadMessage.
 type AgentReadMessage struct {
 	Author             string                      `json:"author"`
@@ -4338,6 +4391,9 @@ type WriteAgentPersonalProfileJSONRequestBody = AgentPersonalProfileWriteRequest
 
 // SendAgentPresentationSequenceJSONRequestBody defines body for SendAgentPresentationSequence for application/json ContentType.
 type SendAgentPresentationSequenceJSONRequestBody = AgentSendPresentationSequenceRequest
+
+// CreateAgentPrivilegedExecRequestJSONRequestBody defines body for CreateAgentPrivilegedExecRequest for application/json ContentType.
+type CreateAgentPrivilegedExecRequestJSONRequestBody = AgentPrivilegedExecRequestCreateRequest
 
 // HandOffAgentRoomWorkJSONRequestBody defines body for HandOffAgentRoomWork for application/json ContentType.
 type HandOffAgentRoomWorkJSONRequestBody = AgentRoomHandoffRequest
