@@ -4,7 +4,7 @@ import {
   verifyLocalmodelsManifestV2,
 } from "./manifest.mjs";
 import { validateCanonicalKitUrls } from "./url.mjs";
-import { parseLocalmodelsVersion } from "./version.mjs";
+import { canonicalKitNpmSemver, parseLocalmodelsVersion } from "./version.mjs";
 
 const PIN_CLI_CONTRACT_MAJORS = [4, 5];
 export const PIN_ARCHIVE_LAYOUT = SUPPORTED_ARCHIVE_LAYOUT_V2;
@@ -38,7 +38,8 @@ export function verifySignedPinManifest(rawBytes, signature, options = {}) {
     const expected = parseLocalmodelsVersion(expectedVersion);
     if (
       manifest.version !== expected.version ||
-      manifest.npmVersion !== expected.npmVersion
+      canonicalKitNpmSemver(manifest.npmVersion) !==
+        canonicalKitNpmSemver(expected.npmVersion)
     ) {
       throw new Error(
         `Signed manifest version "${manifest.version}" does not match requested "${expected.version}"`,

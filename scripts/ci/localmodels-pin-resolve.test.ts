@@ -229,13 +229,12 @@ describe("PEP 440 a/b/rc/dev parsing and CLI flags", () => {
     for (const pair of [
       { version: "0.1.0a1", npmVersion: "0.1.0-alpha.1" },
       { version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1" },
+      { version: "0.1.0.dev71.1", npmVersion: "0.1.0-dev.71.1" },
     ]) {
       const release = buildSyntheticRelease({
         version: pair.version,
+        npmVersion: pair.npmVersion,
         channel: "next",
-        mutateManifest: (doc) => {
-          doc.npmVersion = pair.npmVersion;
-        },
       });
       const publicKeys = Object.fromEntries(
         Object.entries(release.publicKeys).map(([id, spki]) => [
@@ -255,6 +254,20 @@ describe("PEP 440 a/b/rc/dev parsing and CLI flags", () => {
       );
       expect(verified.manifest.version).toBe(pair.version);
       expect(verified.manifest.npmVersion).toBe(pair.npmVersion);
+
+      const pinManifest = verifySignedPinManifest(
+        release.manifestBytes,
+        release.manifestSignature!,
+        {
+          expectedVersion: pair.version,
+          allowPrerelease: true,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.83.0",
+          publicKeys,
+        },
+      );
+      expect(pinManifest.version).toBe(pair.version);
+      expect(pinManifest.npmVersion).toBe(pair.npmVersion);
     }
 
     const mismatched = buildSyntheticRelease({
@@ -524,6 +537,74 @@ describe("Part 2A pin bump, script-body diff guard, and Linger range checks", ()
       const offlineCheck = await runResolve(["--check", "--root", root]);
       expect(offlineCheck.exitCode).toBe(0);
     }
+  });
+
+  it("accepts signed alpha/beta alias and 4-segment hotfix prereleases end-to-end including offline --check", async () => {
+    for (const pair of [
+      { version: "0.99.6a1", npmVersion: "0.99.6-alpha.1" },
+      { version: "0.99.6b2.1", npmVersion: "0.99.6-beta.2.1" },
+      { version: "0.99.6.dev71.1", npmVersion: "0.99.6-dev.71.1" },
+    ]) {
+      const root = await createRepoFixture();
+      const release = buildSyntheticRelease({
+        version: pair.version,
+        npmVersion: pair.npmVersion,
+        channel: "next",
+      });
+      const { baseUrl } = await startFeedServer({ [pair.version]: release });
+
+      const res = await runResolve(
+        [
+          "--version",
+          pair.version,
+          "--allow-prerelease",
+          "--feed-base-url",
+          baseUrl,
+          "--root",
+          root,
+        ],
+        { publicKeys: release.publicKeys },
+      );
+      expect(res.exitCode).toBe(0);
+      expect(res.summary?.npmVersion).toBe(pair.npmVersion);
+
+      const offlineCheck = await runResolve(["--check", "--root", root]);
+      expect(offlineCheck.exitCode, offlineCheck.stderr).toBe(0);
+      expect(offlineCheck.summary?.npmVersion).toBe(pair.npmVersion);
+    }
+
+    // Tampered non-semver or mismatched alias in stack.sh must still fail --check.
+    const badRoot = await createRepoFixture();
+    const badRelease = buildSyntheticRelease({
+      version: "0.99.6a1",
+      npmVersion: "0.99.6-alpha.1",
+      channel: "next",
+    });
+    const { baseUrl } = await startFeedServer({ "0.99.6a1": badRelease });
+    await runResolve(
+      [
+        "--version",
+        "0.99.6a1",
+        "--allow-prerelease",
+        "--feed-base-url",
+        baseUrl,
+        "--root",
+        badRoot,
+      ],
+      { publicKeys: badRelease.publicKeys },
+    );
+    const stackShPath = path.join(badRoot, "scripts/installs/stack.sh");
+    const stackSh = await readFile(stackShPath, "utf8");
+    await writeFile(
+      stackShPath,
+      stackSh.replace(
+        "STACK_NPM_VERSION='0.99.6-alpha.1'",
+        "STACK_NPM_VERSION='0.99.6-beta.1'",
+      ),
+    );
+    const badCheck = await runResolve(["--check", "--root", badRoot]);
+    expect(badCheck.exitCode).toBe(1);
+    expect(badCheck.stderr).toContain("STACK_NPM_VERSION mismatch");
   });
 
   it("blocks prereleases before making any HTTP requests unless --allow-prerelease is passed", async () => {

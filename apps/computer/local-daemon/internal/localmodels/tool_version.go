@@ -128,6 +128,9 @@ func normalizeToolVersion(raw string) string {
 		if _, ok := parsePEP440Version(candidate); ok {
 			return candidate
 		}
+		if _, ok := ToNpmSemver(candidate); ok {
+			return candidate
+		}
 	}
 	return trimmed
 }

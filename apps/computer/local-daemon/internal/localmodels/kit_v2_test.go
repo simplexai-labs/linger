@@ -574,12 +574,20 @@ func TestKitUpdaterV2LiveFailureRollsBackToV1(t *testing.T) {
 
 func TestNormalizeToolVersionPrereleases(t *testing.T) {
 	cases := map[string]string{
-		"0.1.0-dev.114": "0.1.0.dev114",
-		"0.2.0-rc.1":    "0.2.0rc1",
-		"0.2.0-a.1":     "0.2.0a1",
-		"0.2.0-b.2":     "0.2.0b2",
-		"0.2.0rc1":      "0.2.0rc1",
-		"0.2.0":         "0.2.0",
+		"0.1.0-dev.114":  "0.1.0.dev114",
+		"0.1.0-dev.71.1": "0.1.0.dev71.1",
+		"0.1.0.dev71.1":  "0.1.0.dev71.1",
+		"0.2.0-rc.1":     "0.2.0rc1",
+		"0.2.0-a.1":      "0.2.0a1",
+		"0.2.0-alpha.1":  "0.2.0a1",
+		"0.2.0-b.2":      "0.2.0b2",
+		"0.2.0-beta.2":   "0.2.0b2",
+		"0.2.0-beta.2.1": "0.2.0b2.1",
+		"0.2.0b2.1":      "0.2.0b2.1",
+		"0.2.0rc1":       "0.2.0rc1",
+		"0.2.0":          "0.2.0",
+		"01.0.0-dev.1.2": "01.0.0-dev.1.2",
+		"not-a-version":  "not-a-version",
 	}
 	for input, want := range cases {
 		if got := normalizeToolVersion(input); got != want {

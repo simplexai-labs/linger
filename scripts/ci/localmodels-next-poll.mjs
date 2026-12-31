@@ -140,7 +140,7 @@ export async function pollNextChannel(options = {}) {
     currentVersion: committed.version,
     currentNpmVersion: committed.npmVersion,
     candidateVersion: manifest.version,
-    candidateNpmVersion: candidateParsed.npmVersion,
+    candidateNpmVersion: manifest.npmVersion,
     isPrerelease: candidateParsed.isPrerelease,
     sequence: manifest.sequence,
     publishedAt: manifest.publishedAt,

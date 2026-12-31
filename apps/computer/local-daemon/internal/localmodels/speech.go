@@ -2480,6 +2480,9 @@ func localmodelsVersionAtLeast(actual, minimum string) (atLeast bool, ok bool) {
 	a, okA := parsePEP440Version(actual)
 	b, okB := parsePEP440Version(minimum)
 	if !okA || !okB {
+		if cmp, err := CompareKitVersion(actual, minimum); err == nil {
+			return cmp >= 0, true
+		}
 		return false, false
 	}
 	if a.epoch != b.epoch {

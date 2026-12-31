@@ -16,7 +16,11 @@ import {
   expectedKitMirrors,
   expectedRuntimeMirrors,
 } from "./url.mjs";
-import { pep440ToNpmVersion } from "./version.mjs";
+import {
+  canonicalKitNpmSemver,
+  isValidSemver,
+  pep440ToNpmVersion,
+} from "./version.mjs";
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -102,7 +106,10 @@ export function checkLocalConsistency({
     mismatches.push(`${STACK_SH_PATH}: invalid STACK_SOURCE_COMMIT`);
   if (!COMMIT_SHA_PATTERN.test(ps1.sourceCommit))
     mismatches.push(`${STACK_PS1_PATH}: invalid $StackSourceCommit`);
-  if (sh.npmVersion !== expectedNpm)
+  if (
+    !isValidSemver(sh.npmVersion) ||
+    canonicalKitNpmSemver(sh.npmVersion) !== canonicalKitNpmSemver(expectedNpm)
+  )
     mismatches.push(`${STACK_SH_PATH}: STACK_NPM_VERSION mismatch`);
   if (sh.version !== ps1.version)
     mismatches.push(`${STACK_PS1_PATH}: $StackVersion mismatch`);

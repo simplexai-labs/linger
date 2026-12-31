@@ -245,6 +245,26 @@ describe("localmodels-next-poll version comparison and channel verification", ()
     expect(res.shouldBump).toBe(true);
     expect(res.lingerVersion).toBe("0.2.6");
   });
+
+  it("preserves manifest.npmVersion for 4-segment hotfix alpha/beta alias manifests", async () => {
+    const root = await createRepoFixture({ pinnedVersion: "0.2.5b2" });
+    const artifact = buildNextChannelBundle({
+      version: "0.2.5b2.1",
+      npmVersion: "0.2.5-beta.2.1",
+      sequence: 1051200021,
+    });
+    const { channelUrl } = await startChannelServer(artifact);
+
+    const res = await pollNextChannel({
+      root,
+      channelUrl,
+      publicKeys: artifact.publicKeys,
+    });
+    expect(res.shouldBump).toBe(true);
+    expect(res.reason).toBe("newer_available");
+    expect(res.candidateVersion).toBe("0.2.5b2.1");
+    expect(res.candidateNpmVersion).toBe("0.2.5-beta.2.1");
+  });
 });
 
 describe("localmodels-next-poll fail-closed security and compatibility checks", () => {

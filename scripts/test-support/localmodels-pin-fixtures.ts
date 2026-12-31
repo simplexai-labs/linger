@@ -56,6 +56,7 @@ const COMMITTED_STACK_PS1 = canonicalLfBytes(
 
 export interface SyntheticReleaseOptions {
   version: string;
+  npmVersion?: string;
   channel?: "stable" | "next";
   sequence?: number;
   keyId?: string;
@@ -157,9 +158,10 @@ function replaceBlock(
 export function buildSyntheticRelease(
   opts: SyntheticReleaseOptions,
 ): SyntheticReleaseBundle {
-  const { version, npmVersion, isPrerelease } = parseLocalmodelsVersion(
-    opts.version,
-  );
+  const parsedVersion = parseLocalmodelsVersion(opts.version);
+  const version = parsedVersion.version;
+  const npmVersion = opts.npmVersion ?? parsedVersion.npmVersion;
+  const isPrerelease = parsedVersion.isPrerelease;
   const channel = opts.channel ?? (isPrerelease ? "next" : "stable");
   const keyId = opts.keyId ?? DEFAULT_KIT_PUBLIC_KEY_ID;
   const sourceCommit =
