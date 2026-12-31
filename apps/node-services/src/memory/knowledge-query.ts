@@ -427,15 +427,22 @@ function entrySections(
   chunks: readonly SourceChunk[],
   matchedIds: ReadonlySet<string>,
 ) {
+  // groupBySource inserts IDs in retrieval order. Keep the preview hit
+  // even when the document has more matches than the section budget.
+  const positions = new Map(chunks.map((chunk, index) => [chunk.id, index]));
+  const matched: number[] = [];
   const keep = new Set<number>();
-  chunks.forEach((chunk, index) => {
-    if (!matchedIds.has(chunk.id)) return;
+  for (const id of matchedIds) {
+    const index = positions.get(id);
+    if (index === undefined) continue;
+    matched.push(index);
     for (const neighbor of [index - 1, index, index + 1])
       if (neighbor >= 0 && neighbor < chunks.length) keep.add(neighbor);
-  });
+    if (matched.length === MAX_ENTRY_SECTIONS) break;
+  }
   const ordered = [...keep].sort((a, b) => a - b);
   return [
-    ...ordered.filter((index) => matchedIds.has(chunks[index]!.id)),
+    ...matched,
     ...ordered.filter((index) => !matchedIds.has(chunks[index]!.id)),
   ]
     .slice(0, MAX_ENTRY_SECTIONS)

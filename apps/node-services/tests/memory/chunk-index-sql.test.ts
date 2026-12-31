@@ -14,6 +14,7 @@ import {
 } from "vitest";
 import { deferred } from "./deferred.js";
 import { runWikiSyncCli } from "../../src/memory/wiki-sync-cli.js";
+import { queryPersonalKnowledge } from "../../src/memory/knowledge-query.js";
 import { MemoryChunkIndex } from "../../src/memory/chunk-index.js";
 import { searchRawSources } from "../../src/memory/search/raw-query.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
@@ -218,6 +219,38 @@ describe.runIf(Boolean(databaseUrl))(
       const byId = new Map(rows.map((row) => [row.document_id, row.title]));
       return matches.map((match) => byId.get(match.sourceId));
     }
+
+    it("offers the preview section when more than four sections match", async () => {
+      const earlier = Array.from(
+        { length: 5 },
+        (_, i) => "## Draft " + i + "\n\nLanternfish planning notes.",
+      );
+      await publish(
+        [...earlier, "## Lanternfish\n\nLanternfish ships on Friday."].join(
+          "\n\n",
+        ),
+      );
+      await index.syncAgent(identity.agent_id);
+      const query = "Lanternfish";
+      const matches = await index.search({ ...identity, query, limit: 60 });
+      expect(matches.length).toBeGreaterThan(4);
+
+      const result = await queryPersonalKnowledge(
+        root,
+        { ...identity, agent_actor_id: "actor_1", query },
+        { chunkSearch: index },
+      );
+      const entry = result.items[0]!;
+      expect(entry.content).toContain("ships on Friday");
+      expect(entry.sections).toHaveLength(4);
+      const ids = entry.sections.map((section) => section.sectionId);
+      expect(ids).toEqual(
+        expect.arrayContaining(
+          matches.slice(0, 4).map((match) => match.chunkId),
+        ),
+      );
+      expect(ids.at(-1)).toBe(matches[0]!.chunkId);
+    });
 
     it("ranks keyword matches recorded inside the recorded window first", async () => {
       await publish("# March\n\nKelpforest budget mail.", "2026-03-02");

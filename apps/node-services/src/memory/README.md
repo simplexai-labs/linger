@@ -387,6 +387,8 @@ then keeps one entry per source. An entry has only `citeAs` (`S<n>` for items, `
 `evidenceId`, `kind`, `title`, `timeHint`, `sections` (at most 4 matched and neighboring sections to read),
 `roomId` for a Room conversation, and either `content` (text around its best match, keeping the time and
 speaker heading of its message) or `snippet` (about 200 characters around the best match).
+The section list takes the highest-ranked matches first, including the preview, then fills any free slots
+with nearby sections. It displays the selected references in document order.
 
 Memory keeps every search and read result within an output budget of JSON characters (UTF-16 units); the
 CLI passes results through unchanged. The Daemon limits one tool result to 15% of the model's context
