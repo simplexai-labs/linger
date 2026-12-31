@@ -24,12 +24,7 @@ import {
 import type { RawSource } from "./search/source-store.js";
 import { memoryFilePath } from "./paths.js";
 import { filesystemMemoryTaskState } from "./task-state.js";
-import {
-  PausedSessionSteps,
-  type SessionStep,
-  type MemoryScheduledTask,
-} from "./scheduler.js";
-import { BackgroundPausedError } from "../runtime-model-call.js";
+import type { MemoryScheduledTask } from "./scheduler.js";
 import { writeMemoryLog } from "./run-telemetry.js";
 import type { AnotherMeSubject } from "./types.js";
 
@@ -40,7 +35,6 @@ const MAX_INFLIGHT_TARGETS = 16;
 export const MAX_SESSION_TRIGGER_ATTEMPTS = 5;
 
 export interface SessionTriggerTarget {
-  resumeSteps?: SessionStep[];
   tenantId: string;
   memorySubjectKey: string;
   roomId: string;
@@ -161,10 +155,7 @@ export class SessionTriggerMonitor {
                 recording.candidate.sha256,
               ))
           ) {
-            const migrated = {
-              ...existing,
-              target: { ...target, resumeSteps: existing.target.resumeSteps },
-            };
+            const migrated = { ...existing, target };
             await this.store.savePending(key, migrated);
             this.#pending.set(key, migrated);
             return;
@@ -342,7 +333,6 @@ export class SessionTriggerMonitor {
           concurrency: 1,
           memorySubjectKey: target.memorySubjectKey,
           resumeDownstream: true,
-          ...(target.resumeSteps ? { resumeSteps: target.resumeSteps } : {}),
           ...(stageOnly ? { stageOnly: true } : {}),
           roomId: target.roomId,
           ...(target.recordingId ? { recordingId: target.recordingId } : {}),
@@ -381,27 +371,20 @@ export class SessionTriggerMonitor {
         },
       );
       if (!stageOnly) await this.#remove(key, dispatched);
-    } catch (error) {
-      const paused = error instanceof BackgroundPausedError;
-      const attempts = pending.attempts + (paused ? 0 : 1);
+    } catch {
+      const attempts = pending.attempts + 1;
       const next = {
         ...dispatched,
-        ...(error instanceof PausedSessionSteps
-          ? { target: { ...target, resumeSteps: error.steps } }
-          : {}),
         attempts,
         nextAttemptAt: new Date(
           this.clock().getTime() +
-            (paused
-              ? 60_000
-              : Math.min(60_000 * 2 ** Math.min(attempts - 1, 6), 3_600_000)),
+            Math.min(60_000 * 2 ** Math.min(attempts - 1, 6), 3_600_000),
         ).toISOString(),
       };
       await this.#keyLane(key, async () => {
         this.#pending.set(key, next);
         await this.store.savePending(key, next);
       });
-      if (paused) return;
       if (attempts >= MAX_SESSION_TRIGGER_ATTEMPTS)
         writeMemoryLog(
           "memory_session_trigger_skipped",

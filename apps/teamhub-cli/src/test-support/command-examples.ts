@@ -109,22 +109,6 @@ export const commandExamples: Record<string, string[]> = {
     "Updated evidence",
   ],
   list_available_agents: ["--limit", "10"],
-  preview_model_switch: [
-    "--request",
-    JSON.stringify({
-      agent_ids: ["actor_agent"],
-      target: { runtime_type: "pi", runtime_model: "local-model" },
-    }),
-  ],
-  apply_model_switch: [
-    "--request",
-    JSON.stringify({
-      batch_id: "batch_one",
-      target: { runtime_type: "pi", runtime_model: "local-model" },
-      items: [{ agent_id: "actor_agent", expected_configuration_revision: 1 }],
-    }),
-  ],
-  get_model_switch: ["--batch-id", "batch_one"],
   get_agent: ["--agent-id", "actor_agent"],
   add_room_member: ["--agent-id", "actor_agent"],
   hand_off_to_room: [

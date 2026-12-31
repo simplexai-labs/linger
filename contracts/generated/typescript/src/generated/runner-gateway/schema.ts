@@ -120,9 +120,6 @@ export const runnerGatewayEnvelopeSchema = {
         {
           $ref: "#/$defs/ComputerToolCall",
         },
-        {
-          $ref: "#/$defs/CapabilityProcessResources",
-        },
       ],
     },
     DaemonToAgentEnvelope: {
@@ -316,12 +313,6 @@ export const runnerGatewayEnvelopeSchema = {
         {
           $ref: "#/$defs/ComputerToolResult",
         },
-        {
-          $ref: "#/$defs/CapabilityProcessResourcesSucceeded",
-        },
-        {
-          $ref: "#/$defs/CapabilityProcessResourcesFailed",
-        },
       ],
     },
     Id: {
@@ -350,7 +341,6 @@ export const runnerGatewayEnvelopeSchema = {
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
-        "codex_quota_recovery",
         "local_models_external_holders",
         "runtime_failure_detail",
         "operation_background_wait",
@@ -391,7 +381,6 @@ export const runnerGatewayEnvelopeSchema = {
         "local_plugin_setup",
         "local_plugin_media",
         "local_models_import",
-        "process_resources",
       ],
     },
     ReasoningEffort: {
@@ -11059,8 +11048,6 @@ export const runnerGatewayEnvelopeSchema = {
             "byok_authentication_failed",
             "network_error",
             "rate_limited",
-            "quota_exhausted",
-            "unknown",
             "model_unavailable",
             "model_not_offered",
             "local_model_unavailable",
@@ -11070,40 +11057,6 @@ export const runnerGatewayEnvelopeSchema = {
             "timeout",
             "execution_failed",
           ],
-        },
-        recovery: {
-          type: "object",
-          additionalProperties: false,
-          required: [
-            "completed_tools",
-            "safety",
-            "recovery_guidance",
-            "account_switch",
-          ],
-          properties: {
-            reset_at: {
-              type: "string",
-              format: "date-time",
-            },
-            retry_after_seconds: {
-              type: "integer",
-              minimum: 0,
-              maximum: 2147483647,
-            },
-            completed_tools: {
-              type: "integer",
-              minimum: 0,
-            },
-            safety: {
-              enum: ["review_required", "execution_outcome_unknown"],
-            },
-            recovery_guidance: {
-              enum: ["check_codex_login"],
-            },
-            account_switch: {
-              enum: ["unsupported"],
-            },
-          },
         },
         runtime_type: {
           enum: ["codex", "claude", "pi", "antigravity", "acp"],
@@ -12074,186 +12027,6 @@ export const runnerGatewayEnvelopeSchema = {
           },
         },
       },
-    },
-    ProcessRun: {
-      type: "object",
-      additionalProperties: false,
-      required: ["run_id", "operation_id"],
-      properties: {
-        run_id: {
-          $ref: "#/$defs/Id",
-        },
-        operation_id: {
-          $ref: "#/$defs/Id",
-        },
-      },
-    },
-    ProcessResource: {
-      type: "object",
-      additionalProperties: false,
-      required: ["pid", "category"],
-      properties: {
-        pid: {
-          type: "integer",
-          minimum: 1,
-          maximum: 4294967295,
-        },
-        parent_pid: {
-          type: "integer",
-          minimum: 1,
-          maximum: 4294967295,
-        },
-        birth: {
-          type: "string",
-          pattern: "^[0-9]{1,24}$",
-        },
-        category: {
-          enum: ["attributed", "shared", "external", "unknown"],
-        },
-        idle_resident: {
-          type: "boolean",
-        },
-        cpu_percent: {
-          type: "number",
-          minimum: 0,
-        },
-        rss_bytes: {
-          type: "integer",
-          minimum: 0,
-        },
-        threads: {
-          type: "integer",
-          minimum: 0,
-        },
-        reason: {
-          enum: [
-            "first_sample",
-            "generation_changed",
-            "permission_denied",
-            "partial_failure",
-          ],
-        },
-        runs: {
-          type: "array",
-          maxItems: 128,
-          items: {
-            $ref: "#/$defs/ProcessRun",
-          },
-        },
-      },
-    },
-    ProcessBatch: {
-      type: "object",
-      additionalProperties: false,
-      required: ["processes"],
-      properties: {
-        processes: {
-          type: "array",
-          maxItems: 1024,
-          items: {
-            $ref: "#/$defs/ProcessResource",
-          },
-        },
-      },
-    },
-    ProcessSnapshot: {
-      type: "object",
-      additionalProperties: false,
-      required: ["generation", "sampled_at", "partial", "batches"],
-      properties: {
-        generation: {
-          $ref: "#/$defs/Id",
-        },
-        sampled_at: {
-          type: "string",
-          format: "date-time",
-        },
-        partial: {
-          type: "boolean",
-        },
-        batches: {
-          type: "array",
-          maxItems: 8,
-          items: {
-            $ref: "#/$defs/ProcessBatch",
-          },
-        },
-      },
-    },
-    CapabilityProcessResources: {
-      type: "object",
-      unevaluatedProperties: false,
-      allOf: [
-        {
-          $ref: "#/$defs/LocalSkillCommandIdentity",
-        },
-        {
-          type: "object",
-          required: ["type", "kind"],
-          properties: {
-            type: {
-              const: "execute",
-            },
-            kind: {
-              const: "process_resources",
-            },
-          },
-        },
-      ],
-    },
-    CapabilityProcessResourcesSucceeded: {
-      type: "object",
-      unevaluatedProperties: false,
-      allOf: [
-        {
-          $ref: "#/$defs/LocalSkillCommandIdentity",
-        },
-        {
-          type: "object",
-          required: ["type", "kind", "outcome", "metrics"],
-          properties: {
-            type: {
-              const: "executed",
-            },
-            kind: {
-              const: "process_resources",
-            },
-            outcome: {
-              const: "succeeded",
-            },
-            metrics: {
-              $ref: "#/$defs/ProcessSnapshot",
-            },
-          },
-        },
-      ],
-    },
-    CapabilityProcessResourcesFailed: {
-      type: "object",
-      unevaluatedProperties: false,
-      allOf: [
-        {
-          $ref: "#/$defs/LocalSkillCommandIdentity",
-        },
-        {
-          type: "object",
-          required: ["type", "kind", "outcome", "error"],
-          properties: {
-            type: {
-              const: "executed",
-            },
-            kind: {
-              const: "process_resources",
-            },
-            outcome: {
-              const: "failed",
-            },
-            error: {
-              $ref: "#/$defs/AgentRunnerError",
-            },
-          },
-        },
-      ],
     },
   },
 } as const;

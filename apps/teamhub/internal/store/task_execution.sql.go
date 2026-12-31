@@ -26,7 +26,7 @@ WHERE id=$5::text
   AND task_execution_revision=$8::bigint
   AND task_control_revision=$9::bigint
   AND task_execution_status=$10::text
-RETURNING id, tenant_id, number, kind, title, description, priority, state, resolution, version, created_by_actor_id, updated_by_actor_id, archived_at, created_at, updated_at, task_source_key, task_execution_generation, task_execution_status, task_execution_revision, task_execution_reason_code, task_desired_control, task_control_revision, task_control_settled_revision, task_control_outcome, task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id, task_control_requested_at, task_control_payload, task_execution_updated_at, task_next_reconcile_at, task_worker_id, task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
+RETURNING id, tenant_id, number, kind, title, description, priority, state, resolution, version, created_by_actor_id, updated_by_actor_id, archived_at, created_at, updated_at, task_source_key, task_execution_generation, task_execution_status, task_execution_revision, task_execution_reason_code, task_desired_control, task_control_revision, task_control_settled_revision, task_control_outcome, task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id, task_control_requested_at, task_control_payload, task_execution_updated_at, task_next_reconcile_at, task_worker_id, task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
 `
 
 type AdvanceTaskExecutionStatusParams struct {
@@ -93,9 +93,6 @@ func (q *Queries) AdvanceTaskExecutionStatus(ctx context.Context, arg AdvanceTas
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
-		&i.ParentWorkItemID,
-		&i.LastProgressAt,
-		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -1188,7 +1185,7 @@ WHERE id=$7::text
   AND tenant_id=$8::text
   AND kind='task'
   AND task_execution_generation IS NULL
-RETURNING id, tenant_id, number, kind, title, description, priority, state, resolution, version, created_by_actor_id, updated_by_actor_id, archived_at, created_at, updated_at, task_source_key, task_execution_generation, task_execution_status, task_execution_revision, task_execution_reason_code, task_desired_control, task_control_revision, task_control_settled_revision, task_control_outcome, task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id, task_control_requested_at, task_control_payload, task_execution_updated_at, task_next_reconcile_at, task_worker_id, task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
+RETURNING id, tenant_id, number, kind, title, description, priority, state, resolution, version, created_by_actor_id, updated_by_actor_id, archived_at, created_at, updated_at, task_source_key, task_execution_generation, task_execution_status, task_execution_revision, task_execution_reason_code, task_desired_control, task_control_revision, task_control_settled_revision, task_control_outcome, task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id, task_control_requested_at, task_control_payload, task_execution_updated_at, task_next_reconcile_at, task_worker_id, task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
 `
 
 type PromoteTaskToManagedExecutionParams struct {
@@ -1251,9 +1248,6 @@ func (q *Queries) PromoteTaskToManagedExecution(ctx context.Context, arg Promote
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
-		&i.ParentWorkItemID,
-		&i.LastProgressAt,
-		&i.ProgressRevision,
 	)
 	return i, err
 }

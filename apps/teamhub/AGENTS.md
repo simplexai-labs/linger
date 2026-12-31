@@ -20,16 +20,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 ## Structure
 
-- `internal/collaboration` creates Side and Fork chats as private, fixed-member
-  Rooms in `agent_chats`. Only the primary Room owns the Direct pair. A Fork
-  stores up to 100 quotes and 32 KiB of JSON through an authorized anchor,
-  including inherited history. An oversized anchor keeps a 4,096-character
-  excerpt. Jumps recheck source access. Deletion affects only the sub-session.
-  A receipt requires an actual inbox input and follows its latest redelivery.
-  Message placement honors explicit Queue and Run-bound Steer in the same
-  transaction. Confirmed rejection queues the same input. An assigned Steer
-  with a lost acknowledgement stays uncertain across recovery.
-
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
   `POST /v0/tenants/:tenantId/local-computers/:computerId/local-plugins/:pluginId`
@@ -176,12 +166,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   in canonical order before writing placement events. Moving in Shared
   with me only changes the Human's private mappings. Trashing affects the
   originals and must use the same lifecycle as single-Document trash.
-- `internal/collaboration` owns the Human's personal chat layout. Desktop and
-  the paired Mobile App use `GET/PUT /v0/tenants/{tenantId}/me/chat-layout`.
-  The ordered groups and placements replace one snapshot at `expected_revision`.
-  Only visible Room placements survive a read. A stale write returns 409 and
-  must be reloaded. Removing a group changes only the layout. The committed
-  `chat-layout` invalidation uses the same Account filter as personal Meetings.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.
@@ -190,61 +174,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `tests/testsupport`: shared database lifecycle and pure harness utilities;
   business fixtures stay in their owning test package.
 
-## Configuration migration
-
-The installation owner can use Settings › Migration on Desktop or Web and
-the same authenticated configuration operations through the Mobile Gateway.
-`internal/configuration` projects active owner-created General Agents,
-explicit Skill identifiers and versions, model declarations, selected language,
-voice and search preferences, and owner schedules or app listener declarations.
-Another Me is a logical target and supplies the destination placement. Its
-identity and profile stay local. Tracking Item automations, elapsed one-shots
-and Routines in deleted or deleting Rooms stay local too.
-
-Export and explicit refresh publish UTF-8 YAML and Markdown under
-`TEAMHUB_ARTIFACT_STORAGE_ROOT/configuration/<owner hash>/<generation>`.
-TeamHub closes the read transaction before staging and verifying the private
-directory. Each publisher then takes the owner's configuration lock, reads
-the current generation, commits the new pointer and retires its predecessor.
-Refresh replaces any edits.
-No watcher or import endpoint reads the mirror from a supplied path. Keep the
-ZIP private. It contains readable instructions and the credential detector
-can only recognize common patterns.
-
-For version 1, send the base64 ZIP in `bundle` to `imports/preview` and
-confirm the same bytes with its `preview_digest` and a new `Idempotency-Key`
-at `imports/apply`. Retry a lost response with the same key. Keep the file
-names, update the UTF-8 byte sizes and SHA-256 entries after editing a copy,
-and zip regular files relative to the manifest without extra attributes or
-directory entries. The archive and expanded data each have an 8 MiB limit.
-Only listed settings are replaced. Conflicting names and changed definitions
-are skipped. Reapply after configuring Another Me to place pending Agents.
-
-Imported automations stay in `configuration_imports` as locked drafts outside
-the scheduler, Run Now and one-shot retention. A pending listener suppresses
-automatic installation for that owner and provider. Stop the old automation
-first. The owner must separately confirm `automations/enable` for each draft,
-choosing a local Room and, for a listener, the authorized connection granted
-to Another Me in its direct Room. The live Routine and its mapping commit
-together. The listener switch, sweep and explicit activation lock the connection
-before the owner's configuration and the Routine template. The owner can
-discard an expired or unwanted draft with `automations/dismiss`. Discarding
-the last draft for a provider allows automatic installation to resume on
-authorized connections. The destination never inherits pending jobs, cursors
-or credentials.
-
 ## Important Conventions
 
-- A [Codex quota pause](../../docs/codex-recovery.md) leaves its Local Run
-  terminal. `agentruntimestate` owns the checkpoint receipt and locks the
-  Context for sponsor decisions. Desktop and paired phones share the same
-  Room recovery resource. Never requeue the paused Run or resend its inputs.
-- `background-models` and `usage` are scoped to the signed-in Human within
-  the tenant, including over Mobile Gateway. Policy writes require the current
-  revision and new overrides must be available on all targeted Computers.
-  A paused job snoozes without consuming a retry. Store the attempt
-  receipt and legacy totals together, using the registered Agent's owner.
-  Unknown token counts stay null. Group UTC receipt times by the requested zone.
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,
@@ -272,15 +203,6 @@ or credentials.
   explicit Runtime `PATCH` on a follower clears the flag; a stale runtime-only
   `PATCH` whose target Runtime already matches the synced row settles as a
   no-op so concurrent multi-Agent switches do not fail with a revision conflict.
-- `agentregistry.PreviewModelSwitch` reads a Sponsor-scoped snapshot and names
-  unselected followers separately when present. Preview and apply require the
-  target Runtime to be ready in the last Computer diagnostics, even offline.
-  `ApplyModelSwitch` checks each revision in its own transaction and detaches
-  only changed Agents. It never syncs followers or switches a Computer's source.
-  Running and steering work stays busy. Queued work uses the new configuration
-  when claimed. A batch ID replays its receipts. A fresh ID with `retry_batch_id`
-  retries only busy or transient failures at the original revisions. Agent requests
-  require a Sponsor decision and receipts are scoped to the requesting Agent.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a
@@ -403,25 +325,6 @@ or credentials.
   three calendar months. Both the legacy `prune` body flag and the
   `X-TeamHub-Prune-Closed` header select this policy. Pocket Note
   retractions delete the item explicitly.
-- Tenant `work-overview` reads each visible Run and Task alongside personal
-  pending decisions in one read-only snapshot. Live Center returns up to 200
-  entries, with active work ahead of failures from the last 24 hours. Each
-  non-quiet Task uses its origin or Live home Room. The optional Daemon probe
-  has a 500 ms budget. A takeover requires current access to both the display
-  and execution Rooms, Computer, Agent and Run. The opaque revision compares
-  the two collections, independent of read time.
-  The Mobile Gateway serves the same reads and Work Item mutations.
-- Tenant `automations` pages scheduled Routines (P0), event rules (P1) and
-  listener health (P2). A rule and its listener share one Routine revision
-  and pause switch. Polls claim event IDs before routing and commit delivery,
-  outcomes and cursor together.
-- Human Work Item edits serialize parent changes per Tenant before checking
-  ancestry. Session links expose only Rooms the caller can still access.
-  A state change or explicit `progress` of `submitted` or
-  `deliverable_accepted` advances the progress revision and clears reminders.
-  River checks open, unarchived items every minute. After 72 elapsed hours
-  it records one reminder per revision for each Human creator, assignee or
-  Agent sponsor. A scan never updates or resolves an item.
 - A Room permits 100 Routines: recurring ones count while they exist, and
   one-shot ones count until they fire. There is no separate one-shot limit.
   Interval Routines store `interval_minutes` (10 to 10080 in 10-minute

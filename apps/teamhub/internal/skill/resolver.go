@@ -95,12 +95,6 @@ func HasEffectiveSkillInTx(ctx context.Context, tx pgx.Tx, identity Identity, sk
 // ValidateDefaultBaselineInTx validates the final default-only policy for an
 // Agent Type, including types that do not have a persisted Agent yet.
 func ValidateDefaultBaselineInTx(ctx context.Context, tx pgx.Tx, agentType string) error {
-	return ValidateInitialInTx(ctx, tx, agentType, nil)
-}
-
-// ValidateInitialInTx checks proposed bindings against the same defaults and
-// effective policy as ValidateEffectiveInTx before an Agent has a local ID.
-func ValidateInitialInTx(ctx context.Context, tx pgx.Tx, agentType string, explicit []Item) error {
 	if tx == nil || !validAgentType(agentType) {
 		return ErrInvalid
 	}
@@ -108,7 +102,7 @@ func ValidateInitialInTx(ctx context.Context, tx pgx.Tx, agentType string, expli
 	if err != nil {
 		return err
 	}
-	_, err = validateResolvedItems(append(items, explicit...))
+	_, err = validateResolvedItems(items)
 	return err
 }
 

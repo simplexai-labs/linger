@@ -58,9 +58,6 @@ export const routinesMessages = defineMessages("routines", {
   whenDaily: "Every day",
   whenWeekdays: "Weekdays",
   whenWeekly: "Every week",
-  whenMinutes: "Every few minutes",
-  intervalMinutes: "Interval in minutes",
-  minuteRange: "Use a multiple of 10 from 10 to 10,080 minutes.",
   whenHours: "Every few hours",
   weekdays: "Weekdays",
   every: "Every",
@@ -83,6 +80,8 @@ export const routinesMessages = defineMessages("routines", {
   chooseWhen: "Choose when the Routine runs.",
   chooseWeekday: "Choose at least one weekday.",
   instructionRequired: "Say what the Routine should do.",
+  minuteIntervalAgentOnly:
+    "Minute-interval routines can only be edited by an Agent.",
   saveFailed: "Could not save routine.",
   deleteFailed: "Could not delete routine.",
   runFailed: "Could not run routine.",

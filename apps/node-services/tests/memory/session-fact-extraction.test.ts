@@ -347,12 +347,7 @@ describe("Session fact extraction", () => {
     );
     // One chain per batch, named by its windows in any order.
     expect(specs).toEqual([
-      {
-        kind: "memory",
-        taskKind: "session_fact_extraction",
-        owner,
-        key: factBatchKey(batch),
-      },
+      { kind: "memory", owner, key: factBatchKey(batch) },
     ]);
     expect(factBatchKey([...batch].reverse())).toBe(factBatchKey(batch));
     expect(factBatchKey(batch)).toMatch(/^memory\.facts:[a-f0-9]{64}$/u);

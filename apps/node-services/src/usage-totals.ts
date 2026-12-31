@@ -1,4 +1,3 @@
-import type { components } from "@linger/wire-contracts/teamhub-internal/types";
 import type { JsonLogger } from "@linger/service-kit/node";
 import { createTeamHubAgentRuntimeStateClient } from "@linger/wire-contracts/teamhub-internal/client";
 import type {
@@ -29,7 +28,6 @@ export interface UsageTotalsEntry extends UsageTotalsTokenCounts {
 export interface StandaloneUsageTotalsRecorder {
   recordUsageTotals(
     body: {
-      readonly attribution?: components["schemas"]["UsageAttribution"];
       readonly runtime_type: UsageLocalRuntimeType;
       readonly usage: Record<string, unknown>[];
     },
@@ -78,8 +76,6 @@ export interface CompactionUsageInput {
 }
 
 export interface SessionCompactUsageReport extends CompactionUsageInput {
-  readonly agentId?: string;
-  readonly compactId?: string;
   readonly runtimeType: UsageLocalRuntimeType;
 }
 
@@ -208,7 +204,7 @@ export function normalizeCompactionResultToRunUsage(
         rawEntry,
         { includeCompactionCount: false },
       );
-
+      if (!hasNonZeroUsageCounts(normalized)) continue;
       const existing = byModel.get(normalized.model);
       if (existing) {
         existing.input += normalized.input;
@@ -266,7 +262,7 @@ export function normalizeCompactionResultToRunUsage(
     result.usage,
     { includeCompactionCount: compacted },
   );
-  if (!compacted && !result.usage) {
+  if (!compacted && !hasNonZeroUsageCounts(single)) {
     return [];
   }
   return [single];
@@ -281,7 +277,6 @@ export function reportStandaloneUsageTotals(options: {
   readonly logger: Pick<JsonLogger, "log">;
   readonly failureEvent: string;
   readonly runtimeType: UsageLocalRuntimeType;
-  readonly attribution?: components["schemas"]["UsageAttribution"];
   readonly entry?: UsageTotalsEntry;
   readonly entries?: readonly UsageTotalsEntry[];
   readonly logFields?: Readonly<Record<string, unknown>>;
@@ -292,11 +287,11 @@ export function reportStandaloneUsageTotals(options: {
       : options.entry
         ? [options.entry]
         : [];
-  if (!options.attribution && usageEntries.length === 0) return;
+  if (usageEntries.length === 0) return;
   const fail = (fields: Record<string, unknown>) =>
     options.logger.log("warn", options.failureEvent, {
       runtime_type: options.runtimeType,
-      model: usageEntries[0]?.model,
+      model: usageEntries[0]!.model,
       ...options.logFields,
       ...fields,
     });
@@ -304,7 +299,6 @@ export function reportStandaloneUsageTotals(options: {
     void options.client
       .recordUsageTotals(
         {
-          ...(options.attribution ? { attribution: options.attribution } : {}),
           runtime_type: options.runtimeType,
           usage: usageEntries.map((entry) => ({ ...entry })),
         },
@@ -347,49 +341,13 @@ export function createTeamHubSessionCompactUsageReporter(options: {
       undefined,
       report,
     );
-    const measured =
-      report.usageEntries?.length ||
-      (report.usage &&
-        [
-          report.usage.input,
-          report.usage.cache_read,
-          report.usage.cache_write,
-          report.usage.output,
-        ].every(Number.isSafeInteger));
-    const attribution =
-      report.agentId && report.compactId
-        ? {
-            agent_id: report.agentId,
-            compact_id: report.compactId,
-            execution_class: "background",
-            task_kind: "context_compaction",
-            task_subkind: "native_session",
-            model: sanitizeUsageModel(report.model, report.runtimeType),
-            outcome: report.outcome,
-            measurement: measured ? "measured" : "unknown",
-          }
-        : undefined;
-    if (!attribution && entries.length === 0) return;
+    if (entries.length === 0) return;
     reportStandaloneUsageTotals({
       client,
       logger: options.logger,
       failureEvent: "runtime.compaction_usage_report_failed",
       runtimeType: report.runtimeType,
-      // A count-only row added for the legacy primary model is not a token measurement.
-      entries: !attribution
-        ? entries
-        : !measured
-          ? []
-          : entries.filter(
-              (entry) =>
-                !report.usageEntries?.length ||
-                report.usageEntries.some(
-                  (raw) =>
-                    sanitizeUsageModel(raw.model, report.runtimeType) ===
-                    entry.model,
-                ),
-            ),
-      attribution,
+      entries,
       logFields: { outcome: report.outcome },
     });
   };

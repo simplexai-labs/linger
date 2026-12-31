@@ -1049,33 +1049,6 @@ func (e EditNativeDocumentSemanticOperationCommand) Valid() bool {
 	}
 }
 
-// Defines values for LocalRuntimeType.
-const (
-	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
-	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
-	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
-	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
-	LocalRuntimeTypePi          LocalRuntimeType = "pi"
-)
-
-// Valid indicates whether the value is a known member of the LocalRuntimeType enum.
-func (e LocalRuntimeType) Valid() bool {
-	switch e {
-	case LocalRuntimeTypeAcp:
-		return true
-	case LocalRuntimeTypeAntigravity:
-		return true
-	case LocalRuntimeTypeClaude:
-		return true
-	case LocalRuntimeTypeCodex:
-		return true
-	case LocalRuntimeTypePi:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for MeetingSummaryStatus.
 const (
 	MeetingSummaryStatusPending     MeetingSummaryStatus = "pending"
@@ -1091,90 +1064,6 @@ func (e MeetingSummaryStatus) Valid() bool {
 	case MeetingSummaryStatusReady:
 		return true
 	case MeetingSummaryStatusUnavailable:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ModelSwitchItemReason.
-const (
-	SwitchActiveWork           ModelSwitchItemReason = "active_work"
-	SwitchAlreadySet           ModelSwitchItemReason = "already_set"
-	SwitchEligible             ModelSwitchItemReason = "eligible"
-	SwitchMissing              ModelSwitchItemReason = "inaccessible"
-	SwitchModelUnavailable     ModelSwitchItemReason = "model_unavailable"
-	SwitchPlacementUnavailable ModelSwitchItemReason = "placement_unavailable"
-	SwitchRevisionMismatch     ModelSwitchItemReason = "revision_mismatch"
-	SwitchSponsorRequired      ModelSwitchItemReason = "sponsor_required"
-	SwitchTransientFailure     ModelSwitchItemReason = "transient_failure"
-	SwitchUnsupportedEffort    ModelSwitchItemReason = "unsupported_effort"
-	SwitchUpdated              ModelSwitchItemReason = "updated"
-)
-
-// Valid indicates whether the value is a known member of the ModelSwitchItemReason enum.
-func (e ModelSwitchItemReason) Valid() bool {
-	switch e {
-	case SwitchActiveWork:
-		return true
-	case SwitchAlreadySet:
-		return true
-	case SwitchEligible:
-		return true
-	case SwitchMissing:
-		return true
-	case SwitchModelUnavailable:
-		return true
-	case SwitchPlacementUnavailable:
-		return true
-	case SwitchRevisionMismatch:
-		return true
-	case SwitchSponsorRequired:
-		return true
-	case SwitchTransientFailure:
-		return true
-	case SwitchUnsupportedEffort:
-		return true
-	case SwitchUpdated:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ModelSwitchItemStatus.
-const (
-	SwitchApplied      ModelSwitchItemStatus = "applied"
-	SwitchBusy         ModelSwitchItemStatus = "busy"
-	SwitchConflict     ModelSwitchItemStatus = "conflict"
-	SwitchFailed       ModelSwitchItemStatus = "failed"
-	SwitchInaccessible ModelSwitchItemStatus = "not_found_or_inaccessible"
-	SwitchIncompatible ModelSwitchItemStatus = "incompatible"
-	SwitchReady        ModelSwitchItemStatus = "ready"
-	SwitchUnauthorized ModelSwitchItemStatus = "unauthorized"
-	SwitchUnchanged    ModelSwitchItemStatus = "unchanged"
-)
-
-// Valid indicates whether the value is a known member of the ModelSwitchItemStatus enum.
-func (e ModelSwitchItemStatus) Valid() bool {
-	switch e {
-	case SwitchApplied:
-		return true
-	case SwitchBusy:
-		return true
-	case SwitchConflict:
-		return true
-	case SwitchFailed:
-		return true
-	case SwitchInaccessible:
-		return true
-	case SwitchIncompatible:
-		return true
-	case SwitchReady:
-		return true
-	case SwitchUnauthorized:
-		return true
-	case SwitchUnchanged:
 		return true
 	default:
 		return false
@@ -2794,15 +2683,6 @@ type AgentMessageTreeResource struct {
 // AgentMessageTreeResourceStatus defines model for AgentMessageTreeResource.Status.
 type AgentMessageTreeResourceStatus string
 
-// AgentModelSwitchApply defines model for AgentModelSwitchApply.
-type AgentModelSwitchApply struct {
-	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
-	InvocationId AgentInvocationId `json:"invocation_id"`
-
-	// Request Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes.
-	Request ModelSwitchApply `json:"request"`
-}
-
 // AgentPersonalProfileBuildRequest Records that this Agent has started writing its owner's Personal Profile. The next revision ends the build; otherwise it ends after 30 minutes. Repeating it keeps the original start, so the invocation ID is not stored.
 type AgentPersonalProfileBuildRequest struct {
 	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
@@ -2919,9 +2799,6 @@ type AgentReadMessageAuthorKind string
 
 // AgentReadMessageMessageKind defines model for AgentReadMessage.MessageKind.
 type AgentReadMessageMessageKind string
-
-// AgentReasoningEffort defines model for AgentReasoningEffort.
-type AgentReasoningEffort = string
 
 // AgentReferenceMessageSegment Actor-reference segment. Include type: reference, content, target, and target_type.
 type AgentReferenceMessageSegment struct {
@@ -3620,9 +3497,6 @@ type HtmlFragmentSegment struct {
 // Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 type Id = string
 
-// LocalRuntimeType defines model for LocalRuntimeType.
-type LocalRuntimeType string
-
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string
 
@@ -3651,87 +3525,6 @@ type MessageReactionId = string
 // MessageSegment defines model for MessageSegment.
 type MessageSegment struct {
 	union json.RawMessage
-}
-
-// ModelSwitchApply Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes.
-type ModelSwitchApply struct {
-	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	BatchId Id                      `json:"batch_id"`
-	Items   *[]ModelSwitchSelection `json:"items,omitempty"`
-
-	// RetryBatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RetryBatchId *Id                 `json:"retry_batch_id,omitempty"`
-	Target       *ModelSwitchRuntime `json:"target,omitempty"`
-}
-
-// ModelSwitchFollower defines model for ModelSwitchFollower.
-type ModelSwitchFollower struct {
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId Id     `json:"agent_id"`
-	Name    string `json:"name"`
-}
-
-// ModelSwitchItem defines model for ModelSwitchItem.
-type ModelSwitchItem struct {
-	After *ModelSwitchRuntime `json:"after,omitempty"`
-
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId                       Id                    `json:"agent_id"`
-	Before                        *ModelSwitchRuntime   `json:"before,omitempty"`
-	ExpectedConfigurationRevision *int64                `json:"expected_configuration_revision,omitempty"`
-	Name                          *string               `json:"name,omitempty"`
-	Reason                        ModelSwitchItemReason `json:"reason"`
-	Retryable                     bool                  `json:"retryable"`
-	Status                        ModelSwitchItemStatus `json:"status"`
-	Target                        *ModelSwitchRuntime   `json:"target,omitempty"`
-}
-
-// ModelSwitchItemReason defines model for ModelSwitchItem.Reason.
-type ModelSwitchItemReason string
-
-// ModelSwitchItemStatus defines model for ModelSwitchItem.Status.
-type ModelSwitchItemStatus string
-
-// ModelSwitchLookup defines model for ModelSwitchLookup.
-type ModelSwitchLookup struct {
-	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	BatchId Id `json:"batch_id"`
-}
-
-// ModelSwitchPreview Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default.
-type ModelSwitchPreview struct {
-	AgentIds *[]Id `json:"agent_ids,omitempty"`
-
-	// Items Recheck a prior selection with its expected revisions instead of agent_ids.
-	Items        *[]ModelSwitchSelection `json:"items,omitempty"`
-	RuntimeModel *string                 `json:"runtime_model,omitempty"`
-	RuntimeType  *LocalRuntimeType       `json:"runtime_type,omitempty"`
-	Target       ModelSwitchRuntime      `json:"target"`
-}
-
-// ModelSwitchResult defines model for ModelSwitchResult.
-type ModelSwitchResult struct {
-	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	BatchId *Id                `json:"batch_id,omitempty"`
-	Items   []ModelSwitchItem  `json:"items"`
-	Target  ModelSwitchRuntime `json:"target"`
-
-	// UnselectedFollowers Informational only. These followers of Another Me will not change.
-	UnselectedFollowers *[]ModelSwitchFollower `json:"unselected_followers,omitempty"`
-}
-
-// ModelSwitchRuntime defines model for ModelSwitchRuntime.
-type ModelSwitchRuntime struct {
-	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
-	RuntimeModel    string                `json:"runtime_model"`
-	RuntimeType     LocalRuntimeType      `json:"runtime_type"`
-}
-
-// ModelSwitchSelection defines model for ModelSwitchSelection.
-type ModelSwitchSelection struct {
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId                       Id    `json:"agent_id"`
-	ExpectedConfigurationRevision int64 `json:"expected_configuration_revision"`
 }
 
 // PersonalProfileBackground The Background module; may be empty on partial profiles when another module carries content.
@@ -4431,15 +4224,6 @@ type UpdateAgentAccountProfileJSONRequestBody = AgentAccountProfileUpdateRequest
 
 // CreateAgentJSONRequestBody defines body for CreateAgent for application/json ContentType.
 type CreateAgentJSONRequestBody = AgentCreateAgentRequest
-
-// AgentModelSwitchApplyJSONRequestBody defines body for AgentModelSwitchApply for application/json ContentType.
-type AgentModelSwitchApplyJSONRequestBody = AgentModelSwitchApply
-
-// AgentModelSwitchGetJSONRequestBody defines body for AgentModelSwitchGet for application/json ContentType.
-type AgentModelSwitchGetJSONRequestBody = ModelSwitchLookup
-
-// AgentModelSwitchPreviewJSONRequestBody defines body for AgentModelSwitchPreview for application/json ContentType.
-type AgentModelSwitchPreviewJSONRequestBody = ModelSwitchPreview
 
 // GetAgentJSONRequestBody defines body for GetAgent for application/json ContentType.
 type GetAgentJSONRequestBody = AgentGetAgentRequest

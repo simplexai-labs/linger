@@ -227,10 +227,6 @@ export type TeamHubRoutineCadence = components["schemas"]["RoutineCadence"];
 export type TeamHubScheduledRoutine = TeamHubRoutine & {
   cadence: TeamHubRoutineCadence;
 };
-export type TeamHubDeliveryChoice = Pick<
-  TeamHubMessageCreateInput,
-  "delivery_mode" | "target_run_id"
->;
 export type TeamHubMessageCreateInput =
   components["schemas"]["MessageCreateRequest"];
 export type TeamHubMessageFileSegment = components["schemas"]["FileSegment"];
@@ -259,7 +255,6 @@ export type TeamHubRunVisibilityKind =
  * Run's last event ordinal, which only grows.
  */
 export interface TeamHubRunStatus {
-  steering?: TeamHubRoomRunStatus["steering"];
   id: string;
   run_id: string;
   room_id: string;
@@ -429,7 +424,6 @@ export type TeamHubInvalidationResource =
   | "directory"
   | "agents"
   | "another-me"
-  | "chat-layout"
   | "meetings"
   | "computers"
   | "connections"

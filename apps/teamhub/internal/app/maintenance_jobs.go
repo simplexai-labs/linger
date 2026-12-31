@@ -72,7 +72,6 @@ type (
 	documentAssetCollectArgs     struct{}
 	documentRetentionArgs        struct{}
 	scheduleRepairArgs           struct{}
-	staleWorkArgs                struct{}
 	connectionAuthReconcileArgs  struct{}
 	connectionReconcileSweepArgs struct{}
 	mailSyncSweepArgs            struct{}
@@ -96,8 +95,6 @@ func (documentAssetCollectArgs) Kind() string                 { return "maintena
 func (documentAssetCollectArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
 func (documentRetentionArgs) Kind() string                    { return "maintenance.document_retention" }
 func (documentRetentionArgs) InsertOpts() river.InsertOpts    { return maintenanceInsertOpts }
-func (staleWorkArgs) Kind() string                            { return "maintenance.stale_work_items" }
-func (staleWorkArgs) InsertOpts() river.InsertOpts            { return maintenanceInsertOpts }
 func (scheduleRepairArgs) Kind() string                       { return "maintenance.schedule_repair" }
 func (scheduleRepairArgs) InsertOpts() river.InsertOpts       { return maintenanceInsertOpts }
 
@@ -210,10 +207,6 @@ func (a *App) maintenanceJobs(workers *river.Workers, lifecycleWorkers bool) []*
 		_, err := a.agentCredentials.DeleteExpired(ctx)
 		return err
 	})
-	addSweepWorker[staleWorkArgs](workers, func(ctx context.Context) error {
-		now := time.Now().UTC()
-		return drainSweep(ctx, func(ctx context.Context) (bool, error) { return a.workItems.ScanStale(ctx, now) })
-	})
 	addSweepWorker[scheduleRepairArgs](workers, func(ctx context.Context) error {
 		return a.reminders.EnqueueOverdueOccurrences(ctx)
 	})
@@ -225,7 +218,6 @@ func (a *App) maintenanceJobs(workers *river.Workers, lifecycleWorkers bool) []*
 	}
 	return append(periodic,
 		sweepSchedule[scheduleRepairArgs](scheduleRepairInterval),
-		sweepSchedule[staleWorkArgs](time.Minute),
 		sweepSchedule[retentionArgs](retentionInterval),
 	)
 }

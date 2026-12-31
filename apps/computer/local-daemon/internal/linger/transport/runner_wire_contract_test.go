@@ -119,7 +119,7 @@ func TestRunnerWireContractFixtures(t *testing.T) {
 			protocol.CommandAgentRunnerEnsure, protocol.CommandAgentRunnerRemove, protocol.CommandAgentCLICredentialPut,
 			protocol.CommandDebugInspect, protocol.CommandCapabilitySkillsScan, protocol.CommandCapabilityBrowserConnect,
 			protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels,
-			protocol.CommandCapabilityProcessResources, protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsKit, protocol.CommandCapabilityLocalModelsCustom, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize, protocol.CommandCapabilityLocalTtsStream, protocol.CommandLocalTtsStreamCancel, protocol.CommandCapabilityModelSource, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
+			protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsKit, protocol.CommandCapabilityLocalModelsCustom, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize, protocol.CommandCapabilityLocalTtsStream, protocol.CommandLocalTtsStreamCancel, protocol.CommandCapabilityModelSource, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
 			protocol.CommandOperationCancel, protocol.CommandOperationAck, protocol.CommandProviderPrepare,
 			protocol.CommandSessionCompact, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
 			protocol.CommandComputerToolCall} {
@@ -271,8 +271,6 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	capability(protocol.EventCapabilityModelSourceFailed, "model_source", "failed", map[string]any{"action": "apply", "error": failure})
 	capability(protocol.EventCapabilityDownloadSourceSucceeded, "download_source", "succeeded", map[string]any{"action": "status", "download_source": map[string]any{"preference": "auto", "env_forced": false}})
 	capability(protocol.EventCapabilityDownloadSourceFailed, "download_source", "failed", map[string]any{"action": "set", "error": failure})
-	capability(protocol.EventCapabilityProcessResourcesSucceeded, "process_resources", "succeeded", map[string]any{"metrics": map[string]any{"generation": "gen1", "sampled_at": "2026-10-28T00:00:00Z", "partial": false, "batches": []any{}}})
-	capability(protocol.EventCapabilityProcessResourcesFailed, "process_resources", "failed", map[string]any{"error": failure})
 	capability(protocol.EventCapabilityLocalModelsStaticMetricsSucceeded, "local_models_static_metrics", "succeeded", map[string]any{"metrics": map[string]any{"captured_at": "2026-10-28T00:00:00Z", "vram_budget": map[string]any{"limit_bytes": 12669870080, "pool_kind": "metal", "total_ram_bytes": 17179869184}, "models": []any{}}})
 	capability(protocol.EventCapabilityLocalModelsStaticMetricsFailed, "local_models_static_metrics", "failed", map[string]any{"error": failure})
 	capability(protocol.EventCapabilityLocalModelsImportSucceeded, "local_models_import", "succeeded", map[string]any{"action": "import", "imported": map[string]any{"model_id": "local-qwen3-8b:Q4_K_M", "already_existed": false}})

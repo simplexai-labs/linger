@@ -2,6 +2,7 @@ import { useRoomRenderTiming } from "./room-render-timing";
 /* oxlint-disable react-doctor/no-giant-component -- Navigation owns Room grouping, activity state, and the create-Agent flow so these controls share one sidebar lifecycle. */
 import {
   AlertCircleIcon,
+  ArrowDown01Icon,
   Cancel01Icon,
   PinIcon,
   Search01Icon,
@@ -24,7 +25,6 @@ import { Link, useNavigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { ChatSearchResults } from "@/features/search/chat-search-results";
 import { searchShortcutLabel } from "@/features/search/search-shortcut";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
 import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
@@ -37,7 +37,6 @@ import type {
   TeamHubTenant,
 } from "@/features/teamhub/teamhub-types";
 
-import { ChatSections, NavSection, useChatLayout } from "./chat-layout";
 import { ChannelBrandIcon } from "./channel-icon";
 import { displayRoomLatestMessage } from "./cards/agent-opening";
 import { ActorAvatar } from "./members/actor-avatar";
@@ -57,6 +56,7 @@ import {
   AgentRowMenu,
   type ContextMenuPoint,
   NavRowInlineRename,
+  pinnedFirst,
   RoomRowMenu,
   useAgentRename,
   useRoomPin,
@@ -119,17 +119,21 @@ export function RoomSecondaryNavigation({
         Date.parse(right.latest_message?.created_at ?? right.created_at) -
         Date.parse(left.latest_message?.created_at ?? left.created_at),
     );
-  const [search, setSearch] = useState("");
-  const layout = useChatLayout(
-    tenant.id,
-    rooms,
-    (room) =>
-      visibleRoomIds.has(room.id) &&
-      !room.channel &&
-      (room.kind === "room" ||
-        (room.kind === "direct" &&
-          room.id !== anotherMeRoomId &&
-          room.direct_peer?.kind === "agent")),
+  const chats = pinnedFirst(
+    rooms
+      .filter(
+        (room) =>
+          !room.channel &&
+          (room.kind === "room" ||
+            (room.kind === "direct" &&
+              room.id !== anotherMeRoomId &&
+              room.direct_peer?.kind === "agent")),
+      )
+      .sort(
+        (left, right) =>
+          Date.parse(right.latest_message?.created_at ?? right.created_at) -
+          Date.parse(left.latest_message?.created_at ?? left.created_at),
+      ),
   );
   const roomPin = useRoomPin(tenant.id);
   const roomRename = useRoomRename(tenant.id);
@@ -177,8 +181,9 @@ export function RoomSecondaryNavigation({
     anotherMeRoom && visibleRoomIds.has(anotherMeRoom.id)
       ? anotherMeRoom
       : undefined;
+  const visibleChats = chats.filter((room) => visibleRoomIds.has(room.id));
   const listRef = useRef<HTMLDivElement>(null);
-  const reorderKey = layout.ordered
+  const reorderKey = visibleChats
     .map((room) => `${room.id}:${room.pinned_at ? 1 : 0}`)
     .join("|");
   useNavReorderFlip(listRef, reorderKey);
@@ -207,17 +212,23 @@ export function RoomSecondaryNavigation({
     });
   }
 
-  const searchResults = search.trim() ? (
-    <ChatSearchResults
-      text={search}
-      rooms={rooms}
-      tenantId={tenant.id}
-      onOpen={() => {
-        setSearch("");
+  const searchButton = (
+    <button
+      aria-keyshortcuts="Control+k Meta+k"
+      aria-label={t(roomListMessages.search)}
+      className="room-secondary-navigation-search flex h-7 w-full min-w-0 shrink items-center justify-between gap-1.5 rounded-lg bg-card px-2.5 text-xs text-muted-foreground shadow-outline transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11"
+      onClick={() => {
+        onOpenSearch?.();
         onCloseMobile();
       }}
-    />
-  ) : null;
+      title={searchTitle}
+      type="button"
+    >
+      <span className="truncate">{t(roomListMessages.searchChats)}</span>
+      <Icon className="shrink-0" icon={Search01Icon} size={14} />
+    </button>
+  );
+
   return (
     <nav
       aria-label={t(roomListMessages.navigation)}
@@ -314,37 +325,10 @@ export function RoomSecondaryNavigation({
         className="room-secondary-navigation-list workspace-scrollbar flex-1 space-y-3 overflow-y-auto pb-1 pt-2"
         ref={listRef}
       >
-        <div className="room-secondary-navigation-search flex h-9 items-center gap-2 rounded-lg border border-input bg-card px-2.5 text-muted-foreground focus-within:border-foreground/50">
-          <Icon icon={Search01Icon} size={15} />
-          <input
-            type="search"
-            value={search}
-            aria-label={t(roomListMessages.searchChats)}
-            placeholder={t(roomListMessages.searchChats)}
-            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setSearch("");
-            }}
-          />
-          {onCollapse ? (
-            <button
-              aria-keyshortcuts="Control+k Meta+k"
-              aria-label={t(roomListMessages.search)}
-              title={searchTitle}
-              className="rounded px-1 text-xs hover:bg-muted"
-              type="button"
-              onClick={() => {
-                onOpenSearch?.();
-                onCloseMobile();
-              }}
-            >
-              {searchShortcutLabel()}
-            </button>
-          ) : null}
-        </div>
-        {layout.dialog}
-        {searchResults ?? navigationStatus ?? (
+        {onCollapse ? searchButton : null}
+        {/* While the list loads only its skeleton shows; the card and list
+            land together once everything has settled. */}
+        {navigationStatus ?? (
           <>
             {visibleAnotherMeRoom ? (
               <AnotherMeCard
@@ -390,10 +374,7 @@ export function RoomSecondaryNavigation({
                 </NavRow>
               ))}
             </NavSection>
-            <ChatSections
-              layout={layout}
-              openRoomId={openMenu?.roomId}
-              renamingRoomId={renaming?.roomId}
+            <NavSection
               action={
                 <AgentCreateMenu
                   onCreateRoom={onCreateRoom}
@@ -403,8 +384,9 @@ export function RoomSecondaryNavigation({
                   }}
                 />
               }
+              title={t(roomListMessages.messages)}
             >
-              {(room, layoutItems) => {
+              {visibleChats.map((room) => {
                 const isMenuOpen = openMenu?.roomId === room.id;
                 const menuAnchor = isMenuOpen ? openMenu.anchorPoint : null;
                 const isRenamingRow = renaming?.roomId === room.id;
@@ -432,7 +414,6 @@ export function RoomSecondaryNavigation({
                     <NavRow
                       actions={
                         <RoomRowMenu
-                          layoutItems={layoutItems}
                           anchorPoint={menuAnchor}
                           onOpenChange={(nextOpen) =>
                             handleMenuOpenChange(room.id, nextOpen)
@@ -533,7 +514,6 @@ export function RoomSecondaryNavigation({
                             ? undefined
                             : peer.id
                         }
-                        layoutItems={layoutItems}
                         anchorPoint={menuAnchor}
                         anotherMeRoomId={anotherMeRoomId}
                         name={actorDisplayName(peer, t)}
@@ -573,8 +553,8 @@ export function RoomSecondaryNavigation({
                     />
                   </NavRow>
                 );
-              }}
-            </ChatSections>
+              })}
+            </NavSection>
           </>
         )}
       </div>
@@ -594,6 +574,45 @@ export function RoomSecondaryNavigation({
           )
         : null}
     </nav>
+  );
+}
+
+function NavSection({
+  action,
+  children,
+  title,
+}: {
+  action?: ReactNode;
+  children: ReactNode;
+  title: string;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  return (
+    <section className="space-y-1">
+      <div
+        className={`flex h-7 items-center gap-1 rounded-lg pl-2 ${action ? "pr-0" : "pr-2"}`}
+      >
+        <h2 className="min-w-0 flex-1">
+          <button
+            aria-expanded={!collapsed}
+            className="flex h-7 w-full min-w-0 items-center gap-1 text-left text-sm leading-[18px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
+            onClick={() => setCollapsed((value) => !value)}
+            type="button"
+          >
+            <Icon
+              className={`size-3.5 shrink-0 transition-transform ${collapsed ? "-rotate-90" : ""}`}
+              icon={ArrowDown01Icon}
+              size={14}
+            />
+            <span className="truncate">{title}</span>
+          </button>
+        </h2>
+        {action ? (
+          <div className="relative flex shrink-0 items-center">{action}</div>
+        ) : null}
+      </div>
+      {collapsed ? null : <div className="space-y-1">{children}</div>}
+    </section>
   );
 }
 

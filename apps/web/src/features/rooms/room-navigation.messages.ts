@@ -2,10 +2,6 @@ import { defineMessages } from "@/i18n/messages";
 
 /** The rail and the shell around it. */
 export const navigationMessages = defineMessages("navigation", {
-  workItems: "Work Items",
-  liveCenter: "Live Center",
-  needsYou: "Needs You",
-  automation: "Automation",
   sidebar: "Collaboration sidebar",
   primary: "Primary navigation",
   space: "{name}'s space",

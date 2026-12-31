@@ -111,19 +111,6 @@ type AgentAccessCredential struct {
 	AssignmentRevision pgtype.Int8        `json:"assignment_revision"`
 }
 
-type AgentChat struct {
-	RoomID          string      `json:"room_id"`
-	TenantID        string      `json:"tenant_id"`
-	HumanActorID    string      `json:"human_actor_id"`
-	AgentActorID    string      `json:"agent_actor_id"`
-	SessionKind     string      `json:"session_kind"`
-	Title           string      `json:"title"`
-	OriginRoomID    pgtype.Text `json:"origin_room_id"`
-	OriginMessageID pgtype.Text `json:"origin_message_id"`
-	SnapshotID      pgtype.Text `json:"snapshot_id"`
-	VisiblePrefix   []byte      `json:"visible_prefix"`
-}
-
 type AgentContextInboxCursor struct {
 	ContextKey          string             `json:"context_key"`
 	InboxID             string             `json:"inbox_id"`
@@ -227,13 +214,6 @@ type AgentMemory struct {
 	Document []byte `json:"document"`
 }
 
-type AgentMessageDelivery struct {
-	MessageID   string      `json:"message_id"`
-	Mode        string      `json:"mode"`
-	TargetRunID pgtype.Text `json:"target_run_id"`
-	Reason      pgtype.Text `json:"reason"`
-}
-
 type AgentPresentationSequence struct {
 	ID               string             `json:"id"`
 	TenantID         string             `json:"tenant_id"`
@@ -283,15 +263,6 @@ type AgentRegistration struct {
 	AssignmentRevision           int64              `json:"assignment_revision"`
 	ReceivesAllMessages          bool               `json:"receives_all_messages"`
 	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
-}
-
-type AgentRunRecovery struct {
-	RunID             string `json:"run_id"`
-	SessionRevision   int64  `json:"session_revision"`
-	InputSequence     int64  `json:"input_sequence"`
-	Revision          int64  `json:"revision"`
-	State             string `json:"state"`
-	ContinuationRunID string `json:"continuation_run_id"`
 }
 
 type AgentRuntimeInput struct {
@@ -375,16 +346,6 @@ type AuthSession struct {
 	RevokedReason pgtype.Text        `json:"revoked_reason"`
 }
 
-type BackgroundModelPolicy struct {
-	TenantID      string             `json:"tenant_id"`
-	OwnerActorID  string             `json:"owner_actor_id"`
-	TaskKind      string             `json:"task_kind"`
-	OverrideModel string             `json:"override_model"`
-	Paused        bool               `json:"paused"`
-	Revision      int64              `json:"revision"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-}
-
 type CaptureMediaOutput struct {
 	ID                string             `json:"id"`
 	CaptureSessionID  string             `json:"capture_session_id"`
@@ -460,36 +421,6 @@ type CaptureTranscriptCoverage struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
-type ChatGroup struct {
-	TenantID  string             `json:"tenant_id"`
-	ActorID   string             `json:"actor_id"`
-	GroupID   string             `json:"group_id"`
-	Name      string             `json:"name"`
-	Position  int64              `json:"position"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ChatLayout struct {
-	TenantID string `json:"tenant_id"`
-	ActorID  string `json:"actor_id"`
-	Revision int64  `json:"revision"`
-}
-
-type ChatLayoutRoom struct {
-	TenantID string `json:"tenant_id"`
-	ActorID  string `json:"actor_id"`
-	RoomID   string `json:"room_id"`
-}
-
-type ChatPlacement struct {
-	TenantID string      `json:"tenant_id"`
-	ActorID  string      `json:"actor_id"`
-	RoomID   string      `json:"room_id"`
-	GroupID  pgtype.Text `json:"group_id"`
-	Position int64       `json:"position"`
-}
-
 type CommandReplay struct {
 	Scope          string             `json:"scope"`
 	Operation      string             `json:"operation"`
@@ -508,31 +439,6 @@ type ComposioSetting struct {
 	Singleton        bool               `json:"singleton"`
 	ApiKeyCiphertext []byte             `json:"api_key_ciphertext"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ConfigurationImport struct {
-	OwnerID          string      `json:"owner_id"`
-	PortableID       string      `json:"portable_id"`
-	Kind             string      `json:"kind"`
-	LocalID          string      `json:"local_id"`
-	Draft            []byte      `json:"draft"`
-	ListenerProvider pgtype.Text `json:"listener_provider"`
-	ImportLocked     bool        `json:"import_locked"`
-}
-
-type ConfigurationImportReceipt struct {
-	OwnerID    string `json:"owner_id"`
-	RequestKey string `json:"request_key"`
-	Digest     string `json:"digest"`
-	Result     []byte `json:"result"`
-}
-
-type ConfigurationMirror struct {
-	OwnerID         string             `json:"owner_id"`
-	Generation      string             `json:"generation"`
-	SyncedAt        pgtype.Timestamptz `json:"synced_at"`
-	AgentCount      int32              `json:"agent_count"`
-	AutomationCount int32              `json:"automation_count"`
 }
 
 type Decision struct {
@@ -1458,25 +1364,6 @@ type MobileRelaySetting struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-type ModelUsageEvent struct {
-	ID             int64              `json:"id"`
-	TenantID       string             `json:"tenant_id"`
-	OwnerActorID   string             `json:"owner_actor_id"`
-	AttemptKey     string             `json:"attempt_key"`
-	EntryIndex     int32              `json:"entry_index"`
-	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
-	ExecutionClass string             `json:"execution_class"`
-	TaskKind       string             `json:"task_kind"`
-	TaskSubkind    string             `json:"task_subkind"`
-	AgentActorID   string             `json:"agent_actor_id"`
-	Provider       string             `json:"provider"`
-	Model          string             `json:"model"`
-	Outcome        string             `json:"outcome"`
-	Measurement    string             `json:"measurement"`
-	Tokens         pgtype.Int8        `json:"tokens"`
-	MissingReason  string             `json:"missing_reason"`
-}
-
 type PairedPhone struct {
 	ID               string             `json:"id"`
 	AccountID        string             `json:"account_id"`
@@ -1921,15 +1808,6 @@ type RoutineEventDelivery struct {
 	Source          string             `json:"source"`
 	UpstreamEventID string             `json:"upstream_event_id"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-}
-
-type RoutineOutcome struct {
-	RoutineID     string             `json:"routine_id"`
-	BindingID     string             `json:"binding_id"`
-	Tier          string             `json:"tier"`
-	Outcome       string             `json:"outcome"`
-	ReasonCode    string             `json:"reason_code"`
-	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
 }
 
 type RuntimeLocalComputer struct {
@@ -2478,9 +2356,6 @@ type WorkItem struct {
 	TaskLeaseGeneration           pgtype.Int8        `json:"task_lease_generation"`
 	TaskLeaseExpiresAt            pgtype.Timestamptz `json:"task_lease_expires_at"`
 	Quiet                         bool               `json:"quiet"`
-	ParentWorkItemID              pgtype.Text        `json:"parent_work_item_id"`
-	LastProgressAt                pgtype.Timestamptz `json:"last_progress_at"`
-	ProgressRevision              int64              `json:"progress_revision"`
 }
 
 type WorkItemAccessGrant struct {
@@ -2551,17 +2426,4 @@ type WorkItemRoomLink struct {
 	OriginMessageID pgtype.Text        `json:"origin_message_id"`
 	LinkedByActorID string             `json:"linked_by_actor_id"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-}
-
-type WorkItemSessionLink struct {
-	WorkItemID string `json:"work_item_id"`
-	TenantID   string `json:"tenant_id"`
-	RoomID     string `json:"room_id"`
-}
-
-type WorkItemStaleReminder struct {
-	WorkItemID       string             `json:"work_item_id"`
-	ProgressRevision int64              `json:"progress_revision"`
-	RecipientActorID string             `json:"recipient_actor_id"`
-	RemindedAt       pgtype.Timestamptz `json:"reminded_at"`
 }

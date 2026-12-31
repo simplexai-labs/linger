@@ -33,26 +33,19 @@ func TestParseRoomCursors(t *testing.T) {
 	}
 }
 
-func TestPersonalHintsOnlyReachOwner(t *testing.T) {
-	for _, resource := range []string{"meetings", "chat-layout"} {
-		verifyOwnerHint(t, resource)
-	}
-}
-
-func verifyOwnerHint(t *testing.T, resource string) {
-	t.Helper()
+func TestMeetingSummaryHintOnlyReachesOwner(t *testing.T) {
 	writer := &recordingSSEWriter{}
 	stream := &humanEventStream{
 		writer: writer, flusher: writer, tenantID: "tenant_1", accountID: "account_1",
 	}
-	owner := realtime.Event{Topic: "tenant:tenant_1", Kind: "invalidate." + resource, ResourceID: "account_1"}
+	owner := realtime.Event{Topic: "tenant:tenant_1", Kind: "invalidate.meetings", ResourceID: "account_1"}
 	otherAccount, otherTenant := owner, owner
 	otherAccount.ResourceID = "account_2"
 	otherTenant.Topic = "tenant:tenant_2"
 	burst := classifyHumanWakes([]realtime.Event{otherAccount, otherTenant, owner, owner}, nil)
 	for _, hint := range burst.hints {
 		if !stream.writeInvalidation(hint) {
-			t.Fatal("personal hint closed the stream")
+			t.Fatal("meeting hint closed the stream")
 		}
 	}
 	frames := parseSSEFrames(writer.buf.String())
@@ -63,8 +56,8 @@ func verifyOwnerHint(t *testing.T, resource string) {
 	if err := json.Unmarshal([]byte(frames[0].data), &data); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(data, map[string]string{"tenant_id": "tenant_1", "id": "tenant_1", "resource": resource}) {
-		t.Fatalf("unexpected personal hint %v", data)
+	if !reflect.DeepEqual(data, map[string]string{"tenant_id": "tenant_1", "id": "tenant_1", "resource": "meetings"}) {
+		t.Fatalf("unexpected meeting hint %v", data)
 	}
 }
 

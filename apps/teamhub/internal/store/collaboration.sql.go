@@ -1024,7 +1024,6 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
        coalesce(latest.author_id,'')::text AS latest_message_author_id,
        coalesce(latest.author_kind,'')::text AS latest_message_author_kind,
        coalesce(latest.author_display_name,'')::text AS latest_message_author_display_name,
-       coalesce(chat.session_kind,'')::text AS session_kind, coalesce(chat.agent_actor_id,'')::text AS chat_agent_id,
        (r.direct_agent_actor_id IS NOT NULL)::boolean AS is_direct,
        coalesce(direct_peer.id,'')::text AS direct_peer_id,
        coalesce(direct_peer.kind,'')::text AS direct_peer_kind,
@@ -1048,11 +1047,10 @@ JOIN active_room_members membership
   ON membership.room_id=access_room.id AND membership.actor_id=caller.id
 LEFT JOIN room_member_states participation ON participation.room_id=access_room.id AND participation.actor_id=caller.id AND participation.participation_epoch_id=membership.membership_epoch_id
 LEFT JOIN room_member_states state ON state.room_id=r.id AND state.actor_id=caller.id
-LEFT JOIN agent_chats chat ON chat.room_id=r.id
 LEFT JOIN actors direct_peer
   ON direct_peer.id=r.direct_agent_actor_id AND direct_peer.tenant_id=r.tenant_id
 LEFT JOIN agent_registrations direct_registration
-  ON direct_registration.actor_id=coalesce(r.direct_agent_actor_id,chat.agent_actor_id) AND direct_registration.tenant_id=r.tenant_id
+  ON direct_registration.actor_id=r.direct_agent_actor_id AND direct_registration.tenant_id=r.tenant_id
 LEFT JOIN LATERAL (
     SELECT message.id AS message_id,event.room_seq AS message_room_seq,
            message.body AS raw_message,message.created_at AS message_created_at,
@@ -1129,8 +1127,6 @@ type ListRoomsForTenantAccountRow struct {
 	LatestMessageAuthorID          string             `json:"latest_message_author_id"`
 	LatestMessageAuthorKind        string             `json:"latest_message_author_kind"`
 	LatestMessageAuthorDisplayName string             `json:"latest_message_author_display_name"`
-	SessionKind                    string             `json:"session_kind"`
-	ChatAgentID                    string             `json:"chat_agent_id"`
 	IsDirect                       bool               `json:"is_direct"`
 	DirectPeerID                   string             `json:"direct_peer_id"`
 	DirectPeerKind                 string             `json:"direct_peer_kind"`
@@ -1185,8 +1181,6 @@ func (q *Queries) ListRoomsForTenantAccount(ctx context.Context, arg ListRoomsFo
 			&i.LatestMessageAuthorID,
 			&i.LatestMessageAuthorKind,
 			&i.LatestMessageAuthorDisplayName,
-			&i.SessionKind,
-			&i.ChatAgentID,
 			&i.IsDirect,
 			&i.DirectPeerID,
 			&i.DirectPeerKind,

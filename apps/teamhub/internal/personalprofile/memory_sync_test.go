@@ -27,7 +27,7 @@ func TestProfileMemorySyncRunsAgainAfterANewRevision(t *testing.T) {
 	current := "personal_profile_revision_a"
 	syncer := &fakeProfileMemorySyncer{}
 	worker := &profileMemorySyncWorker{
-		sync:            syncer.SyncProfileMemory,
+		syncer:          syncer,
 		currentRevision: func(context.Context, string, string) (string, error) { return current, nil },
 	}
 	job := &river.Job[ProfileMemorySyncArgs]{Args: ProfileMemorySyncArgs{TenantID: "tenant_a", OwnerActorID: "actor_a"}}

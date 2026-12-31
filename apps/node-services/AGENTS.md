@@ -161,12 +161,6 @@ not make an empty message indexable.
 
 ## Structure
 
-- `src/background-models.ts` reads TeamHub policy at admission and again
-  before dispatch. Match overrides to a ready Runtime on the target Computer.
-  A pause parks only the unfinished steps in the calendar or Session trigger
-  without spending attempts or replaying completed siblings. The gateway reports
-  each settled invocation or native compaction with its original attempt ID,
-  including attempts without reported usage. Native sessions keep their model.
 - `tests/<role>/` mirrors `src/<role>/`; host-level tests such as
   `tests/main.test.ts` and `tests/http-host.test.ts` stay flat under `tests/`.
 - Role-specific rules live in `src/agent/AGENTS.md`, `src/llm-wiki/AGENTS.md`,

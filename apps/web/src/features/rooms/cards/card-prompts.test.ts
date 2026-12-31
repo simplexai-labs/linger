@@ -44,22 +44,6 @@ describe("decisionCardHeading", () => {
     );
   });
 
-  it("names a model switch without treating the batch size as an Agent name", async () => {
-    const batch = card({
-      kind: "agent_change",
-      agent_change: {
-        action: "update",
-        agent_name: "2 Agents",
-        changes: [{ field: "models", after: "pi / byok" }],
-      },
-    });
-    expect(decisionCardHeading(batch, translate)).toBe("Switch agent models?");
-    await setLanguage("zh-CN");
-    expect(decisionCardHeading(batch, translate)).toBe(
-      zhCN.cardPrompts.agentModelSwitch,
-    );
-  });
-
   it("follows the interface language", async () => {
     await setLanguage("zh-CN");
     expect(

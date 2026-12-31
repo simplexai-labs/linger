@@ -40,15 +40,6 @@ type MessageContent struct {
 
 // NormalizeMessageCreateRequest validates a Human Message request against the Message contract.
 func NormalizeMessageCreateRequest(request httpapi.MessageCreateRequest) (MessageContent, error) {
-	mode := "auto"
-	if request.DeliveryMode != nil {
-		mode = string(*request.DeliveryMode)
-	}
-	if (mode != "auto" && mode != "queue" && mode != "steer") ||
-		(mode == "steer" && (request.TargetRunId == nil || strings.TrimSpace(*request.TargetRunId) == "" || len(*request.TargetRunId) > 256)) ||
-		(mode != "steer" && request.TargetRunId != nil) {
-		return MessageContent{}, errors.New("invalid message delivery")
-	}
 	if request.MessageKind != nil && *request.MessageKind != httpapi.Conversation {
 		return MessageContent{}, errors.New("Human messages must use conversation kind")
 	}

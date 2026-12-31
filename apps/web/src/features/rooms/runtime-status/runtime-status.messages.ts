@@ -232,40 +232,7 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   failureByokAuthenticationFailed:
     "Its BYOK API key was rejected. Check Settings › Models.",
   failureNetworkError: "Couldn't reach the model service.",
-  failureRateLimited: "Too many requests. Try again shortly.",
-  failureQuota: "Codex subscription limit reached.",
-  quotaPaused: "{name} paused · Codex subscription limit reached",
-  quotaProgress: "Progress saved · Completed tool calls: {total}",
-  quotaReset: "Reset time: {time}",
-  quotaUnknown: "Reset time unknown",
-  quotaRetry: "Retry delay in seconds: {seconds}",
-  quotaUncertain:
-    "A tool may still have taken effect. Check its destination before resuming.",
-  quotaReview: "I checked the external actions and their results.",
-  quotaResume: "Resume",
-  quotaStop: "Stop",
-  quotaLogin: "Check login",
-  quotaUnsupported:
-    "Codex does not support switching this turn between accounts.",
-  quotaSwitchStep:
-    "To change accounts for future work, stop this run first. Run codex logout, then codex login. Choose your authorized ChatGPT account. Check the sign-in method with codex login status.",
-  quotaProviderStep:
-    "CC Switch can point Codex to a custom provider. Check its billing before starting new work. Linger cannot transfer this run through CC Switch.",
-  quotaGuide: "Codex sign-in guide",
-  quotaLoginStep:
-    "On the Computer running this agent, run codex login status in the terminal.",
-  quotaAuthStep:
-    "If signed out, run codex login and sign in with ChatGPT using the original account. Never paste credentials into chat.",
-  quotaContinueStep:
-    "Wait until usage is available. Verify the recorded actions, then select Resume.",
-  quotaExpired:
-    "The original session is unavailable or has changed. Review activity before starting new work.",
-  quotaResumed: "Resumed from the saved session.",
-  quotaStopped: "Recovery stopped. Saved activity is still available.",
-  quotaFailed:
-    "Recovery could not be confirmed. Check the current status before trying again.",
-  quotaAccess:
-    "Only the agent owner can recover this run. Refresh to check availability.",
+  failureRateLimited: "Hit the model's rate limit or quota.",
   failureModelUnavailable: "Its account can't use the selected model.",
   failureModelNotOffered:
     "Its computer doesn't offer the selected model or effort.",

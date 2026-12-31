@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/resources"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -192,9 +191,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 		done: make(chan struct{}),
 	}
 	l.kitProcess = r
-	lease := resources.Host.Observe(cmd.Process.Pid, resources.Models)
 	go func() {
-		defer lease.Release()
 		if err := cmd.Wait(); err != nil && l.ctx.Err() == nil {
 			slog.Warn("local_models.kit_exit", "exit_code", cmd.ProcessState.ExitCode(), "detail", detail())
 		}

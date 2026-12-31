@@ -213,7 +213,7 @@ func (s *Service) pollBinding(ctx context.Context, provider *composio.Client, ro
 	callCtx := composio.WithRequestAuthorization(ctx, func(ctx context.Context) error { return grant.Check(ctx, store.New(s.pool)) })
 	read, err := s.fetchListenerPoll(callCtx, provider, target.connection.UpstreamConnectionID, target.spec, cursor)
 	if err != nil {
-		if derr := s.delayPoll(ctx, target.binding, pollFailureDelay(interval, err)); derr != nil {
+		if derr := s.delayPoll(ctx, bindingID, pollFailureDelay(interval, err)); derr != nil {
 			return derr
 		}
 		return &listenerPollFailed{cause: err}
@@ -327,20 +327,11 @@ func (s *Service) advancePoll(ctx context.Context, bindingID string, cursor poll
 }
 
 // delayPoll keeps a failed poll's cursor and tries again after delay.
-func (s *Service) delayPoll(ctx context.Context, binding store.RoomRoutineListener, delay time.Duration) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	q := store.New(tx)
-	if err := q.DelayRoutineListenerPoll(ctx, store.DelayRoutineListenerPollParams{ID: binding.ID, PollNextAt: requiredTimestamptz(s.currentTime().Add(delay))}); err != nil {
-		return err
-	}
-	if err := q.RecordRoutineOutcome(ctx, store.RecordRoutineOutcomeParams{RoutineID: binding.RoutineID, BindingID: binding.ID, Tier: "P2", Outcome: "failed", ReasonCode: "poll_failed"}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+func (s *Service) delayPoll(ctx context.Context, bindingID string, delay time.Duration) error {
+	return store.New(s.pool).DelayRoutineListenerPoll(ctx, store.DelayRoutineListenerPollParams{
+		PollNextAt: pgtype.Timestamptz{Time: s.currentTime().Add(delay), Valid: true},
+		ID:         bindingID,
+	})
 }
 
 // commitPoll routes the new events, writes their dedup rows, and advances the
@@ -372,34 +363,25 @@ func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListe
 		return nil
 	}
 
-	// Claim before routing so duplicates within a single fetch and overlapping
-	// bindings see the same unique key. A failed route rolls back every claim.
 	pending := shown[:0]
 	for _, event := range shown {
-		if event.EventID != "" {
-			_, err := queries.InsertRoutineEventDelivery(ctx, store.InsertRoutineEventDeliveryParams{RoutineID: record.ID, Source: event.Source, UpstreamEventID: event.EventID})
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
+		if event.EventID == "" {
+			pending = append(pending, event)
+			continue
 		}
-		pending = append(pending, event)
-	}
-	result := store.RecordRoutineOutcomeParams{RoutineID: record.ID, BindingID: binding.ID, Tier: "P2", Outcome: "succeeded"}
-	if err := queries.RecordRoutineOutcome(ctx, result); err != nil {
-		return err
-	}
-	if len(shown) > 0 {
-		result.Tier = "P1"
-		if len(pending) == 0 {
-			result.Outcome = "skipped"
-			result.ReasonCode = "duplicate_event"
-		} else if err := router(ctx, tx, record, pending); err != nil {
-			return err
+		_, derr := queries.GetRoutineEventDelivery(ctx, store.GetRoutineEventDeliveryParams{
+			RoutineID: record.ID, Source: event.Source, UpstreamEventID: event.EventID,
+		})
+		if errors.Is(derr, pgx.ErrNoRows) {
+			pending = append(pending, event)
+			continue
 		}
-		if err := queries.RecordRoutineOutcome(ctx, result); err != nil {
+		if derr != nil {
+			return derr
+		}
+	}
+	if len(pending) > 0 {
+		if err := routeListenerEventsTx(ctx, tx, queries, record, pending, router); err != nil {
 			return err
 		}
 	}

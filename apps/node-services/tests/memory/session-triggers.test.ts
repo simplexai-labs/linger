@@ -7,7 +7,6 @@ import {
   SessionTriggerMonitor,
   type SessionTriggerTarget,
 } from "../../src/memory/session-triggers.js";
-import { BackgroundPausedError } from "../../src/runtime-model-call.js";
 import { MemoryScheduler } from "../../src/memory/scheduler.js";
 import {
   readSessionlyCheckpoint,
@@ -691,44 +690,3 @@ describe("source-triggered Sessionly", () => {
     expect(store.pending.size).toBe(0);
   });
 });
-
-it.each([false, true])(
-  "preserves paused trigger work through restart (recording=%s)",
-  async (recording) => {
-    let now = at("10:11:00");
-    let paused = true;
-    const source = {
-      ...target(),
-      ...(recording ? { recordingId: "recording_a" } : {}),
-    };
-    const dispatch = vi.fn(async () => {
-      if (paused) throw new BackgroundPausedError();
-      await complete(source);
-    });
-    const scheduler = new MemoryScheduler(config, dispatch);
-    const monitor = () =>
-      new SessionTriggerMonitor(
-        root,
-        store,
-        (...args) => scheduler.runTarget(...args),
-        async () => [source],
-        () => now,
-      );
-    const tick = async () => {
-      const runner = monitor();
-      await runner.poll(now);
-      await runner.idle();
-      now = new Date(now.getTime() + 6 * 60_000);
-    };
-    for (let n = 0; n <= MAX_SESSION_TRIGGER_ATTEMPTS; n++) await tick();
-    expect([...store.pending.values()]).toMatchObject([
-      { attempts: 0, started: true },
-    ]);
-    expect(dispatch).toHaveBeenCalledTimes(MAX_SESSION_TRIGGER_ATTEMPTS + 1);
-    paused = false;
-    await tick();
-    await tick();
-    expect(store.pending.size).toBe(0);
-    expect(dispatch).toHaveBeenCalledTimes(MAX_SESSION_TRIGGER_ATTEMPTS + 2);
-  },
-);

@@ -134,11 +134,6 @@ func roomListItemModel(row store.ListRoomsForTenantAccountRow, creator store.Act
 		participation = "left"
 	}
 	model.Participation = &participation
-	if row.SessionKind != "" {
-		kind := httpapi.AgentChatKind(row.SessionKind)
-		model.SessionKind, model.Title, model.AgentActorId = &kind, &row.Name, &row.ChatAgentID
-		model.DirectPeerActive = &row.DirectPeerActive
-	}
 	if row.IsDirect {
 		model.Kind = httpapi.RoomKindDirect
 		model.DirectPeer = &httpapi.ActorRef{

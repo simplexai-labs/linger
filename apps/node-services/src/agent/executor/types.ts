@@ -112,14 +112,6 @@ export type RunVisibilityKind =
   | "background_routine";
 
 export interface Message {
-  readonly targetRunId?: string;
-  readonly forkSnapshot?: {
-    readonly id: string;
-    readonly messages: readonly {
-      readonly author: string;
-      readonly text: string;
-    }[];
-  };
   runtimeResponses?: readonly Readonly<{
     operation_id: string;
     execution_run_ref: string;

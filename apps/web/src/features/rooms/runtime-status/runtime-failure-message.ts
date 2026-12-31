@@ -11,8 +11,6 @@ const messages: Record<RuntimeExecutionFailure["code"], Message<string>> = {
   byok_authentication_failed: m.failureByokAuthenticationFailed,
   network_error: m.failureNetworkError,
   rate_limited: m.failureRateLimited,
-  quota_exhausted: m.failureQuota,
-  unknown: m.failureUnclassified,
   model_unavailable: m.failureModelUnavailable,
   model_not_offered: m.failureModelNotOffered,
   local_model_unavailable: m.failureLocalModelUnavailable,

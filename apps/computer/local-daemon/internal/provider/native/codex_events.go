@@ -75,7 +75,6 @@ type codexNotification struct {
 		Status string `json:"status"`
 	} `json:"plan"`
 	Explanation *string         `json:"explanation"`
-	RateLimits  json.RawMessage `json:"rateLimits"`
 	TokenUsage  json.RawMessage `json:"tokenUsage"`
 }
 
@@ -197,14 +196,6 @@ func codexToolItem(itemType string) bool {
 }
 
 func (op *codexOperation) project(method string, n *codexNotification) {
-	if method == "account/rateLimits/updated" {
-		if reset, matched := codexWindowReset(n.RateLimits); matched {
-			op.mu.Lock()
-			op.quotaReset = reset
-			op.mu.Unlock()
-		}
-		return
-	}
 	if codexModelOutput(method, n.Item.Type) {
 		op.requests.item("", time.Now())
 	}
@@ -330,29 +321,6 @@ func (op *codexOperation) turnFinished(n *codexNotification) {
 				failureCode = retryCode
 			}
 		}
-		if op.turnDiag.FailureCode() == "quota_exhausted" && codexGenericDiagnostic(diagnostics) {
-			diagnostics = op.turnDiag
-		}
-		if diagnostics.FailureCode() == "quota_exhausted" {
-			op.turnErr = ""
-			failureCode = "quota_exhausted"
-			// A string-only terminal error can follow a detailed quota notice.
-			if diagnostics.Recovery == nil {
-				for _, prior := range []RuntimeFailureDiagnostics{op.turnDiag, op.lastRetryDiag} {
-					if prior.Recovery != nil && prior.FailureCode() == "quota_exhausted" {
-						diagnostics.Recovery = prior.clone().Recovery
-						break
-					}
-				}
-			}
-			if diagnostics.Recovery == nil {
-				diagnostics.Recovery = newCodexRecovery(op.quotaReset)
-			}
-			if len(op.toolProgress) == 0 && !op.uncertainTool && len(op.steers) == 0 {
-				diagnostics.Recovery.Safety = "review_required"
-			}
-			message = "Codex usage limit reached"
-		}
 		op.setTurnErrorLocked(message, failureCode, diagnostics)
 	}
 	if usage, ok := codexLiveUsage(n.Turn.Usage); ok {
@@ -377,9 +345,6 @@ func (op *codexOperation) errorNotification(n *codexNotification) {
 		info = n.Error.CodexErrorInfo
 	}
 	diagnostics := codexErrorDiagnostics(info)
-	if diagnostics.FailureCode() == "quota_exhausted" {
-		message = "Codex usage limit reached"
-	}
 	op.logger.Warn("codex error notification", "message", sanitizeDiagnostic(message), "error_code", diagnostics.Code, "will_retry", n.WillRetry)
 	if n.WillRetry {
 		now := time.Now()
@@ -414,29 +379,11 @@ func (op *codexOperation) item(method string, item *codexItem) {
 		}
 		op.mu.Unlock()
 	}
-	if codexToolItem(item.Type) {
-		switch item.Type {
-		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
-			if item.ID == "" {
-				op.uncertainTool = true
-			}
-		default:
-			// A new tool type has no known completion contract.
-			op.uncertainTool = true
-		}
-	}
 	if item.ID != "" {
 		switch item.Type {
 		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
 			if !started {
 				delete(op.toolProgress, item.ID)
-				if item.Status == "completed" && (item.Type != "commandExecution" || item.ExitCode != nil && *item.ExitCode == 0) {
-					op.mu.Lock()
-					op.completedTools++
-					op.mu.Unlock()
-				} else {
-					op.uncertainTool = true
-				}
 			} else if _, open := op.toolProgress[item.ID]; !open {
 				op.toolProgress[item.ID] = time.Time{}
 			}
@@ -757,29 +704,4 @@ func (op *codexOperation) question(id json.RawMessage, params json.RawMessage) {
 		op.recordTurnFailure(err.Error(), "", RuntimeFailureDiagnostics{})
 		op.proc.transport.reply(id, nil, &codexRPCError{Code: codexQuestionRefusedCode, Message: err.Error()})
 	}
-}
-
-// Only the exhausted Codex bucket in this turn can supply a reset. An
-// unrelated bucket or a partially used window says nothing about recovery.
-func codexWindowReset(raw json.RawMessage) (reset int64, matched bool) {
-	type window struct {
-		UsedPercent int   `json:"usedPercent"`
-		ResetsAt    int64 `json:"resetsAt"`
-	}
-	var limits struct {
-		LimitID            string `json:"limitId"`
-		Primary, Secondary window
-	}
-	if json.Unmarshal(raw, &limits) != nil || limits.LimitID != "codex" {
-		return 0, false
-	}
-	for _, w := range []window{limits.Primary, limits.Secondary} {
-		if w.UsedPercent >= 100 {
-			if w.ResetsAt <= 0 {
-				return 0, true
-			}
-			reset = max(reset, w.ResetsAt)
-		}
-	}
-	return reset, true
 }

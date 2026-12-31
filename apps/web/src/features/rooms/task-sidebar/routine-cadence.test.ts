@@ -67,7 +67,7 @@ describe("once Routine cadence", () => {
 });
 
 describe("minute-interval Routine cadence", () => {
-  it("round-trips minute intervals without rounding to hours", () => {
+  it("formats every_n_minutes as Every N min and refuses draft conversion", () => {
     const cadence = {
       kind: "every_n_minutes" as const,
       timezone: "UTC",
@@ -87,9 +87,8 @@ describe("minute-interval Routine cadence", () => {
       cadence,
       enabled: true,
     } as Parameters<typeof draftFromRoutine>[0];
-    expect(cadenceFromDraft(draftFromRoutine(routine))).toEqual(cadence);
-    expect(
-      cadenceFromDraft({ ...draftFromRoutine(routine), intervalMinutes: 90 }),
-    ).toEqual({ ...cadence, interval_minutes: 90 });
+    expect(() => draftFromRoutine(routine)).toThrow(
+      "Minute-interval routines can only be edited by an Agent.",
+    );
   });
 });

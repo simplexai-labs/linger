@@ -125,59 +125,40 @@ func (s *Service) Create(ctx context.Context, caller Caller, roomID, key string,
 	}
 	room := func(*store.Queries) (string, error) { return roomID, nil }
 	return s.write(ctx, caller, "createRoutine:"+roomID, key, requestHash, room, func(ctx context.Context, tx pgx.Tx, queries *store.Queries, authority Authority) (Result, error) {
-		return createTx(ctx, tx, queries, authority, input.MentionActorID, name, instruction, cadence, enabled, trackingID, trackingPurpose)
-	})
-}
-
-// EnableImportedTx creates a scheduled Routine only after rechecking local membership.
-func EnableImportedTx(ctx context.Context, tx pgx.Tx, accountID, roomID string, input CreateInput) (Result, error) {
-	q := store.New(tx)
-	auth, err := HumanCaller(accountID).authorize(ctx, tx, q, roomID)
-	if err != nil {
-		return Result{}, err
-	}
-	cadence, err := validateCadenceInput(input.Cadence)
-	if err != nil {
-		return Result{}, err
-	}
-	return createTx(ctx, tx, q, auth, input.MentionActorID, input.Name, input.Instruction, cadence, true, pgtype.Text{}, pgtype.Text{})
-}
-
-func createTx(ctx context.Context, tx pgx.Tx, queries *store.Queries, authority Authority, mention *string, name, instruction string, cadence Cadence, enabled bool, trackingID, trackingPurpose pgtype.Text) (Result, error) {
-	roomID := authority.RoomID
-	if err := lockMention(ctx, queries, roomID, mention); err != nil {
-		return Result{}, err
-	}
-	if err := checkLimits(ctx, queries, authority, nil, cadence.Kind, enabled); err != nil {
-		return Result{}, err
-	}
-	if trackingID.Valid {
-		if _, err := queries.GetAgentOwnedTrackingItem(ctx, store.GetAgentOwnedTrackingItemParams{
-			ID: trackingID.String, AgentActorID: authority.ActorID,
-		}); err != nil {
-			return Result{}, notFound(err)
+		if err := lockMention(ctx, queries, roomID, input.MentionActorID); err != nil {
+			return Result{}, err
 		}
-	}
-	next, err := upcomingRun(cadence, enabled)
-	if err != nil {
-		return Result{}, err
-	}
-	record, err := queries.CreateRoomReminder(ctx, store.CreateRoomReminderParams{
-		ID: ids.New("routine"), TenantID: authority.TenantID, RoomID: roomID,
-		CreatedByActorID: authority.ActorID, Name: name, Instruction: instruction, MentionActorID: optionalText(mention),
-		CadenceKind: optionalText(&cadence.Kind), Timezone: routineTimezone(cadence), Hour: optionalInt4(cadence.Hour),
-		Minute: optionalInt4(cadence.Minute), Weekdays: cadence.Weekdays,
-		IntervalMinutes: optionalInt4(cadence.IntervalMinutes), RunAt: optionalTimestamptz(cadence.RunAt), Enabled: enabled,
-		NextRunAt:      optionalTimestamptz(next),
-		TrackingItemID: trackingID, TrackingPurpose: trackingPurpose,
+		if err := checkLimits(ctx, queries, authority, nil, cadence.Kind, enabled); err != nil {
+			return Result{}, err
+		}
+		if trackingID.Valid {
+			if _, err := queries.GetAgentOwnedTrackingItem(ctx, store.GetAgentOwnedTrackingItemParams{
+				ID: trackingID.String, AgentActorID: authority.ActorID,
+			}); err != nil {
+				return Result{}, notFound(err)
+			}
+		}
+		next, err := upcomingRun(cadence, enabled)
+		if err != nil {
+			return Result{}, err
+		}
+		record, err := queries.CreateRoomReminder(ctx, store.CreateRoomReminderParams{
+			ID: ids.New("routine"), TenantID: authority.TenantID, RoomID: roomID,
+			CreatedByActorID: authority.ActorID, Name: name, Instruction: instruction, MentionActorID: optionalText(input.MentionActorID),
+			CadenceKind: optionalText(&cadence.Kind), Timezone: routineTimezone(cadence), Hour: optionalInt4(cadence.Hour),
+			Minute: optionalInt4(cadence.Minute), Weekdays: cadence.Weekdays,
+			IntervalMinutes: optionalInt4(cadence.IntervalMinutes), RunAt: optionalTimestamptz(cadence.RunAt), Enabled: enabled,
+			NextRunAt:      optionalTimestamptz(next),
+			TrackingItemID: trackingID, TrackingPurpose: trackingPurpose,
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		if err := scheduleTx(ctx, tx, record.ID, next); err != nil {
+			return Result{}, err
+		}
+		return changed(ctx, queries, authority, record, "created", http.StatusCreated)
 	})
-	if err != nil {
-		return Result{}, err
-	}
-	if err := scheduleTx(ctx, tx, record.ID, next); err != nil {
-		return Result{}, err
-	}
-	return changed(ctx, queries, authority, record, "created", http.StatusCreated)
 }
 
 // Update patches a Routine. The row is locked before its revision is
@@ -317,9 +298,6 @@ func (s *Service) RunNow(ctx context.Context, caller Caller, routineID, key stri
 			}
 		}
 		if _, _, _, err := deliverReminder(ctx, tx, queries, record, false); err != nil {
-			return Result{}, err
-		}
-		if err := queries.RecordRoutineOutcome(ctx, store.RecordRoutineOutcomeParams{RoutineID: record.ID, Tier: "P0", Outcome: "succeeded"}); err != nil {
 			return Result{}, err
 		}
 		return Result{Value: reminderFromRecord(record), Status: http.StatusOK}, nil

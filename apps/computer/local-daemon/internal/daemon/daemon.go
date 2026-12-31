@@ -19,7 +19,6 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/resources"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -161,8 +160,6 @@ type backgroundWaitComputerUseReleaser interface {
 }
 
 type Daemon struct {
-	processResources  bool
-	processSampler    resources.Sampler
 	controlPlane      transport.ControlPlane
 	identityStore     transport.IdentityStore
 	executor          provider.Executor
@@ -287,7 +284,6 @@ type Daemon struct {
 	// byokAuthenticationFailed holds whether the current Agent Service declared
 	// serviceFeatureByokAuthenticationFailed in its welcome.
 	byokAuthenticationFailed atomic.Bool
-	codexRecovery            atomic.Bool
 	// runtimeFailureDetail holds whether the current Agent Service declared
 	// serviceFeatureRuntimeFailureDetail in its welcome.
 	runtimeFailureDetail atomic.Bool
@@ -463,10 +459,6 @@ type Daemon struct {
 }
 
 type activeOperation struct {
-	// The owner is resolved from the local assignment. operation.start omits it.
-	ownerActorID      string
-	usesLocalModel    bool
-	runID             string
 	identity          OperationIdentity
 	ctx               context.Context
 	cancel            context.CancelCauseFunc

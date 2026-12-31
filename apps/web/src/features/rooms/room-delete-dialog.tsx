@@ -17,11 +17,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { roomDialogMessages as m } from "./room-dialogs.messages";
-import {
-  chatLayoutQueryKey,
-  roomQueryKey,
-  tenantRoomsQueryKey,
-} from "./room-queries";
+import { roomQueryKey, tenantRoomsQueryKey } from "./room-queries";
 
 export function RoomDeleteDialog({
   closeAfterNavigation = false,
@@ -42,11 +38,10 @@ export function RoomDeleteDialog({
   /** False when deleting an inactive Room from the sidebar so the open chat stays put. */
   navigateOnDelete?: boolean;
   onClose: () => void;
-  room: Pick<TeamHubRoom, "id" | "kind" | "name" | "session_kind">;
+  room: Pick<TeamHubRoom, "id" | "kind" | "name">;
   tenantId: string;
 }) {
-  const { client, events } = useTeamHubRuntime();
-  const resumeHints = useRef<(() => void) | undefined>(undefined);
+  const { client } = useTeamHubRuntime();
   const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
@@ -74,7 +69,6 @@ export function RoomDeleteDialog({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      resumeHints.current?.();
       if (deletionConfirmedRef.current && !cacheClearedRef.current) {
         cacheClearedRef.current = true;
         queryClient.removeQueries({
@@ -97,10 +91,6 @@ export function RoomDeleteDialog({
     finishAfterRouteExit();
   }, [awaitingRouteExit, closeAfterNavigation, onDeletedRoomRoute]);
   const deleteRoom = useMutation({
-    onMutate: () => {
-      resumeHints.current = events.beginRoomDeletion?.(room.id);
-    },
-    onError: () => resumeHints.current?.(),
     mutationFn: () =>
       teamHubDone(
         client.api.DELETE("/v0/rooms/{roomId}", {
@@ -120,16 +110,11 @@ export function RoomDeleteDialog({
             ? {
                 ...current,
                 items: current.items.filter(
-                  (candidate) =>
-                    candidate.id !== room.id &&
-                    candidate.parent_room_id !== room.id,
+                  (candidate) => candidate.id !== room.id,
                 ),
               }
             : current,
       );
-      void queryClient.invalidateQueries({
-        queryKey: chatLayoutQueryKey(tenantId),
-      });
       if (!navigateOnDelete) {
         removeDeletedRoomQuery();
         onClose();
@@ -154,9 +139,8 @@ export function RoomDeleteDialog({
       ? deleteRoom.error.message
       : t(m.deleteUnconfirmed)
     : undefined;
-  const descriptionMessage = room.session_kind
-    ? m.deleteChatDescription
-    : room.kind === "direct"
+  const descriptionMessage =
+    room.kind === "direct"
       ? m.deleteDirectRoomDescription
       : m.deleteRoomDescription;
 

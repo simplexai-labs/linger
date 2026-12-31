@@ -1048,11 +1048,7 @@ describe("RunnerGateway", () => {
       }),
     );
     await expect(operation.result).resolves.toMatchObject({ type: "run" });
-    expect(recordRunOperation).toHaveBeenLastCalledWith({
-      ...identity,
-      usage,
-      outcome: "operation.completed",
-    });
+    expect(recordRunOperation).toHaveBeenLastCalledWith({ ...identity, usage });
     expect(recordRunOperation).toHaveBeenCalledTimes(3);
   });
 

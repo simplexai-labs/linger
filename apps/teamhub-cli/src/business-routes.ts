@@ -25,9 +25,6 @@ export const routesByToolName: Readonly<Record<string, TeamHubApiPostPath>> = {
   get_room_members: "/api/agent/v1/room-members/query",
   get_team_md: "/api/agent/v1/team-md/query",
   list_available_agents: "/api/agent/v1/available-agents",
-  preview_model_switch: "/api/agent/v1/agents/batch-model-switch/preview",
-  apply_model_switch: "/api/agent/v1/agents/batch-model-switch/apply",
-  get_model_switch: "/api/agent/v1/agents/batch-model-switch/get",
   get_agent: "/api/agent/v1/agents/get",
   create_agent: "/api/agent/v1/agents",
   update_agent: "/api/agent/v1/agents/updates",
@@ -145,7 +142,6 @@ export async function encodeAgentCommandBody(
       effective_payload: normalizeRoomCreationInput(caller),
     };
   }
-  if (toolName === "apply_model_switch") body = { request: validated };
   if (operationId !== undefined)
     body.invocation_id = agentOperationInvocationId(operationId);
   return body;

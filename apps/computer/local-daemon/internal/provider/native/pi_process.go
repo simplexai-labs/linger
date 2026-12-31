@@ -139,21 +139,18 @@ func piLaunch(profile Profile, cmd *exec.Cmd) (*piProcess, error) {
 		return nil, fmt.Errorf("Pi could not be started: %w", ExplainExecError(startErr))
 	}
 	logRuntimeLaunch(profile.Logger, "pi", "rpc", cmd)
-	p := &piProcess{
+	return &piProcess{
 		cmd: cmd, pid: cmd.Process.Pid, stdin: stdinWrite, stdout: stdoutRead,
 		closed:  make(chan struct{}),
 		exited:  make(chan struct{}),
 		pending: map[string]chan piReply{},
-	}
-	p.res.observe(p.pid)
-	return p, nil
+	}, nil
 }
 
 // run starts the process waiter and the stdout reader.
 func (p *piProcess) run() {
 	go func() {
 		p.waitErr = p.cmd.Wait()
-		p.res.lease.Release()
 		close(p.exited)
 	}()
 	go p.read()

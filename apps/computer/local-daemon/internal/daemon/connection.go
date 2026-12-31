@@ -389,15 +389,6 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("download_source.outcome_not_sent", "error", err)
 			}
 		}()
-	case protocol.CommandCapabilityProcessResources:
-		if !d.welcomeSeen || !d.processResources || command.ConnectionEpoch != d.connectionEpoch || command.RunnerID != d.computerID {
-			return errors.New("unnegotiated process snapshot")
-		}
-		go func() {
-			if err := d.handleProcessResources(connectionCtx, stream, command); err != nil && connectionCtx.Err() == nil {
-				slog.Warn("process_resources.outcome_not_sent")
-			}
-		}()
 	case protocol.CommandCapabilityLocalModelsStaticMetrics:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Local models static metrics command uses a stale connection epoch")
@@ -473,7 +464,6 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.setGatewayState("connected")
 	d.byokEndpoint.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokEndpoint))
 	d.byokConcurrency.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokConcurrency))
-	d.processResources = slices.Contains(command.ServiceFeatures, wire.KindProcessResources)
 	d.selfHostedModels.Store(slices.Contains(command.ServiceFeatures, "self_hosted_models"))
 	d.directPiModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDirectPiModelSource))
 	d.antigravityModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityModelSource))
@@ -500,7 +490,6 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
-	d.codexRecovery.Store(slices.Contains(command.ServiceFeatures, "codex_quota_recovery"))
 	d.byokAuthenticationFailed.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokAuthenticationFailed))
 	d.runtimeFailureDetail.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeFailureDetail))
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
@@ -748,7 +737,6 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.modelInvokeOutcomes.Store(false)
 		d.modelGatewayUnavailable.Store(false)
 		d.byokAuthenticationFailed.Store(false)
-		d.codexRecovery.Store(false)
 		d.runtimeFailureDetail.Store(false)
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
@@ -941,7 +929,6 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 		return err
 	}
 	usageFeatures := d.usageProviderFeatures()
-	allowCodexRecovery := d.codexRecovery.Load()
 	allowByokAuthFailed := d.byokAuthenticationFailed.Load()
 	for _, event := range events {
 		event, err = transport.BoundToolOutput(event)
@@ -949,7 +936,7 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 			return err
 		}
 		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
-		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed, allowCodexRecovery)
+		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed)
 		event = d.negotiatedPrestartStatus(event)
 		event = d.negotiatedActivityProgress(event)
 		if err := stream.Send(ctx, event); err != nil {
@@ -1195,7 +1182,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 		return connectionLockWait, 0
 	}
 	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
-	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load(), d.codexRecovery.Load())
+	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load())
 	event = d.negotiatedPrestartStatus(event)
 	event = d.negotiatedActivityProgress(event)
 	sendStartedAt := time.Now()

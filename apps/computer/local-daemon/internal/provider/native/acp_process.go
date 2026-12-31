@@ -140,11 +140,9 @@ func startACPProcess(
 		cancel:      cancel,
 		fixedHandle: handle,
 	}
-	p.res.observe(p.pid)
 	p.conn = newACPConn(stdinWrite, p.handleFrame, p.abortWrite)
 	go func() {
 		p.waitErr = cmd.Wait()
-		p.res.lease.Release()
 		close(p.exited)
 	}()
 	go func() {

@@ -1,7 +1,5 @@
 import type {
   CapabilityLocalModelsStaticMetricsFailed,
-  CapabilityProcessResourcesFailed,
-  CapabilityProcessResourcesSucceeded,
   CapabilityLocalModelsStaticMetricsSucceeded,
   DaemonToAgentEnvelope,
   LocalModelStaticMetricsRaw,
@@ -14,8 +12,6 @@ import {
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   FIRST_LOCAL_MODELS_METRICS_COMPUTER_VERSION,
-  FIRST_PROCESS_RESOURCES_COMPUTER_VERSION,
-  type ProcessResourcesCommand,
   isComputerVersionAtLeast,
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
@@ -66,16 +62,11 @@ export class LocalModelsStaticMetricsError extends Error {
 }
 
 export type LocalModelsStaticMetricsOutcome =
-  | CapabilityProcessResourcesSucceeded
-  | CapabilityProcessResourcesFailed
   | CapabilityLocalModelsStaticMetricsSucceeded
   | CapabilityLocalModelsStaticMetricsFailed;
 
 interface StaticMetricsWaiter {
   readonly connection: ConnectedRunner;
-  readonly kind: LocalModelsStaticMetricsOutcome["kind"];
-  readonly tenantId: string;
-  readonly ownerActorId: string;
   readonly resolve: (outcome: LocalModelsStaticMetricsOutcome) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -248,44 +239,6 @@ export class RunnerLocalModelsStaticMetrics {
     };
   }
 
-  async readProcesses(command: ProcessResourcesCommand) {
-    command.signal?.throwIfAborted();
-    const connection = this.owners
-      .connections()
-      .getConnection(command.computerId);
-    if (!isServingConnection(connection)) throw new LocalComputerOfflineError();
-    if (connection.tenantOwners.get(command.tenantId) !== command.ownerActorId)
-      throw new LocalComputerNotFoundError();
-    if (
-      !isComputerVersionAtLeast(
-        connection.hello.daemon_version,
-        FIRST_PROCESS_RESOURCES_COMPUTER_VERSION,
-      )
-    )
-      throw new LocalModelsStaticMetricsError(
-        "process_resources_unavailable",
-        "This Computer needs an update.",
-        true,
-      );
-    const result = await this.#request(
-      connection,
-      command.tenantId,
-      command.ownerActorId,
-      "process_resources",
-      {},
-      command.signal,
-    );
-    if (result.kind !== "process_resources")
-      throw new RunnerGatewayProtocolError(
-        "Unexpected process resource response",
-      );
-    const { batches, ...sample } = result.metrics;
-    return {
-      ...sample,
-      processes: batches.flatMap((batch) => batch.processes),
-    };
-  }
-
   async #queryDaemonSnapshot(
     connection: ConnectedRunner,
     tenantId: string,
@@ -293,29 +246,6 @@ export class RunnerLocalModelsStaticMetrics {
     confirmedKeysByModel: Readonly<Record<string, readonly string[]>>,
     signal?: AbortSignal,
   ): Promise<LocalModelsStaticMetricsSnapshot> {
-    const result = await this.#request(
-      connection,
-      tenantId,
-      ownerActorId,
-      "local_models_static_metrics",
-      confirmedKeysByModel,
-      signal,
-    );
-    if (result.kind !== "local_models_static_metrics")
-      throw new RunnerGatewayProtocolError(
-        "Unexpected static metrics response",
-      );
-    return result.metrics;
-  }
-
-  async #request(
-    connection: ConnectedRunner,
-    tenantId: string,
-    ownerActorId: string,
-    kind: LocalModelsStaticMetricsOutcome["kind"],
-    confirmedKeysByModel: Readonly<Record<string, readonly string[]>>,
-    signal?: AbortSignal,
-  ) {
     const commandId = this.context.createId();
     const expiresAt = new Date(
       Date.now() + STATIC_METRICS_COMMAND_TIMEOUT_MS,
@@ -323,7 +253,7 @@ export class RunnerLocalModelsStaticMetrics {
     const hasConfirmedByModel = Object.keys(confirmedKeysByModel).length > 0;
     const envelope = parseAgentToDaemonEnvelope({
       type: "execute",
-      kind,
+      kind: "local_models_static_metrics",
       protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
       command_id: commandId,
       runner_id: connection.runnerId,
@@ -361,14 +291,7 @@ export class RunnerLocalModelsStaticMetrics {
         timer.unref();
         onAbort = () => reject(signal?.reason);
         signal?.addEventListener("abort", onAbort, { once: true });
-        this.#waiters.set(commandId, {
-          connection,
-          kind,
-          tenantId,
-          ownerActorId,
-          resolve,
-          reject,
-        });
+        this.#waiters.set(commandId, { connection, resolve, reject });
       },
     );
 
@@ -391,7 +314,7 @@ export class RunnerLocalModelsStaticMetrics {
         result.error.retryable,
       );
     }
-    return result;
+    return result.metrics;
   }
 
   receiveOutcome(
@@ -416,13 +339,7 @@ export class RunnerLocalModelsStaticMetrics {
       });
       return;
     }
-    if (
-      waiter.connection !== connection ||
-      waiter.kind !== envelope.kind ||
-      waiter.tenantId !== envelope.tenant_id ||
-      waiter.ownerActorId !== envelope.owner_actor_id ||
-      envelope.runner_id !== connection.runnerId
-    ) {
+    if (waiter.connection !== connection) {
       throw new RunnerGatewayProtocolError(
         "Runner local-models static-metrics command identity mismatch",
       );
@@ -445,7 +362,6 @@ export function isLocalModelsStaticMetricsOutcome(
 ): envelope is LocalModelsStaticMetricsOutcome {
   return (
     envelope.type === "executed" &&
-    (envelope.kind === "local_models_static_metrics" ||
-      envelope.kind === "process_resources")
+    envelope.kind === "local_models_static_metrics"
   );
 }

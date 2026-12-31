@@ -2,20 +2,15 @@ package agentruntimestate
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
-	"slices"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
-	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 )
 
 var runUsageModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$`)
@@ -125,11 +120,6 @@ func filterLocalRunUsage(raw json.RawMessage, runtimeType string) ([]RunUsage, [
 	var decoded []RunUsage
 	var rejected []runUsageRejection
 	for _, rawItem := range rawItems {
-		var fields map[string]*json.RawMessage
-		if json.Unmarshal(rawItem, &fields) != nil || fields["input"] == nil || fields["cache_read"] == nil || fields["cache_write"] == nil || fields["output"] == nil {
-			rejected = append(rejected, runUsageRejection{reason: runUsageRejectedMalformed})
-			continue
-		}
 		var usage RunUsage
 		elemDecoder := json.NewDecoder(bytes.NewReader(rawItem))
 		elemDecoder.DisallowUnknownFields()
@@ -172,7 +162,6 @@ type RecordRunOperationInput struct {
 	OperationID string
 	RuntimeType string
 	TurnID      string
-	Outcome     string
 	Usage       json.RawMessage
 }
 
@@ -221,8 +210,7 @@ func (s *Service) RecordRunOperation(ctx context.Context, input RecordRunOperati
 		if err != nil {
 			return false, err
 		}
-		terminal := len(input.Usage) > 0 || input.Outcome != ""
-		lateRequeuedUsage := terminal &&
+		lateRequeuedUsage := len(input.Usage) > 0 &&
 			run.Status == "queued" &&
 			!run.Epoch.Valid &&
 			runHasRecordedOperation(run.Usage, input.OperationID)
@@ -241,32 +229,12 @@ func (s *Service) RecordRunOperation(ctx context.Context, input RecordRunOperati
 				return false, err
 			}
 		}
-		if !terminal {
+		if len(input.Usage) == 0 {
 			return true, nil
 		}
-		var usages []RunUsage
-		if len(input.Usage) > 0 {
-			usages = filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "operation_id", input.OperationID, "run_id", input.RunID)
-		}
-		execution, err := queries.GetAgentExecutionContext(ctx, input.ContextKey)
-		if err != nil {
-			return false, err
-		}
-		class := "unclassified"
-		switch run.VisibilityKind.String {
-		case "foreground", "starting":
-			class = "foreground"
-		case "background_callback", "background_check", "background_proactive", "background_routine":
-			class = "background"
-		}
-		event := store.InsertModelUsageEventParams{
-			AttemptKey:     fmt.Sprintf("run:%d:%s:%s", len(input.RunID), input.RunID, input.OperationID),
-			ExecutionClass: class, TaskKind: "run", TaskSubkind: cmp.Or(run.VisibilityKind.String, execution.ContextKind),
-			Outcome: cmp.Or(input.Outcome, "unknown"), Measurement: "measured",
-		}
-		fresh, err := recordUsageEvents(ctx, queries, execution.AgentManagementID, input.RuntimeType, event, usages)
-		if err != nil || !fresh || len(usages) == 0 {
-			return fresh, err
+		usages := filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "operation_id", input.OperationID, "run_id", input.RunID)
+		if len(usages) == 0 {
+			return true, nil
 		}
 		return true, recordRunUsage(ctx, queries, input.RunID, input.OperationID, usages)
 	})
@@ -276,7 +244,6 @@ func (s *Service) RecordRunOperation(ctx context.Context, input RecordRunOperati
 // RecordUsageTotalsInput carries standalone Runtime usage (background model
 // calls, failed invocations, or idle compactions) to add to agent_usage_totals.
 type RecordUsageTotalsInput struct {
-	Attribution *teamhubinternal.UsageAttribution
 	RuntimeType string
 	Usage       json.RawMessage
 }
@@ -287,89 +254,12 @@ func (s *Service) RecordUsageTotals(ctx context.Context, input RecordUsageTotals
 	if !IsSupportedLocalRuntimeType(input.RuntimeType) || len(input.Usage) == 0 {
 		return ErrInvalid
 	}
-	var usages []RunUsage
-	attr := input.Attribution
-	if attr == nil || attr.Measurement != "unknown" {
-		usages = filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "runtime_type", input.RuntimeType)
-	}
-	if attr == nil && len(usages) == 0 {
+	usages := filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "runtime_type", input.RuntimeType)
+	if len(usages) == 0 {
 		return nil
 	}
 	_, err := executeTx(ctx, s, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (bool, error) {
-		if attr != nil {
-			if (attr.InvokeId == nil) == (attr.CompactId == nil) || !validText(attr.TaskKind, 1, 128) || !validText(attr.Outcome, 1, 128) ||
-				(attr.ExecutionClass != "foreground" && attr.ExecutionClass != "background" && attr.ExecutionClass != "unclassified") ||
-				(attr.Measurement != "measured" && attr.Measurement != "estimated" && attr.Measurement != "unknown") {
-				return false, ErrInvalid
-			}
-			prefix, id := "invoke:", attr.InvokeId
-			if attr.CompactId != nil {
-				prefix, id = "compact:", attr.CompactId
-			}
-			if !validText(*id, 1, 256) {
-				return false, ErrInvalid
-			}
-			event := store.InsertModelUsageEventParams{AttemptKey: prefix + *id, ExecutionClass: attr.ExecutionClass, TaskKind: attr.TaskKind, TaskSubkind: attr.TaskSubkind, Outcome: attr.Outcome, Measurement: attr.Measurement}
-			if attr.Model != nil && runUsageModelPattern.MatchString(*attr.Model) {
-				event.Model = *attr.Model
-			}
-			if attr.MissingReason != nil && attr.Measurement == "unknown" {
-				event.MissingReason = *attr.MissingReason
-			}
-			fresh, err := recordUsageEvents(ctx, queries, attr.AgentId, input.RuntimeType, event, usages)
-			if err != nil || !fresh || attr.Measurement == "estimated" {
-				return fresh, err
-			}
-			// Count a completed compaction even if only an auxiliary model reported tokens.
-			if attr.CompactId != nil && attr.Outcome == "compacted" && event.Model != "" && !slices.ContainsFunc(usages, func(u RunUsage) bool { return u.CompactionCount != nil }) {
-				count := int64(1)
-				usages = append(usages, RunUsage{Provider: runtimeUsageProvider(input.RuntimeType), Model: event.Model, CompactionCount: &count})
-			}
-		}
 		return true, addUsageTotals(ctx, queries, usages)
 	})
 	return err
-}
-
-// Resolve ownership from the registration even for receipts arriving after
-// revocation. The caller cannot attribute an attempt to an arbitrary Human.
-func recordUsageEvents(ctx context.Context, q *store.Queries, agentID, runtimeType string, event store.InsertModelUsageEventParams, usages []RunUsage) (bool, error) {
-	agent, err := q.GetAgentRuntimeRegistrationForRunnerByManagementID(ctx, agentID)
-	if isNoRows(err) {
-		return false, ErrInvalid
-	}
-	if err != nil {
-		return false, err
-	}
-	event.TenantID, event.OwnerActorID, event.AgentActorID = agent.TenantID, agent.CreatedByActorID, agent.ActorID
-	if len(usages) == 0 {
-		event.Measurement = "unknown"
-		event.MissingReason = cmp.Or(event.MissingReason, "usage_not_reported")
-		event.Model = cmp.Or(event.Model, agent.RuntimeModel, runtimeType)
-		event.Provider = runtimeUsageProvider(runtimeType)
-		n, err := q.InsertModelUsageEvent(ctx, event)
-		return n > 0, err
-	}
-	for i, usage := range usages {
-		event.EntryIndex = int32(i)
-		event.Provider, event.Model = usage.Provider, usage.Model
-		// Input is uncached. Output already includes reasoning.
-		event.Tokens = pgtype.Int8{Int64: usage.Input + usage.CacheRead + usage.CacheWrite + usage.Output, Valid: true}
-		n, err := q.InsertModelUsageEvent(ctx, event)
-		if err != nil || n == 0 {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
-func runtimeUsageProvider(runtimeType string) string {
-	switch runtimeType {
-	case "codex":
-		return "openai"
-	case "claude":
-		return "anthropic"
-	default:
-		return runtimeType
-	}
 }

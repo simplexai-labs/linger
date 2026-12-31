@@ -10,7 +10,7 @@ import { formatLocale } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { useCallback, useState, type RefCallback } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Select, SelectItem } from "@/components/ui/select";
@@ -28,7 +28,6 @@ import {
 } from "./work-item-queries";
 import { capitalize, formatWorkItemDate } from "./work-item-format";
 import { WorkItemDetailDrawer } from "./work-item-detail-drawer";
-import { WorkNavigation } from "./work-navigation";
 import { dashboardWorkItemPath } from "./work-item-routes";
 import { createWorkItemRoomFilterModel } from "./work-item-room-filter";
 import { workItemsMessages as m } from "./work-items.messages";
@@ -62,16 +61,17 @@ export function WorkItemsPage() {
   const dashboardSearch = roomId
     ? new URLSearchParams({ room: roomId }).toString()
     : "";
-  const navigate = useNavigate();
+  const [dismissedWorkItemId, setDismissedWorkItemId] = useState<
+    string | undefined
+  >();
+  // The bare /dashboard route is not mounted; dismiss locally so closing the
+  // drawer on /dashboard/:workItemId stays on the work item URL instead of 404.
   const closeDetail = useCallback(() => {
-    void navigate(
-      {
-        pathname: `/t/${encodeURIComponent(tenantId)}/dashboard`,
-        search: dashboardSearch,
-      },
-      { replace: true },
-    );
-  }, [navigate, tenantId, dashboardSearch]);
+    setDismissedWorkItemId(focusedWorkItemId);
+  }, [focusedWorkItemId]);
+  const openDetail = useCallback(() => {
+    setDismissedWorkItemId(undefined);
+  }, []);
   const workItemsQuery = useQuery(
     tenantWorkItemsDashboardQueryOptions(client, tenantId),
   );
@@ -120,10 +120,13 @@ export function WorkItemsPage() {
   const rooms = roomsQuery.data;
   if (!data || !rooms) return <WorkItemsLoading />;
   const items = mergeFocusedWorkItem(data.items, focusedWorkItemQuery.data);
-  const detailWorkItem = focusedWorkItemId
+  const focusedWorkItem = focusedWorkItemId
     ? items.find((item) => item.id === focusedWorkItemId)
     : undefined;
-  const byId = new Map(items.map((item) => [item.id, item]));
+  const detailWorkItem =
+    focusedWorkItem && dismissedWorkItemId !== focusedWorkItem.id
+      ? focusedWorkItem
+      : undefined;
   const roomFilter = createWorkItemRoomFilterModel(rooms.items, items, t);
   const filteredItems = items.filter((item) =>
     roomFilter.matches(item, roomId),
@@ -138,7 +141,6 @@ export function WorkItemsPage() {
 
   return (
     <main className="work-items-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-app-surface">
-      <WorkNavigation tenantId={tenantId} />
       <header className="work-items-header shrink-0 px-5 py-3 sm:px-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -170,8 +172,8 @@ export function WorkItemsPage() {
 
       {items.length ? (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-          <div className="work-items-board workspace-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto lg:overflow-y-hidden p-4 sm:p-5">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:h-full lg:grid-cols-4">
+          <div className="work-items-board workspace-scrollbar min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-5">
+            <div className="grid h-full min-w-[960px] grid-cols-4 gap-3">
               {dashboardColumns.map((column) => (
                 <WorkItemColumn
                   column={column}
@@ -181,7 +183,7 @@ export function WorkItemsPage() {
                     (item) => dashboardColumnFor(item) === column.id,
                   )}
                   key={column.id}
-                  byId={byId}
+                  onSelectWorkItem={openDetail}
                   originRoomLabel={roomFilter.originLabel}
                   search={dashboardSearch}
                   tenantId={tenantId}
@@ -192,7 +194,6 @@ export function WorkItemsPage() {
           {detailWorkItem ? (
             <WorkItemDetailDrawer
               item={detailWorkItem}
-              items={items}
               onClose={closeDetail}
               originRoomLabel={roomFilter.originLabel(detailWorkItem)}
               rooms={rooms.items}
@@ -298,38 +299,12 @@ function RoomFilter({
   );
 }
 
-// Preserve the board's status columns even when parent and child differ.
-function treeOrder(items: TeamHubWorkItem[]) {
-  const ids = new Set(items.map((item) => item.id));
-  const children = new Map<string, TeamHubWorkItem[]>();
-  for (const item of items) {
-    const key =
-      item.parent_work_item_id && ids.has(item.parent_work_item_id)
-        ? item.parent_work_item_id
-        : "";
-    const group = children.get(key) ?? [];
-    group.push(item);
-    children.set(key, group);
-  }
-  const ordered: { item: TeamHubWorkItem; depth: number }[] = [];
-  const stack = (children.get("") ?? [])
-    .map((item) => ({ item, depth: 0 }))
-    .reverse();
-  while (stack.length) {
-    const node = stack.pop()!;
-    ordered.push(node);
-    for (const child of (children.get(node.item.id) ?? []).slice().reverse())
-      stack.push({ item: child, depth: node.depth + 1 });
-  }
-  return ordered;
-}
-
 function WorkItemColumn({
   column,
   focusedCardRef,
   focusedWorkItemId,
   items,
-  byId,
+  onSelectWorkItem,
   originRoomLabel,
   search,
   tenantId,
@@ -338,7 +313,7 @@ function WorkItemColumn({
   focusedCardRef: RefCallback<HTMLAnchorElement>;
   focusedWorkItemId?: string;
   items: TeamHubWorkItem[];
-  byId: Map<string, TeamHubWorkItem>;
+  onSelectWorkItem: () => void;
   originRoomLabel: (item: TeamHubWorkItem) => string;
   search: string;
   tenantId: string;
@@ -385,32 +360,20 @@ function WorkItemColumn({
           className="workspace-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto px-1 pb-2"
           id={isClosed ? "work-item-column-closed-items" : undefined}
         >
-          {treeOrder(items).map(({ item, depth }) => (
-            <li
-              key={item.id}
-              style={{ paddingInlineStart: Math.min(depth, 3) * 12 }}
-            >
+          {items.map((item) => (
+            <li key={item.id}>
               <Link
                 aria-current={
                   item.id === focusedWorkItemId ? "location" : undefined
                 }
                 className="work-item-card block px-3 py-2.5 text-app-ink outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                onClick={onSelectWorkItem}
                 ref={item.id === focusedWorkItemId ? focusedCardRef : undefined}
                 to={{
                   pathname: dashboardWorkItemPath(tenantId, item.id),
                   search,
                 }}
               >
-                {item.parent_work_item_id ? (
-                  <span className="mb-1 block truncate text-xs text-app-subtle">
-                    ↳ {byId.get(item.parent_work_item_id)?.title ?? t(m.parent)}
-                  </span>
-                ) : null}
-                {item.stale_reminder_at ? (
-                  <span className="mb-1 block text-xs font-medium text-app-warning">
-                    {t(m.stale)}
-                  </span>
-                ) : null}
                 <span className="flex items-start justify-between gap-2">
                   <span className="min-w-0 [overflow-wrap:anywhere] text-sm font-semibold leading-5">
                     {item.title}

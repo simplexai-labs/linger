@@ -300,7 +300,6 @@ export async function dreamProactiveGuideline(
         })),
       })),
     }),
-    taskKind: "proactive_dreaming",
     schemaName: "proactive_guideline_update",
     schema: dreamSchema,
     reasoningEffort: "low",

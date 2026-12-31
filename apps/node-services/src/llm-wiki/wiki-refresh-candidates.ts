@@ -1,4 +1,3 @@
-import { BackgroundPausedError } from "../runtime-model-call.js";
 import type {
   GenerateMeetingSummary,
   ReadMeetingSummary,
@@ -105,7 +104,6 @@ export class WikiRefreshCandidateError extends Error {
       | "WIKI_RUNTIME_AUTH_REQUIRED"
       | "WIKI_RUNTIME_UNAVAILABLE"
       | "WIKI_SERVICE_STOPPING"
-      | "WIKI_TASK_PAUSED"
       | "WIKI_REFRESH_CANDIDATE_REQUEST_INVALID"
       | "WIKI_REFRESH_GENERATION_INVALID"
       | "WIKI_REFRESH_GENERATION_UNAVAILABLE",
@@ -348,18 +346,6 @@ export class WikiRefreshCandidateService {
         // A restart stopped this generation, not a fault of its own: TeamHub
         // runs it again later without spending an attempt.
         if (this.#stopping) throw serviceStopping(error);
-        if (
-          error instanceof BackgroundPausedError ||
-          (error instanceof Error &&
-            error.cause instanceof BackgroundPausedError)
-        )
-          throw new WikiRefreshCandidateError(
-            "WIKI_TASK_PAUSED",
-            "retryable",
-            503,
-            "Wiki generation is paused",
-            { cause: error },
-          );
         writeWikiLog(
           "llm_wiki_refresh_failed",
           {

@@ -6,28 +6,17 @@ import (
 	"math"
 	"os"
 	"regexp"
-	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
-// CodexRecovery is public metadata, never a credential or a provider error message.
-type CodexRecovery struct {
-	ResetAt           string `json:"reset_at,omitempty"`
-	RetryAfterSeconds *int64 `json:"retry_after_seconds,omitempty"`
-	CompletedTools    int    `json:"completed_tools"`
-	Safety            string `json:"safety"`
-	Guidance          string `json:"recovery_guidance"`
-	AccountSwitch     string `json:"account_switch"`
-}
-
-// RuntimeFailureDiagnostics retains structured signals for classification.
+// RuntimeFailureDiagnostics is logging-only metadata about a terminal
+// failure. It never replaces Outcome.Status or Outcome.Error.
 type RuntimeFailureDiagnostics struct {
-	Code       string         `json:"code,omitempty"`
-	Recovery   *CodexRecovery `json:"-"`
-	StatusCode *int           `json:"statusCode,omitempty"`
-	ExitCode   *int           `json:"exitCode,omitempty"`
-	Signal     string         `json:"signal,omitempty"`
+	Code       string `json:"code,omitempty"`
+	StatusCode *int   `json:"statusCode,omitempty"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+	Signal     string `json:"signal,omitempty"`
 }
 
 var (
@@ -65,9 +54,7 @@ func (d RuntimeFailureDiagnostics) FailureCode() string {
 		case 401, 403:
 			return "authentication_required"
 		case 402, 429:
-			if d.Code != "usageLimitExceeded" && d.Code != "usage_limit_reached" {
-				return "rate_limited"
-			}
+			return "rate_limited"
 		}
 		if *status >= 500 {
 			return "model_service_error"
@@ -76,9 +63,7 @@ func (d RuntimeFailureDiagnostics) FailureCode() string {
 	switch d.Code {
 	case "unauthorized":
 		return "authentication_required"
-	case "usageLimitExceeded", "usage_limit_reached":
-		return "quota_exhausted"
-	case "rateLimitExceeded":
+	case "usageLimitExceeded", "rateLimitExceeded":
 		return "rate_limited"
 	case "modelNotFound":
 		// Codex names a model its account may not use in codexErrorInfo.
@@ -105,14 +90,6 @@ func (d RuntimeFailureDiagnostics) clone() RuntimeFailureDiagnostics {
 	out := RuntimeFailureDiagnostics{
 		Code:   d.Code,
 		Signal: d.Signal,
-	}
-	if d.Recovery != nil {
-		recovery := *d.Recovery
-		if seconds := recovery.RetryAfterSeconds; seconds != nil {
-			value := *seconds
-			recovery.RetryAfterSeconds = &value
-		}
-		out.Recovery = &recovery
 	}
 	if d.StatusCode != nil {
 		out.StatusCode = intPointer(*d.StatusCode)
@@ -181,22 +158,13 @@ func codexErrorDiagnostics(info json.RawMessage) RuntimeFailureDiagnostics {
 	for key, value := range object {
 		out.Code = key
 		var detail struct {
-			HTTPStatusCode    json.RawMessage `json:"httpStatusCode"`
-			ResetsAt          json.RawMessage `json:"resetsAt"`
-			RetryAfterSeconds json.RawMessage `json:"retryAfterSeconds"`
+			HTTPStatusCode json.RawMessage `json:"httpStatusCode"`
 		}
 		if json.Unmarshal(value, &detail) != nil {
 			continue
 		}
 		if status, ok := integralNumber(detail.HTTPStatusCode); ok && validHTTPStatus(status) {
 			out.StatusCode = intPointer(int(status))
-		}
-		if out.FailureCode() == "quota_exhausted" {
-			reset, _ := integralNumber(detail.ResetsAt)
-			out.Recovery = newCodexRecovery(reset)
-			if seconds, ok := integralNumber(detail.RetryAfterSeconds); ok && seconds >= 0 && seconds <= math.MaxInt32 {
-				out.Recovery.RetryAfterSeconds = &seconds
-			}
 		}
 	}
 	return out
@@ -206,7 +174,7 @@ func codexErrorDiagnostics(info json.RawMessage) RuntimeFailureDiagnostics {
 // fractional part.
 func integralNumber(raw json.RawMessage) (int64, bool) {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] == '"' || bytes.Equal(raw, []byte("null")) {
+	if len(raw) == 0 || raw[0] == '"' {
 		return 0, false
 	}
 	var number float64
@@ -214,12 +182,4 @@ func integralNumber(raw json.RawMessage) (int64, bool) {
 		return 0, false
 	}
 	return int64(number), true
-}
-
-func newCodexRecovery(reset int64) *CodexRecovery {
-	recovery := &CodexRecovery{Safety: "execution_outcome_unknown", Guidance: "check_codex_login", AccountSwitch: "unsupported"}
-	if reset > 0 && reset <= 253402300799 {
-		recovery.ResetAt = time.Unix(reset, 0).UTC().Format(time.RFC3339)
-	}
-	return recovery
 }

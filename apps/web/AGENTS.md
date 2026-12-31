@@ -39,26 +39,11 @@ clean tool completions and the next call, until a narrative beat or Run stop.
 
 ## Structure
 
-- `features/work-items` owns the tenant Dashboard and its detail route,
-  plus Automation, Live Center and Needs You. The Dashboard keeps the four
-  states, groups children by parent within each column and links to progress
-  reminders and visible conversations. Snapshot events trigger fresh reads.
-  Never merge event bodies into the personal queue. Drop expired decisions
-  locally and open the source card or Run on review. Automation reuses the
-  Room Routine editor and preserves minute intervals.
-
 - Connector authorization uses the Web completion route or, when the desktop
   bridge is available, its one-time browser callback. The signed-in desktop
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
-- Settings › Migration (`src/features/migration`) is shared by Desktop and
-  Web. Export and Refresh replace the host's one-way YAML and Markdown copy.
-  Preview reviews a selected ZIP before a separate confirmation. Each locked
-  automation requires a fresh Room binding and explicit enablement. Owners
-  can discard a draft without a binding. Confirming the last listener dismissal
-  for a provider lets automatic reminders resume on connected accounts. See the
-  [TeamHub migration guide](../teamhub/AGENTS.md#configuration-migration).
 - Settings › General › Preferences offers Light (default) and Black. The Web
   client restores `localStorage["linger.theme"]` in the HTML head before
   first paint. Sandboxed chat fragments receive palette changes through
@@ -77,22 +62,7 @@ clean tool completions and the next call, until a narrative beat or Run stop.
   `desktop-local-models-storage.ts` and shown on local Desktop computers.
   External imported model rows display copy-only paths (never calling
   `revealPath`) and non-destructive remove copy.
-- The Messages sidebar searches sessions by Room ID and title, including
-  Threads, and matches visible Agents by handle, name and localized name. A
-  match without a Direct Room opens one on demand. The personal chat layout
-  comes from TeamHub. Before the first edit, chats follow message activity.
-  Afterward each group and the ungrouped list keep manual order. Pins lead
-  their own section, newest pin first. New unplaced chats follow in creation
-  order. Another Me and Channels keep their dedicated sections. A personal
-  `chat-layout` hint refreshes the layout, and a 409 reloads it before retry.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
-  Agent chats have a separate Room per Side or Fork session. A Fork shows
-  read-only history and checks source access on each jump. Deleting a session
-  leaves the Agent and other chats intact. Sessions have fixed membership and
-  become read-only when the Agent is deleted. In a Direct, Side or Fork chat
-  with one busy Run reporting steering capability, default to Queue and bind
-  Steer to that Run. Preserve the choice in the outbox. Clear delivery notices
-  on dismissal or the next send and never retry uncertain delivery automatically.
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
@@ -325,11 +295,6 @@ activity` past the recent block limit rather than pinning permanently; only
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
-  Switch agent models lists Agents on the current Computer. It offers only
-  Runtimes last reported ready, including on offline Computers. Review the
-  preview before applying exact revisions, reuse the batch ID after a lost
-  response and request a fresh failed-only retry after a completed batch.
-  Unselected followers keep their settings. The Computer's source is untouched.
   Its tabs read and switch the Computer's model source (Local model,
   Self-hosted on supported Computers, BYOK). The Self-hosted form keeps its
   own draft and asks the Computer to discover a server on Test or refresh.
@@ -673,12 +638,6 @@ computer` group. An absent model is downloadable unless the Computer refuses
      Agent replies via `voice-dictation-reply-watcher.ts` and
      `linger.voice.dictation.tts`, and exposes the reply `soundOff` mute toggle
      in both `VoiceModeControls` and `VoiceModeMiniWindow`.
-- `src/features/background-usage` shows the owner's model inheritance,
-  overrides and pause switches in Settings. Refresh policies after a conflict.
-  Offer ready models on Another Me's Computer or the intersection of owned
-  placements for Agent memory. Keep sibling filters available after selection.
-  Usage filters apply to the full summary and daily buckets. Only the events
-  page uses a cursor. Render missing usage separately from measured zero.
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
@@ -699,10 +658,6 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Document Runtime stack (`make check-e2e-room-document`).
 
 ## Important Conventions
-
-- The [Codex quota notice](../../docs/codex-recovery.md) reads the sponsor's
-  recovery receipt. Keep unknown timing explicit and confirm external effects
-  before submitting the observed revision. A recovery never resends a Message.
 
 - Every Settings page is built from `src/features/settings/settings-ui.tsx`:
   `SettingsPage` (width, heading, actions, body spacing; or

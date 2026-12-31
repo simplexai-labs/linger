@@ -881,66 +881,11 @@ components:
       properties:
         status:
           $ref: "#/components/schemas/RoomParticipationStatus"
-    AgentChatKind:
-      type: string
-      enum: [side, fork]
-    AgentChatCreateRequest:
-      type: object
-      additionalProperties: false
-      required: [agent_actor_id, kind]
-      properties:
-        agent_actor_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        kind:
-          $ref: "#/components/schemas/AgentChatKind"
-        title:
-          type: string
-          minLength: 1
-          maxLength: 120
-        origin_room_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        origin_message_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-    AgentChatOrigin:
-      type: object
-      additionalProperties: false
-      required: [room_id, message_id, snapshot_id, messages]
-      properties:
-        room_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        message_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        snapshot_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        messages:
-          type: array
-          description: Frozen display text only. Use the authorized Message read to jump to the source.
-          items:
-            $ref: "#/components/schemas/AgentChatQuote"
-    AgentChatQuote:
-      type: object
-      additionalProperties: false
-      required: [id, author, text]
-      properties:
-        id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        author:
-          type: string
-        text:
-          type: string
     Room:
       type: object
       additionalProperties: false
       required: [id, tenant_id, kind, name, created_by, created_at, updated_at]
       properties:
-        session_kind:
-          $ref: "#/components/schemas/AgentChatKind"
-        agent_actor_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        title:
-          type: string
-        origin:
-          $ref: "#/components/schemas/AgentChatOrigin"
         snapshot_room_seq:
           type: integer
           format: int64
@@ -1022,12 +967,6 @@ components:
         - unread_message_count
         - unread_mention_count
       properties:
-        session_kind:
-          $ref: "#/components/schemas/AgentChatKind"
-        agent_actor_id:
-          $ref: "./common.yaml#/components/schemas/Id"
-        title:
-          type: string
         participation:
           $ref: "#/components/schemas/RoomParticipationStatus"
         id:
@@ -1105,48 +1044,6 @@ components:
       properties:
         pinned:
           type: boolean
-    ChatGroup:
-      type: object
-      additionalProperties: false
-      required: [group_id, name]
-      properties:
-        group_id: { type: string, minLength: 1, maxLength: 128 }
-        name: { type: string, minLength: 1, maxLength: 100 }
-    ChatPlacement:
-      type: object
-      additionalProperties: false
-      required: [room_id]
-      properties:
-        room_id: { type: string, minLength: 1 }
-        group_id: { type: string, minLength: 1, maxLength: 128 }
-    ChatLayout:
-      type: object
-      additionalProperties: false
-      required: [revision, groups, placements]
-      properties:
-        revision: { type: integer, format: int64, minimum: 0 }
-        groups:
-          type: array
-          items:
-            $ref: "#/components/schemas/ChatGroup"
-        placements:
-          type: array
-          items:
-            $ref: "#/components/schemas/ChatPlacement"
-    UpdateChatLayoutRequest:
-      type: object
-      additionalProperties: false
-      required: [expected_revision, groups, placements]
-      properties:
-        expected_revision: { type: integer, format: int64, minimum: 0 }
-        groups:
-          type: array
-          items:
-            $ref: "#/components/schemas/ChatGroup"
-        placements:
-          type: array
-          items:
-            $ref: "#/components/schemas/ChatPlacement"
     RoomPinState:
       type: object
       additionalProperties: false

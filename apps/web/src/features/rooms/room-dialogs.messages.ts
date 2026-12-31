@@ -14,8 +14,6 @@ export const roomDialogMessages = defineMessages("roomDialogs", {
   deleteRoom: "Delete Room",
   deleteRoomDescription:
     "<name>{name}</name> will be deleted. Every member will lose access to this Room. Its messages, files, and history will no longer be available.",
-  deleteChatDescription:
-    "Delete <name>{name}</name> and its messages? The Agent and all other chats will stay available.",
   deleteDirectRoomDescription:
     "<name>{name}</name> will be deleted. Its messages, files, and history will no longer be available.",
   deleteUnconfirmed:

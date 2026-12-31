@@ -335,13 +335,6 @@ func (s *codexFakeServer) turn(id json.RawMessage, compact bool) (int, bool) {
 		return 0, false
 	}
 	for _, item := range script.Items {
-		if path := os.Getenv("FAKE_COUNT_COMMANDS"); path != "" && item["method"] == "item/started" {
-			params, _ := item["params"].(map[string]any)
-			tool, _ := params["item"].(map[string]any)
-			if tool["type"] == "commandExecution" {
-				appendFile(path, "x")
-			}
-		}
 		sendScripted(item)
 	}
 	home := os.Getenv("CODEX_HOME")
@@ -605,18 +598,10 @@ func codexForceUnconfirmed(force *atomic.Bool) {
 
 var codexOverrideMu sync.Mutex
 
-func codexStartedItem(item map[string]any) map[string]any {
-	return map[string]any{"method": "item/started", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
-}
-
-func codexCompletedItem(item map[string]any) map[string]any {
-	return map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
-}
-
 func codexAgentMessage(id, text string, phase any) map[string]any {
 	item := map[string]any{"id": id, "type": "agentMessage", "text": text}
 	if phase != nil {
 		item["phase"] = phase
 	}
-	return codexCompletedItem(item)
+	return map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
 }

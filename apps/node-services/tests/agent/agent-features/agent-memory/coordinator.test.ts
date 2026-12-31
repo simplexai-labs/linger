@@ -10,7 +10,6 @@ import type {
 } from "../../../../src/agent/agent-features/agent-memory/client.js";
 import { encodeExecutionContextRef } from "../../../../src/agent/executor/context-ref.js";
 import {
-  BackgroundPausedError,
   ModelCallError,
   type ModelCall,
   type ModelCallRequest,
@@ -1015,7 +1014,6 @@ describe("Agent memory sized to the model's context window", () => {
       // The window is the one of the model the stages run on.
       expect(f.contextWindow).toHaveBeenCalledOnce();
       expect(f.contextWindow.mock.calls[0]![0]).toEqual({
-        taskKind: "agent_memory",
         placement: extractions[0]!.placement,
       });
     } finally {
@@ -1483,28 +1481,6 @@ describe("Agent memory sized to the model's context window", () => {
       expect(Object.values(f.documents.get("A")!.cursors)).toEqual([
         { thread_id: "thread-many", through: 63 },
       ]);
-    } finally {
-      await f.coordinator.close();
-    }
-  });
-
-  it("keeps a paused consolidation eligible for the next wake without backoff", async () => {
-    const f = fixture({ canReadHistory: () => false });
-    f.documents.set("A", {
-      revision: 3,
-      summary: "Summary",
-      memory: "Initial.",
-      cursors: {},
-      sessions: { ["c".repeat(64)]: waitingSession("Candidate", 3) },
-    });
-    f.respond.mockRejectedValueOnce(new BackgroundPausedError());
-    try {
-      await f.coordinator.wake("A");
-      expect(f.documents.get("A")!.pending?.stage).toBe("consolidate");
-      expect(f.documents.get("A")!.pending?.attempt).toBeUndefined();
-      await f.coordinator.wake("A");
-      expect(f.documents.get("A")!.pending).toBeUndefined();
-      expect(f.respond).toHaveBeenCalledTimes(2);
     } finally {
       await f.coordinator.close();
     }

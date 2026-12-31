@@ -12,22 +12,7 @@ export const roomListMessages = defineMessages("roomList", {
   hideChatList: "Hide Chat list",
   search: "Search",
   searchShortcut: "Search ({shortcut})",
-  searchChats: "Search chats and Agents",
-  noChats: "No matching chats or Agents",
-  newGroup: "Create group",
-  renameGroup: "Rename group",
-  removeGroup: "Remove group",
-  groupName: "Group name",
-  removeGroupHint:
-    "Chats in “{name}” will move to Ungrouped. All chats and messages will be kept.",
-  groupActions: "Group actions for {name}",
-  ungrouped: "Ungrouped",
-  moveGroup: "Move to group",
-  up: "Move up",
-  down: "Move down",
-  layoutConflict:
-    "Your layout changed on another device. Review the updated list and try again.",
-  layoutError: "Couldn’t update your chat list. Try again.",
+  searchChats: "Search chats",
   deleted: "Deleted",
   deletedChat: "{name}, Deleted",
   unreadMentions: {

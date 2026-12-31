@@ -256,7 +256,6 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // `ByokConfigInput` and reports it on `ByokSummary` and `RuntimeModel` once
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
-export const FIRST_PROCESS_RESOURCES_COMPUTER_VERSION = "0.84.0";
 export const FIRST_SELF_HOSTED_COMPUTER_VERSION = "0.83.0";
 
 // The first release that decodes `stream_deltas` and
@@ -448,11 +447,6 @@ export interface LocalComputerManagement {
     command: LocalModelsKitActionCommand,
   ): Promise<LocalModelsKitActionAck>;
 
-  readProcesses?(
-    command: ProcessResourcesCommand,
-  ): Promise<
-    import("@linger/wire-contracts/node-services-internal/types").components["schemas"]["ComputerProcessSnapshot"]
-  >;
   readLocalModelsStaticMetrics?(
     command: LocalModelsStaticMetricsCommand,
   ): Promise<LocalModelsStaticMetricsResponse>;
@@ -807,11 +801,6 @@ export interface LocalDownloadSourceCommand {
   readonly preference?: "auto" | "cn" | "global";
   readonly signal?: AbortSignal;
 }
-
-export type ProcessResourcesCommand = Omit<
-  LocalModelsStaticMetricsCommand,
-  "allowedAgentIds"
->;
 
 export interface LocalModelsStaticMetricsCommand {
   readonly tenantId: string;

@@ -200,28 +200,6 @@ describe("RunnerGateway session compaction", () => {
     }
   });
 
-  it("rechecks a native compaction pause after acquiring a slot", async () => {
-    let reads = 0;
-    const { gateway, peer } = await connect(undefined, {
-      readPolicy: async (_, task) => ({
-        task_kind: task,
-        paused: ++reads === 2,
-        revision: reads,
-        effective_model: "",
-        source: "native_session_locked",
-        override_supported: false,
-      }),
-    });
-    const before = peer.sent.length;
-    const result = await gateway.compactParkedSession(target, {
-      runtimeType: "codex",
-      signal: new AbortController().signal,
-    });
-    expect(result.outcome).toBe("no_process");
-    expect(reads).toBe(2);
-    expect(peer.sent).toHaveLength(before);
-  });
-
   it("answers no_process when the Computer disconnects while compaction waits", async () => {
     const { gateway, connection } = await connect();
     const running = await gateway.acquireModelCall(
@@ -468,8 +446,6 @@ describe("RunnerGateway session compaction", () => {
       });
       expect(usageEvents).toEqual([
         {
-          compactId: command.compact_id,
-          agentId: command.agent_id,
           runtimeType: "codex",
           outcome: "canceled",
           model: "gpt-5",
@@ -523,8 +499,6 @@ describe("RunnerGateway session compaction", () => {
       });
       expect(usageEvents).toEqual([
         {
-          compactId: command.compact_id,
-          agentId: command.agent_id,
           runtimeType: "codex",
           outcome: "canceled",
           model: "gpt-5",
@@ -644,8 +618,6 @@ describe("RunnerGateway session compaction", () => {
 
       expect(usageEvents).toEqual([
         {
-          compactId: cmd1.compact_id,
-          agentId: cmd1.agent_id,
           runtimeType: "claude",
           outcome: "compacted",
           model: "claude-opus-4-6",
@@ -668,16 +640,12 @@ describe("RunnerGateway session compaction", () => {
           ],
         },
         {
-          compactId: cmd3.compact_id,
-          agentId: cmd3.agent_id,
           runtimeType: "claude",
           outcome: "nothing_to_compact",
           model: "claude-opus-4-6",
           usage: { input: 15, cache_read: 40, cache_write: 0, output: 5 },
         },
         {
-          compactId: cmd4.compact_id,
-          agentId: cmd4.agent_id,
           runtimeType: "claude",
           outcome: "failed",
           model: "claude-opus-4-6",

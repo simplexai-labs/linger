@@ -93,7 +93,7 @@ func ProjectAgentRuntimeConfigSnapshot(
 	var effort *teamhubinternal.AgentReasoningEffort
 	if registration.RuntimeReasoningEffort.Valid {
 		value := registration.RuntimeReasoningEffort.String
-		if !IsValidReasoningEffortToken(value) {
+		if !isValidReasoningEffortToken(value) {
 			return teamhubinternal.AgentRuntimeConfigSnapshot{}, agentruntimestate.ErrConflict
 		}
 		effort = &value

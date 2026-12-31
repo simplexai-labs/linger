@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+func codexStartedItem(item map[string]any) map[string]any {
+	return map[string]any{"method": "item/started", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
+}
+
+func codexCompletedItem(item map[string]any) map[string]any {
+	return map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
+}
+
 func TestCodexActivityKinds(t *testing.T) {
 	read := map[string]any{"type": "read", "command": "cat notes.md", "name": "notes.md", "path": "/work/notes.md"}
 	search := map[string]any{"type": "search", "command": "rg flights", "query": "flights"}

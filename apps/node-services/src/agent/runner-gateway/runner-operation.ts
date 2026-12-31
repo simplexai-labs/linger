@@ -1136,9 +1136,8 @@ export class RunnerOperationState {
           if (envelope.error.failure) {
             const { detail: rawDetail, ...baseFailure } =
               envelope.error.failure;
-            const detail = baseFailure.recovery
-              ? undefined
-              : rawDetail !== undefined
+            const detail =
+              rawDetail !== undefined
                 ? sanitizeRuntimeFailureDetail(rawDetail)
                 : formatRuntimeFailureDiagnostics(envelope.error.diagnostics);
             const failure = detail ? { ...baseFailure, detail } : baseFailure;

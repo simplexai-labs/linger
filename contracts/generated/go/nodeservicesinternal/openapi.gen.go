@@ -3615,28 +3615,6 @@ type ComputerPermissionSubjectStatus struct {
 	Subject ComputerPermissionSubject `json:"subject"`
 }
 
-// ComputerProcessSample defines model for ComputerProcessSample.
-type ComputerProcessSample struct {
-	Birth        *string       `json:"birth,omitempty"`
-	Category     string        `json:"category"`
-	CpuPercent   *float64      `json:"cpu_percent,omitempty"`
-	IdleResident *bool         `json:"idle_resident,omitempty"`
-	ParentPid    *int          `json:"parent_pid,omitempty"`
-	Pid          int           `json:"pid"`
-	Reason       *string       `json:"reason,omitempty"`
-	RssBytes     *int64        `json:"rss_bytes,omitempty"`
-	Runs         *[]ProcessRun `json:"runs,omitempty"`
-	Threads      *int          `json:"threads,omitempty"`
-}
-
-// ComputerProcessSnapshot defines model for ComputerProcessSnapshot.
-type ComputerProcessSnapshot struct {
-	Generation string                  `json:"generation"`
-	Partial    bool                    `json:"partial"`
-	Processes  []ComputerProcessSample `json:"processes"`
-	SampledAt  time.Time               `json:"sampled_at"`
-}
-
 // ConflictedDocumentChangeResult defines model for ConflictedDocumentChangeResult.
 type ConflictedDocumentChangeResult struct {
 	Reason ConflictedDocumentChangeResultReason `json:"reason"`
@@ -5696,12 +5674,6 @@ type ProactiveEventJudgement struct {
 	Instructions string `json:"instructions"`
 }
 
-// ProcessRun defines model for ProcessRun.
-type ProcessRun struct {
-	OperationId string `json:"operation_id"`
-	RunId       string `json:"run_id"`
-}
-
 // ProfileMemorySyncRequest defines model for ProfileMemorySyncRequest.
 type ProfileMemorySyncRequest struct {
 	OwnerActorId AgentId `json:"owner_actor_id"`
@@ -7507,9 +7479,6 @@ type ClientInterface interface {
 
 	ActOnLocalComputerPermission(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReadLocalComputerProcesses request
-	ReadLocalComputerProcesses(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// ActOnLocalComputerRuntimeSetupWithBody request with any body
 	ActOnLocalComputerRuntimeSetupWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -8861,18 +8830,6 @@ func (c *Client) ActOnLocalComputerPermissionWithBody(ctx context.Context, tenan
 
 func (c *Client) ActOnLocalComputerPermission(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerPermissionRequest(c.Server, tenantId, ownerActorId, computerId, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) ReadLocalComputerProcesses(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadLocalComputerProcessesRequest(c.Server, tenantId, ownerActorId, computerId)
 	if err != nil {
 		return nil, err
 	}
@@ -12258,54 +12215,6 @@ func NewActOnLocalComputerPermissionRequestWithBody(server string, tenantId Tena
 	return req, nil
 }
 
-// NewReadLocalComputerProcessesRequest generates requests for ReadLocalComputerProcesses
-func NewReadLocalComputerProcessesRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/processes", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewActOnLocalComputerRuntimeSetupRequest calls the generic ActOnLocalComputerRuntimeSetup builder with application/json body
 func NewActOnLocalComputerRuntimeSetupRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -12842,9 +12751,6 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerPermissionWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerPermissionResponse, error)
 
 	ActOnLocalComputerPermissionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerPermissionResponse, error)
-
-	// ReadLocalComputerProcessesWithResponse request
-	ReadLocalComputerProcessesWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*ReadLocalComputerProcessesResponse, error)
 
 	// ActOnLocalComputerRuntimeSetupWithBodyWithResponse request with any body
 	ActOnLocalComputerRuntimeSetupWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerRuntimeSetupResponse, error)
@@ -15138,41 +15044,6 @@ func (r ActOnLocalComputerPermissionResponse) ContentType() string {
 	return ""
 }
 
-type ReadLocalComputerProcessesResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON200      *ComputerProcessSnapshot
-	JSON400      *BadRequest
-	JSON401      *Unauthenticated
-	JSON404      *NotFound
-	JSON502      *BadGateway
-	JSON503      *ServiceUnavailable
-}
-
-// Status returns HTTPResponse.Status
-func (r ReadLocalComputerProcessesResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ReadLocalComputerProcessesResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ReadLocalComputerProcessesResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type ActOnLocalComputerRuntimeSetupResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -16271,15 +16142,6 @@ func (c *ClientWithResponses) ActOnLocalComputerPermissionWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseActOnLocalComputerPermissionResponse(rsp)
-}
-
-// ReadLocalComputerProcessesWithResponse request returning *ReadLocalComputerProcessesResponse
-func (c *ClientWithResponses) ReadLocalComputerProcessesWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*ReadLocalComputerProcessesResponse, error) {
-	rsp, err := c.ReadLocalComputerProcesses(ctx, tenantId, ownerActorId, computerId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseReadLocalComputerProcessesResponse(rsp)
 }
 
 // ActOnLocalComputerRuntimeSetupWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerRuntimeSetupResponse
@@ -20056,67 +19918,6 @@ func ParseActOnLocalComputerPermissionResponse(rsp *http.Response) (*ActOnLocalC
 			return nil, err
 		}
 		response.JSON409 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest BadGateway
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest ServiceUnavailable
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON503 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseReadLocalComputerProcessesResponse parses an HTTP response from a ReadLocalComputerProcessesWithResponse call
-func ParseReadLocalComputerProcessesResponse(rsp *http.Response) (*ReadLocalComputerProcessesResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &ReadLocalComputerProcessesResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest ComputerProcessSnapshot
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
-		var dest Unauthenticated
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
 		var dest BadGateway

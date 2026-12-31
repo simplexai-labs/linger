@@ -731,118 +731,6 @@ describe("Room Chat replied Run", () => {
     await browserRoomMessageOutbox.clearAccount("account-jenny");
   });
 
-  function privateChat(active = true) {
-    const fixture = createTestTeamHubRuntime();
-    Object.assign(fixture.seed.rooms.find((room) => room.id === "room-all")!, {
-      session_kind: "side",
-      agent_actor_id: "actor-codex",
-      direct_peer_active: active,
-    });
-    return fixture;
-  }
-
-  it("keeps an inactive session readable and disables sending and chat creation", async () => {
-    const fixture = privateChat(false);
-    await renderRoomChat(fixture, await loadedRoomChatQueryClient(fixture));
-    expect(await screen.findByText("This Agent was deleted.")).toBeVisible();
-    expect(screen.queryByLabelText("Message Room")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Side chat" })).toBeNull();
-    expect(screen.getByText(/Reviewed the checklist/)).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Delete this chat" }),
-    ).toBeVisible();
-  });
-
-  it("does not route unaddressed group messages to a busy Agent", async () => {
-    const scenario = repliedRunScenario();
-    scenario.publish({ steering: { mode: "immediate" } });
-    await renderRoomChat(
-      scenario.runtime,
-      await loadedRoomChatQueryClient(scenario.runtime),
-    );
-    const editor = await screen.findByLabelText("Message Room");
-    fireEvent.change(editor, { target: { value: "For the group" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(scenario.createMessage).toHaveBeenCalledOnce());
-    expect(scenario.createMessage.mock.calls[0]?.[0].delivery).toBeUndefined();
-    expect(
-      screen.queryByRole("button", { name: "Steer (current turn)" }),
-    ).toBeNull();
-  });
-
-  it("clears a steer notice on dismissal and on the next send", async () => {
-    const fixture = privateChat();
-    fixture.server.on(
-      "GET",
-      "/v0/rooms/{roomId}/messages/{messageId}",
-      ({ params }) => ({
-        ...message(params.messageId!, "follow-up"),
-        delivery: { mode: "steer", status: "uncertain" },
-      }),
-    );
-    const scenario = repliedRunScenario(fixture);
-    scenario.publish({ steering: { mode: "immediate" } });
-    await renderRoomChat(
-      scenario.runtime,
-      await loadedRoomChatQueryClient(scenario.runtime),
-    );
-    const editor = await screen.findByLabelText("Message Room");
-    const send = (text: string) => {
-      fireEvent.change(editor, { target: { value: text } });
-      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    };
-    for (const text of ["First", "Second"]) {
-      fireEvent.click(
-        screen.getByRole("button", { name: "Steer (current turn)" }),
-      );
-      send(text);
-      expect(await screen.findByText(/Delivery is uncertain/)).toBeVisible();
-      if (text === "First") {
-        fireEvent.click(screen.getByRole("button", { name: "Close" }));
-        expect(screen.queryByText(/Delivery is uncertain/)).toBeNull();
-      }
-    }
-    send("Queue next");
-    await waitFor(() =>
-      expect(scenario.createMessage).toHaveBeenCalledTimes(3),
-    );
-    expect(scenario.createMessage.mock.calls[2]?.[0].delivery).toEqual({
-      delivery_mode: "queue",
-    });
-    expect(screen.queryByText(/Delivery is uncertain/)).toBeNull();
-  });
-
-  it("queues by default, explains boundary steering and targets only the selected Run", async () => {
-    const scenario = repliedRunScenario(privateChat());
-    scenario.publish({
-      steering: { mode: "unavailable", reason: "computer_offline" },
-    });
-    const client = await loadedRoomChatQueryClient(scenario.runtime);
-    await act(async () => {
-      await renderRoomChat(scenario.runtime, client);
-    });
-    const steer = await screen.findByRole("button", {
-      name: "Steer (current turn)",
-    });
-    expect(steer).toBeDisabled();
-    expect(screen.getByText(/computer is offline/)).toBeVisible();
-    scenario.publish({ steering: { mode: "next_tool_boundary" }, revision: 2 });
-    expect(await screen.findByText(/can’t interrupt reasoning/)).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Queue (next turn)" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(steer);
-    fireEvent.change(screen.getByLabelText("Message Room"), {
-      target: { value: "Check the draft first" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(scenario.createMessage).toHaveBeenCalledOnce());
-    expect(scenario.createMessage.mock.calls[0]?.[0].delivery).toEqual({
-      delivery_mode: "steer",
-      target_run_id: "run-replied",
-    });
-  });
-
   it("leaves the Dock when TeamHub marks the Run replied and returns when it is not", async () => {
     const scenario = repliedRunScenario();
     const queryClient = await loadedRoomChatQueryClient(scenario.runtime);
@@ -879,11 +767,7 @@ describe("Room Chat replied Run", () => {
     "sends a follow-up at once while the Run is active (replied=%s)",
     async (replied) => {
       const scenario = repliedRunScenario();
-      scenario.publish({
-        replied,
-        revision: 2,
-        steering: { mode: "immediate" },
-      });
+      scenario.publish({ replied, revision: 2 });
       const queryClient = await loadedRoomChatQueryClient(scenario.runtime);
       await act(async () => {
         await renderRoomChat(scenario.runtime, queryClient);

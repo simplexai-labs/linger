@@ -66,12 +66,6 @@ func (r *codexRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (
 				result = Outcome{Status: statusFailed, Error: codexNoResultText}
 			}
 			out = result
-			if result.Diagnostics.FailureCode() == "quota_exhausted" {
-				if r.profile.CodexModelProvider != "" && r.profile.CodexModelProvider != "openai" {
-					out.FailureCode = "rate_limited"
-				}
-				break
-			}
 			if !result.retrySafe || number >= codexMaxAttempts || overall.Err() != nil {
 				break
 			}
@@ -326,18 +320,7 @@ func (op *codexOperation) finish(ctx context.Context, failure codexFailure) Outc
 	}
 	if out.Status != statusCompleted {
 		op.mu.Lock()
-		out.Diagnostics, out.FailureCode = op.turnDiag.clone(), op.failureCode
-		if out.Diagnostics.FailureCode() == "quota_exhausted" {
-			// A transport exit or retry timeout can omit turn/completed entirely.
-			recovery := out.Diagnostics.Recovery
-			if recovery == nil {
-				recovery = newCodexRecovery(op.quotaReset)
-				out.Diagnostics.Recovery = recovery
-			} else if recovery.ResetAt == "" {
-				recovery.ResetAt = newCodexRecovery(op.quotaReset).ResetAt
-			}
-			recovery.CompletedTools = op.completedTools
-		}
+		out.Diagnostics, out.FailureCode = op.turnDiag, op.failureCode
 		op.mu.Unlock()
 	}
 	recordTiming(op.logger, time.Now(), timingCodexCleanupComplete, "thread_id", out.SessionID, "turn_id", out.TurnID, "code", code)

@@ -187,27 +187,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/processes": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        ownerActorId: components["parameters"]["OwnerActorId"];
-        computerId: components["parameters"]["ComputerId"];
-      };
-      cookie?: never;
-    };
-    /** Read a process resource snapshot from one owned Computer. */
-    get: operations["readLocalComputerProcesses"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics": {
     parameters: {
       query?: never;
@@ -2368,31 +2347,6 @@ export interface components {
       already_present?: boolean;
       was_removed?: boolean;
     };
-    ProcessRun: {
-      run_id: string;
-      operation_id: string;
-    };
-    ComputerProcessSample: {
-      pid: number;
-      parent_pid?: number;
-      birth?: string;
-      category: string;
-      idle_resident?: boolean;
-      /** Format: double */
-      cpu_percent?: number;
-      /** Format: int64 */
-      rss_bytes?: number;
-      threads?: number;
-      reason?: string;
-      runs?: components["schemas"]["ProcessRun"][];
-    };
-    ComputerProcessSnapshot: {
-      generation: string;
-      /** Format: date-time */
-      sampled_at: string;
-      partial: boolean;
-      processes: components["schemas"]["ComputerProcessSample"][];
-    };
     /** @description Internal request body for on-demand static local model performance metrics. Passes computer-scoped Agent IDs in JSON so large Agent sets never hit HTTP request-header limits. */
     LocalModelsStaticMetricsRequest: {
       allowed_agent_ids?: string[];
@@ -4048,7 +4002,7 @@ export interface components {
         "application/json": components["schemas"]["WikiRefreshCandidateErrorResponse"];
       };
     };
-    /** @description Candidate generation encountered a retryable infrastructure or provider failure. The code WIKI_COMPUTER_OFFLINE means the Wiki owner's Computer is offline; TeamHub waits for it without spending a refresh attempt. WIKI_TASK_PAUSED defers dispatch without consuming a retry. The code WIKI_SERVICE_STOPPING means LLM Wiki stopped the generation because its process is restarting; TeamHub runs it again shortly, also without spending an attempt. The code WIKI_RUNTIME_UNAVAILABLE means the owner's Local Computer Runtime is not ready for model calls. */
+    /** @description Candidate generation encountered a retryable infrastructure or provider failure. The code WIKI_COMPUTER_OFFLINE means the Wiki owner's Computer is offline; TeamHub waits for it without spending a refresh attempt. The code WIKI_SERVICE_STOPPING means LLM Wiki stopped the generation because its process is restarting; TeamHub runs it again shortly, also without spending an attempt. The code WIKI_RUNTIME_UNAVAILABLE means the owner's Local Computer Runtime is not ready for model calls. */
     WikiOperationRetryable: {
       headers: {
         [name: string]: unknown;
@@ -4481,35 +4435,6 @@ export interface operations {
       502: components["responses"]["LocalModelImportRefused"];
       503: components["responses"]["LocalModelImportRefused"];
       504: components["responses"]["LocalModelImportRefused"];
-    };
-  };
-  readLocalComputerProcesses: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        ownerActorId: components["parameters"]["OwnerActorId"];
-        computerId: components["parameters"]["ComputerId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Process metrics and active run references. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ComputerProcessSnapshot"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      502: components["responses"]["BadGateway"];
-      503: components["responses"]["ServiceUnavailable"];
     };
   };
   queryLocalComputerModelsStaticMetrics: {

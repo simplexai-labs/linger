@@ -17,13 +17,6 @@ export function setMemoryModelCall(source: () => ModelCall | undefined): void {
   memoryModelCall = source;
 }
 
-export async function checkMemoryTask(
-  agentId: string,
-  task: "wiki" | "memory_daily_weekly",
-) {
-  await memoryModelCall()?.checkBackground?.({ agentId }, task);
-}
-
 interface MemoryModelDependencies {
   modelCall?: ModelCall;
 }
@@ -81,7 +74,6 @@ export async function runValidatedMemoryModelUpdate(
 export async function requestMemoryStructuredOutput(
   request: {
     owner: ModelOwner;
-    taskKind?: ModelCallRequest["taskKind"];
     system: string;
     user: string;
     schemaName: string;
@@ -94,7 +86,6 @@ export async function requestMemoryStructuredOutput(
   return requestMemoryModel(
     {
       owner: request.owner,
-      taskKind: request.taskKind,
       effort: request.reasoningEffort ?? "low",
       instructions: request.system,
       input: request.user,
@@ -132,7 +123,7 @@ export async function memoryContextWindow(
   dependencies: MemoryModelDependencies = {},
 ): Promise<number | undefined> {
   const modelCall = dependencies.modelCall ?? memoryModelCall();
-  return modelCall?.contextWindow?.({ owner, taskKind: "memory_daily_weekly" });
+  return modelCall?.contextWindow?.({ owner });
 }
 
 function requireModelCall(dependencies: MemoryModelDependencies): ModelCall {

@@ -311,18 +311,3 @@ func TestFinishOperationDowngradesByokAuthFailureOnDeliveryAndReplay(t *testing.
 		t.Fatalf("replayed older failure = %+v", replayedOlder)
 	}
 }
-
-func TestQuotaRecoveryDeliveryAndReplay(t *testing.T) {
-	event := protocol.Event{Type: protocol.EventOperationFailed, Payload: json.RawMessage(`{"failure":{"code":"quota_exhausted","runtime_type":"codex","recovery":{"completed_tools":1}}}`)}
-	legacy := downgradeUnsupportedFailureCode(event, true, false)
-	var result struct {
-		Failure provider.RuntimeExecutionFailure
-	}
-	if json.Unmarshal(legacy.Payload, &result) != nil || result.Failure.Code != "rate_limited" || result.Failure.Recovery != nil {
-		t.Fatalf("legacy %s", legacy.Payload)
-	}
-	upgraded := downgradeUnsupportedFailureCode(event, false, true)
-	if json.Unmarshal(upgraded.Payload, &result) != nil || result.Failure.Code != "quota_exhausted" || result.Failure.Recovery.CompletedTools != 1 {
-		t.Fatalf("upgraded %s", upgraded.Payload)
-	}
-}
