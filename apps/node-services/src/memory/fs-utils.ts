@@ -1,11 +1,13 @@
-import { assertDirectoryLock } from "./filesystem-lock.js";
+import { assertDirectoryLock, comparablePath } from "./filesystem-lock.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { createSubjectLane } from "./concurrency.js";
 import { agentWorkspaceRoot } from "./paths.js";
 
 /** Read by the Agent to version its Memory snapshot; sits outside memory/. */
 export const MEMORY_REVISION_FILE = "memory.revision";
+const publishRevision = createSubjectLane();
 
 /**
  * Call after a batch of writes under an Agent's memory tree. The token is
@@ -26,8 +28,11 @@ export async function markMemoryChanged(
       `${randomUUID()}\n${new Date().toISOString()}\n`,
       { flag: "wx", mode: 0o600 },
     );
-    assertDirectoryLock();
-    await fs.rename(temporary, target);
+    // Concurrent replacements of the same marker can fail with EPERM on Windows.
+    await publishRevision(comparablePath(target), async () => {
+      assertDirectoryLock();
+      await fs.rename(temporary, target);
+    });
   } finally {
     await fs.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;

@@ -17,6 +17,12 @@ vi.mock("proper-lockfile", () => ({
     }),
   },
 }));
+import { deferred } from "./deferred.js";
+import { withDirectoryLock } from "../../src/memory/filesystem-lock.js";
+import {
+  markMemoryChanged,
+  MEMORY_REVISION_FILE,
+} from "../../src/memory/fs-utils.js";
 import { publishMemoryWiki } from "../../src/memory/published-memory-files.js";
 
 const roots: string[] = [];
@@ -85,3 +91,44 @@ it.each(["retire", "rename case"])(
     expect(locks.release).not.toHaveBeenCalled();
   },
 );
+
+it("queues only the same revision marker and rechecks ownership before publication", async () => {
+  const { root } = await fixture();
+  const entered = deferred();
+  const staged = deferred();
+  const release = deferred();
+  const rename = fs.rename.bind(fs);
+  const publish = vi
+    .spyOn(fs, "rename")
+    .mockImplementationOnce(async (from, to) => {
+      entered.resolve();
+      await release.promise;
+      await rename(from, to);
+    });
+  const first = markMemoryChanged(root, "alice");
+  await entered.promise;
+  const write = fs.writeFile.bind(fs);
+  vi.spyOn(fs, "writeFile").mockImplementationOnce(
+    async (file, data, options) => {
+      await write(file, data, options);
+      staged.resolve();
+    },
+  );
+  const same = process.platform === "win32" ? "ALICE" : "alice";
+  const queued = withDirectoryLock(root, () => markMemoryChanged(root, same));
+  try {
+    await staged.promise;
+    await markMemoryChanged(root, "bob");
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish.mock.calls[1]![1]).toBe(
+      path.join(root, "bob", MEMORY_REVISION_FILE),
+    );
+    locks.compromised(new Error("lock ownership lost"));
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, queued]);
+  }
+  await first;
+  await expect(queued).rejects.toThrow("lock ownership lost");
+  expect(publish).toHaveBeenCalledTimes(2);
+});

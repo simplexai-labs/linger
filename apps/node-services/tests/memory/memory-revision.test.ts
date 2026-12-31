@@ -43,6 +43,27 @@ describe("markMemoryChanged", () => {
     ]);
   });
 
+  it("publishes concurrent recording updates to the same marker", async () => {
+    const root = await tempRoot();
+    const workspace = path.join(root, "agent_1");
+    const marker = path.join(workspace, MEMORY_REVISION_FILE);
+    const revisions = new Set<string>();
+
+    for (let batch = 0; batch < 10; batch++) {
+      const writes = Array.from({ length: 4 }, () =>
+        markMemoryChanged(root, "agent_1"),
+      );
+      const results = await Promise.allSettled(writes);
+      expect(results.filter((result) => result.status === "rejected")).toEqual(
+        [],
+      );
+      revisions.add(await fs.readFile(marker, "utf8"));
+    }
+
+    expect(revisions.size).toBe(10);
+    expect(await fs.readdir(workspace)).toEqual([MEMORY_REVISION_FILE]);
+  });
+
   it("is bumped after applyMemoryUpdate writes memory files", async () => {
     const root = await tempRoot();
     const marker = path.join(root, "agent_1", MEMORY_REVISION_FILE);

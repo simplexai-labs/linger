@@ -666,6 +666,8 @@ and subject lane. Wiki indexing and admission (including waiting for another ref
 independently. Each person has separate serial queues for Wiki submissions and Tracking Items. Waiting for
 Wiki admission holds no model slot. A single-slot model runs one request at a time. On a Computer that
 supports cancellation, background calls can yield to a new summary and requeue without spending an attempt.
+Concurrent checkpoints write their own files independently. Within a Node process, updates to the same
+`memory.revision` marker serialize the final rename so simultaneous recordings can finish on Windows.
 The monitor limits active triggers to 16 and reserves the last four slots for recording
 summaries. When 12 triggers are busy, new recordings can still publish summaries. Their Wiki and Tracking
 Items work stays in the durable queue until a later scan finds capacity, including after a restart.
