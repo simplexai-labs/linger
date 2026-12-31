@@ -166,6 +166,16 @@ function buildCardReceiptSummary(
         primary: t(m.receiptStopped, { title }),
       };
     }
+    if (card.outcome_code === "exec_timeout") {
+      return {
+        badgeKind: "clock",
+        badgeTone: "warning",
+        icon,
+        iconVariant,
+        primary: t(m.receiptTimedOut, { title }),
+        secondary: card.privileged_exec?.host_name || undefined,
+      };
+    }
     return {
       badgeKind: "clock",
       badgeTone: "warning",
@@ -378,6 +388,17 @@ function buildCardReceiptSummary(
           : t(m.receiptCompleted, { title }),
       };
     }
+    case "privileged_exec": {
+      const view = card.privileged_exec;
+      return {
+        badgeKind: "check",
+        badgeTone: "success",
+        icon,
+        iconVariant,
+        primary: t(m.receiptCompleted, { title }),
+        secondary: view?.host_name || undefined,
+      };
+    }
     default:
       return {
         badgeKind: "check",
@@ -440,6 +461,9 @@ function receiptSubject(card: DecisionMessageCard, t: Translate): string {
   }
   if (card.kind === "provider_key") {
     return "Composio";
+  }
+  if (card.kind === "privileged_exec") {
+    return card.privileged_exec?.title?.trim() || decisionCardHeading(card, t);
   }
   return decisionCardHeading(card, t);
 }

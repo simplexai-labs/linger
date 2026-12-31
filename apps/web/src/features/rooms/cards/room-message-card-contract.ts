@@ -6,9 +6,6 @@ export type DecisionMessageCard = Extract<
 >;
 
 type Kind = DecisionMessageCard["kind"];
-// Interactive privileged_exec renderer lands in the follow-up Web PR; until then
-// it falls back to the plain Room message text.
-type RenderedKind = Exclude<Kind, "privileged_exec">;
 
 // A new TeamHub kind needs an explicit renderer before it can take actions.
 export const decisionFields = {
@@ -27,13 +24,14 @@ export const decisionFields = {
   web_site_auth: "web_site_auth",
   provider_key: "provider_key",
   search_key: "search_key",
-} as const satisfies Record<RenderedKind, keyof TeamHubMessageCard>;
+  privileged_exec: "privileged_exec",
+} as const satisfies Record<Kind, keyof TeamHubMessageCard>;
 
 type KnownCard = {
-  [K in RenderedKind]: DecisionMessageCard & { kind: K } & Required<
+  [K in Kind]: DecisionMessageCard & { kind: K } & Required<
       Pick<TeamHubMessageCard, (typeof decisionFields)[K]>
     >;
-}[RenderedKind];
+}[Kind];
 
 const viewFields = new Set(Object.values(decisionFields));
 
@@ -44,8 +42,7 @@ export function knownRoomMessageCard(card: TeamHubMessageCard | undefined) {
     !Object.hasOwn(decisionFields, card.kind)
   )
     return;
-  const kind = card.kind as RenderedKind;
-  const key = decisionFields[kind];
+  const key = decisionFields[card.kind];
   if (!card[key]) return;
   for (const other of viewFields) {
     if (other !== key && card[other]) return;

@@ -275,6 +275,11 @@
   background: light-dark(#edf7f0, rgba(47, 125, 60, 0.2));
 }
 
+.card-hero-badge.is-warning {
+  color: var(--app-warning);
+  background: light-dark(#fef4e6, rgba(180, 114, 24, 0.22));
+}
+
 .card-hero-close {
   display: inline-flex;
   width: 24px;
@@ -897,6 +902,109 @@ button.question-choice:focus-visible {
   background: light-dark(rgba(23, 23, 21, 0.08), rgba(255, 255, 255, 0.1));
   color: light-dark(#9a958c, var(--app-muted));
   opacity: 1;
+}
+
+/* Tactile warm-stone lock-box container wrapping an elevated pure-white
+   password field for zero-disk privileged_exec authorization cards. */
+.card-priv-lockbox-shell {
+  margin-top: 12px;
+  border-radius: 12px;
+  padding: 10px;
+  background: light-dark(#f6f5f1, rgba(255, 255, 255, 0.05));
+  border: 1px solid light-dark(rgba(23, 23, 21, 0.08), rgba(255, 255, 255, 0.1));
+}
+
+.card-priv-lockbox-input {
+  display: flex;
+  height: 42px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 10px;
+  padding: 0 8px 0 11px;
+  background: light-dark(#ffffff, rgba(24, 24, 22, 0.92));
+  border: 1px solid
+    light-dark(rgba(23, 23, 21, 0.14), rgba(255, 255, 255, 0.16));
+  box-shadow: 0 1px 2px light-dark(rgba(23, 23, 21, 0.05), rgba(0, 0, 0, 0.28));
+  transition:
+    border-color 150ms var(--chat-card-ease-state),
+    box-shadow 150ms var(--chat-card-ease-state);
+}
+
+.card-priv-lockbox-input:focus-within {
+  border-color: light-dark(#171715, rgba(245, 244, 239, 0.72));
+  box-shadow:
+    0 2px 6px light-dark(rgba(23, 23, 21, 0.06), rgba(0, 0, 0, 0.35)),
+    0 0 0 3px light-dark(rgba(23, 23, 21, 0.06), rgba(255, 255, 255, 0.08));
+}
+
+.card-priv-lockbox-input.is-invalid {
+  border-color: var(--app-danger);
+}
+
+.card-priv-lockbox-input.is-shaking {
+  animation: card-priv-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes card-priv-shake {
+  15%,
+  85% {
+    transform: translateX(-2px);
+  }
+  30%,
+  70% {
+    transform: translateX(3px);
+  }
+  45%,
+  55% {
+    transform: translateX(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-priv-lockbox-input.is-shaking {
+    animation: none;
+  }
+}
+
+.card-priv-lockbox-field {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--app-ink);
+  outline: none;
+}
+
+.card-priv-lockbox-field::placeholder {
+  color: light-dark(#a09b91, var(--app-muted));
+}
+
+.card-priv-lockbox-eye {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: var(--app-muted);
+  transition:
+    background-color 150ms var(--chat-card-ease-state),
+    color 150ms var(--chat-card-ease-state);
+}
+
+.card-priv-lockbox-eye:hover {
+  background: light-dark(rgba(23, 23, 21, 0.055), rgba(255, 255, 255, 0.08));
+  color: var(--app-ink);
+}
+
+.card-priv-lockbox-eye:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 1px;
 }
 
 /* File Attachment Card: semantic pure-CSS radial-wash porcelain card (102px,

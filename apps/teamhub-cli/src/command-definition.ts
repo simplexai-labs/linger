@@ -12,6 +12,7 @@ export interface CommandOption {
 
 export interface CommandArguments {
   readonly positionals: readonly string[];
+  readonly afterDoubleDash?: readonly string[];
   readonly options: Readonly<Record<string, readonly string[]>>;
   readonly ordered: readonly { name: string; value: string }[];
 }

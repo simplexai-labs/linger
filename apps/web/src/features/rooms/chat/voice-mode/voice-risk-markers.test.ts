@@ -39,6 +39,8 @@ const notActions: Record<string, string> = {
     "shows or hides the password in place; it closes nothing",
   "/src/features/apps/provider-key-form.tsx: connectors.hideApiKey":
     "shows or hides the API key in place; it closes nothing",
+  "/src/features/rooms/cards/decision-privileged-exec-lockbox.tsx: cards.privilegedHidePassword":
+    "shows or hides the password in place; it closes nothing",
   "/src/features/rooms/chat/room-notice-row.tsx: chat.hideChanges":
     "folds the change list in place; it closes nothing",
   "/src/features/rooms/task-sidebar/collaboration-panel.tsx: collaboration.hideSource":
@@ -107,8 +109,14 @@ function hasMarker(tag: JsxTag, need: Need) {
   if (!marker) return false;
   if (need === "close") return true;
   const value = marker.initializer;
-  // A value worked out at render time is trusted; a literal must match.
-  return !value || !ts.isStringLiteral(value) || value.text === need;
+  // A value worked out at render time is trusted; a literal must match or be
+  // stricter ("never" blocks Voice Mode altogether when "confirm" is required).
+  return (
+    !value ||
+    !ts.isStringLiteral(value) ||
+    value.text === need ||
+    (need === "confirm" && value.text === "never")
+  );
 }
 
 /** The JSX tag a name inside it names: an attribute's tag or a text's control. */
