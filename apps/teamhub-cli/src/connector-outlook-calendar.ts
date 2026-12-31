@@ -629,6 +629,8 @@ function isDefaultCalendar(calendarId: unknown): boolean {
   return calendarId === undefined || calendarId === PRIMARY_CALENDAR;
 }
 
+// A calendar page typically repeats a single zone for both endpoints.
+let lastValidatedZone: string | undefined;
 /**
  * Resolves an IANA or Windows timezone name from Microsoft Graph into a valid
  * IANA timezone identifier usable by Intl.DateTimeFormat.
@@ -637,7 +639,10 @@ export function resolveOutlookTimeZone(raw: string): string {
   const trimmed = raw.trim();
   const candidate = WINDOWS_TO_IANA[trimmed] ?? trimmed;
   try {
-    new Intl.DateTimeFormat("en", { timeZone: candidate }).format();
+    if (candidate !== lastValidatedZone) {
+      new Intl.DateTimeFormat("en", { timeZone: candidate });
+      lastValidatedZone = candidate;
+    }
     return candidate;
   } catch {
     throw new CliError(
@@ -751,6 +756,14 @@ function extractOutlookList(
       "The Outlook calendar page is incomplete.",
     );
   const token = raw.next_page_token ?? payload.next_page_token;
+  if (
+    token != null &&
+    (typeof token !== "string" || (token !== "" && !token.trim()))
+  )
+    throw new CliError(
+      "incomplete_response",
+      "Invalid calendar continuation token.",
+    );
   if (!token && (payload["@odata.nextLink"] || raw["@odata.nextLink"]))
     throw new CliError(
       "incomplete_response",
@@ -762,6 +775,14 @@ function extractOutlookList(
 function parseOutlookTimeInstant(raw: unknown, label: string): number {
   const entry = record(raw, label);
   const dt = requiredString(entry.dateTime, `${label} dateTime`);
+  if (
+    !/(?:Z|[+-]\d{2}:\d{2})$/u.test(dt.trim()) &&
+    (typeof entry.timeZone !== "string" || !entry.timeZone.trim())
+  )
+    throw new CliError(
+      "incomplete_response",
+      "Missing Outlook time zone for " + label + ".",
+    );
   const tz = typeof entry.timeZone === "string" ? entry.timeZone : undefined;
   const normalized = outlookDateTimeToRfc3339(dt, tz).dateTime;
   const ms = Date.parse(normalized);
@@ -795,8 +816,11 @@ export function outlookBusyFromSchedule(
       item && typeof item === "object" && !Array.isArray(item)
         ? (item as Json)
         : unknown();
-    if (typeof entry.scheduleId === "string" && entry.scheduleId.trim())
-      byEmail.set(entry.scheduleId.trim().toLowerCase(), entry);
+    if (typeof entry.scheduleId === "string" && entry.scheduleId.trim()) {
+      const id = entry.scheduleId.trim().toLowerCase();
+      if (byEmail.has(id)) unknown();
+      byEmail.set(id, entry);
+    }
   }
   const busy: [number, number][] = [];
   for (const address of emails) {
@@ -891,6 +915,7 @@ export async function executeOutlookCalendar(
     const busy: [number, number][] = [];
 
     for (const calId of ownCalendars) {
+      const seenTokens = new Set<unknown>();
       let pageToken: unknown = undefined;
       for (let page = 0; page < MAX_FREE_CALENDAR_PAGES; page++) {
         const raw = await runtime.call(
@@ -907,6 +932,12 @@ export async function executeOutlookCalendar(
         const { rows, token } = extractOutlookList(raw, "events");
         busy.push(...outlookBusyFromEvents(rows, startMs, endMs));
         if (!token) break;
+        if (seenTokens.has(token))
+          throw new CliError(
+            "incomplete_response",
+            "Calendar availability page token repeated.",
+          );
+        seenTokens.add(token);
         if (page === MAX_FREE_CALENDAR_PAGES - 1)
           throw new CliError(
             "incomplete_response",

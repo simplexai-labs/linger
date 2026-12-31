@@ -482,10 +482,15 @@ export function commonFreeSlots(
   const calendars = map(raw.calendars);
   const groups = raw.groups;
   // Group expansion is never requested, so its presence is unexpected.
-  if (groups && typeof groups === "object" && Object.keys(groups).length)
-    unknown();
+  if (groups != null && Object.keys(map(groups)).length) unknown();
   const start = Date.parse(from),
     end = Date.parse(to);
+  // A narrower response cannot establish that the rest of our window is free.
+  if (
+    (raw.timeMin !== undefined && instant(raw.timeMin) > start) ||
+    (raw.timeMax !== undefined && instant(raw.timeMax) < end)
+  )
+    unknown();
   const busy: [number, number][] = [];
   for (const id of ids) {
     const calendar = map(calendars[id]);
@@ -514,7 +519,10 @@ export function freeSlotsFromBusy(
   end: number,
   minutes: number,
 ): Json[] {
-  const sorted = [...busy].sort((x, y) => x[0] - y[0]);
+  // Provider pages often arrive chronologically. Only copy on inversion.
+  const sorted = busy.some(([a], i) => i > 0 && a < busy[i - 1]![0])
+    ? [...busy].sort((x, y) => x[0] - y[0])
+    : busy;
   const slots: Json[] = [];
   const add = (a: number, b: number) => {
     if (b - a >= minutes * 60000)
@@ -526,6 +534,9 @@ export function freeSlotsFromBusy(
   };
   let position = start;
   for (const [a, b] of sorted) {
+    if (position >= end) break;
+    if (a >= end) break;
+    if (b <= position || b <= a) continue;
     if (a > position) add(position, a);
     position = Math.max(position, b);
   }
@@ -566,6 +577,7 @@ export function dateInZone(instant: Date, zone: string): string {
     day: "2-digit",
   }).format(instant);
 }
+let wallFormatter: { zone: string; formatter: Intl.DateTimeFormat } | undefined;
 export function wallTimeToInstant(
   localIso: string,
   zone: string,
@@ -573,16 +585,21 @@ export function wallTimeToInstant(
   const target = Date.parse(`${localIso}Z`);
   if (!Number.isFinite(target)) return undefined;
   let guess = target;
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
+  if (wallFormatter?.zone !== zone)
+    wallFormatter = {
+      zone,
+      formatter: new Intl.DateTimeFormat("en-CA", {
+        timeZone: zone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }),
+    };
+  const { formatter } = wallFormatter;
   for (let i = 0; i < 5; i++) {
     const p = Object.fromEntries(
       formatter.formatToParts(guess).map((x) => [x.type, x.value]),
