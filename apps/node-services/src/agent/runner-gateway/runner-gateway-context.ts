@@ -51,7 +51,10 @@ import type { RunnerLocalCapabilities } from "./runner-local-capabilities.js";
 import type { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import {
   DEFAULT_OPERATION_YIELD_DEADLINE_MS,
+  DEFAULT_PERMISSION_REVIEW_TIMEOUT_MS,
+  DEFAULT_RUNTIME_HOOK_TIMEOUT_MS,
   DEFAULT_STOPPED_TASK_GRACE_MS,
+  MAX_OPERATION_TIMER_MS,
   RunnerOperationState,
   type OperationEnvelope,
 } from "./runner-operation.js";
@@ -64,7 +67,7 @@ import type { RunnerLocalModelsStaticMetrics } from "./runner-local-models-stati
 import type { RunnerLocalModelsImport } from "./runner-local-models-import.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
-import type { ModelQueue } from "./model-queue.js";
+import type { ModelEndpoint, ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
 
@@ -210,9 +213,30 @@ export interface RunnerGatewayOptions {
   /** How long a yield may stay unconfirmed before the Run stops counting as
    * yielding and another Run may be asked. */
   readonly operationYieldDeadlineMs?: number;
-  /** How long a stopped Task keeps its place after the cancel timeout while
+  /** How long a stopped Operation keeps its place after the cancel timeout while
    * its Computer has not confirmed the stop. */
   readonly stoppedTaskGraceMs?: number;
+  /** Fallback expiry for bounded permission_review interactions. */
+  readonly permissionReviewTimeoutMs?: number;
+  /** Fallback expiry for bounded runtime_hook interactions. */
+  readonly runtimeHookTimeoutMs?: number;
+  /**
+   * Default-off per-endpoint predicate opting concrete managed-local Pi
+   * endpoints into host-wide local queue delegation when the connected
+   * Computer enforces WS3 admission locally.
+   *
+   * Production activation prerequisites before flipping this hook on:
+   * 1. Negotiate local-queue delegation capability in Runner hello/welcome so
+   *    non-WS3 Daemons always stay on Node ModelQueue admission.
+   * 2. Extend Runner wire contracts to carry scheduling metadata (tier,
+   *    priority, blockingParentCallId) and cancel:session_compact commands.
+   * 3. Wire live queue server process ownership, drain recovery, and
+   *    QueueClientDrainer injection into local-daemon main.go / update CLI.
+   */
+  readonly isLocalQueueDelegated?: (
+    endpoint: ModelEndpoint,
+    connectionEpoch: number,
+  ) => boolean;
   readonly createId?: () => string;
   /** Clock in milliseconds used by ModelQueue occupancy, probe windows, and heartbeat timers. */
   readonly now?: () => number;
@@ -276,6 +300,8 @@ export interface ConnectedRunner {
   readonly hello: RunnerHello;
   readonly capabilities: ReadonlySet<RunnerCapability>;
   readonly connectionEpoch: number;
+  readonly disconnectController: AbortController;
+  readonly disconnectSignal: AbortSignal;
   readonly pendingOperations: readonly RunnerOperationState[];
   readonly reportedActiveOperations: RunnerHello["active_operations"];
   readonly retiredOperationPreparations: Map<
@@ -411,6 +437,8 @@ export interface RunnerGatewayContext {
   readonly operationCancelTimeoutMs: number;
   readonly operationYieldDeadlineMs: number;
   readonly stoppedTaskGraceMs: number;
+  readonly permissionReviewTimeoutMs: number;
+  readonly runtimeHookTimeoutMs: number;
   readonly agentRunnerReadyTimeoutMs: number;
   readonly debugInspectionTimeoutMs: number;
   readonly localComputerReconnectWaitMs: number;
@@ -467,6 +495,10 @@ export function createRunnerGatewayContext(
     options.operationYieldDeadlineMs ?? DEFAULT_OPERATION_YIELD_DEADLINE_MS;
   const stoppedTaskGraceMs =
     options.stoppedTaskGraceMs ?? DEFAULT_STOPPED_TASK_GRACE_MS;
+  const permissionReviewTimeoutMs =
+    options.permissionReviewTimeoutMs ?? DEFAULT_PERMISSION_REVIEW_TIMEOUT_MS;
+  const runtimeHookTimeoutMs =
+    options.runtimeHookTimeoutMs ?? DEFAULT_RUNTIME_HOOK_TIMEOUT_MS;
   const agentRunnerReadyTimeoutMs =
     options.agentRunnerReadyTimeoutMs ?? DEFAULT_AGENT_RUNNER_READY_TIMEOUT_MS;
   const debugInspectionTimeoutMs =
@@ -490,6 +522,8 @@ export function createRunnerGatewayContext(
     operationCancelTimeoutMs,
     operationYieldDeadlineMs,
     stoppedTaskGraceMs,
+    permissionReviewTimeoutMs,
+    runtimeHookTimeoutMs,
     agentRunnerReadyTimeoutMs,
     debugInspectionTimeoutMs,
     localComputerReconnectWaitMs,
@@ -523,6 +557,19 @@ export function validateRunnerGatewayContext(
     context.heartbeatWakeGraceMs <= 0 ||
     !Number.isSafeInteger(context.operationCancelTimeoutMs) ||
     context.operationCancelTimeoutMs <= 0 ||
+    context.operationCancelTimeoutMs > MAX_OPERATION_TIMER_MS ||
+    !Number.isSafeInteger(context.operationYieldDeadlineMs) ||
+    context.operationYieldDeadlineMs <= 0 ||
+    context.operationYieldDeadlineMs > MAX_OPERATION_TIMER_MS ||
+    !Number.isSafeInteger(context.stoppedTaskGraceMs) ||
+    context.stoppedTaskGraceMs <= 0 ||
+    context.stoppedTaskGraceMs > MAX_OPERATION_TIMER_MS ||
+    !Number.isSafeInteger(context.permissionReviewTimeoutMs) ||
+    context.permissionReviewTimeoutMs <= 0 ||
+    context.permissionReviewTimeoutMs > MAX_OPERATION_TIMER_MS ||
+    !Number.isSafeInteger(context.runtimeHookTimeoutMs) ||
+    context.runtimeHookTimeoutMs <= 0 ||
+    context.runtimeHookTimeoutMs > MAX_OPERATION_TIMER_MS ||
     !Number.isSafeInteger(context.agentRunnerReadyTimeoutMs) ||
     context.agentRunnerReadyTimeoutMs <= 0 ||
     !Number.isSafeInteger(context.debugInspectionTimeoutMs) ||

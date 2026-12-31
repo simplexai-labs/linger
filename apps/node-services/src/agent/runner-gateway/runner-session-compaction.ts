@@ -9,7 +9,7 @@ import {
 } from "@linger/wire-contracts/runner-gateway/validator";
 import { COMPACTION_PRIORITY } from "../../model-tasks.js";
 import { LocalComputerOfflineError } from "./local-computer-management.js";
-import { resolveQueueEndpoint } from "./model-queue.js";
+import { delegatedLeaseMeta, resolveQueueEndpoint } from "./model-queue.js";
 import type {
   ConnectedRunner,
   RunnerGatewayContext,
@@ -76,37 +76,67 @@ export class RunnerSessionCompaction {
     } as const;
     if (!this.#available(target, options)) return unavailable;
     let lease: ModelLease;
+    const endpoint = resolveQueueEndpoint(
+      target.runnerId,
+      options.runtimeType,
+      options.fallbackModel,
+      this.owners.preparation().runtimeModelsForComputer(target.runnerId),
+    );
+    const work = {
+      priority: COMPACTION_PRIORITY,
+      kind: "compaction" as const,
+      key: target.executionContextKey,
+    };
     try {
-      const endpoint = resolveQueueEndpoint(
-        target.runnerId,
-        options.runtimeType,
-        options.fallbackModel,
-        this.owners.preparation().runtimeModelsForComputer(target.runnerId),
-      );
-      lease = await this.owners.queue().acquire(
-        endpoint,
-        {
-          priority: COMPACTION_PRIORITY,
-          kind: "compaction",
-          key: target.executionContextKey,
-        },
-        options.signal,
-      );
+      lease = await this.owners.queue().acquire(endpoint, work, options.signal);
     } catch (error) {
       if (error instanceof LocalComputerOfflineError) return unavailable;
       throw error;
     }
     let leaseOutcome = "lost";
     try {
-      if (!this.#available(target, options)) {
-        leaseOutcome = "not_sent";
-        return unavailable;
+      let connection: ConnectedRunner | undefined;
+      // Loop-revalidate delegated lease epoch/policy across connection
+      // replacements before dispatching session_compact onto the current peer.
+      for (;;) {
+        if (!this.#available(target, options)) {
+          leaseOutcome = "not_sent";
+          return unavailable;
+        }
+        if (options.signal.aborted) {
+          leaseOutcome = "not_sent";
+          options.signal.throwIfAborted();
+        }
+        connection = this.owners.connections().getConnection(target.runnerId);
+        if (!connection || !connection.connected) {
+          leaseOutcome = "not_sent";
+          return unavailable;
+        }
+        const delegatedMeta = delegatedLeaseMeta(lease);
+        const needsReacquire =
+          delegatedMeta !== undefined &&
+          (!this.owners.queue().isDelegated(endpoint) ||
+            delegatedMeta.connectionEpoch !== connection.connectionEpoch);
+        if (!needsReacquire) break;
+        lease.release({ outcome: "not_sent" });
+        const waitSignal = AbortSignal.any([
+          options.signal,
+          connection.disconnectSignal,
+        ]);
+        try {
+          lease = await this.owners.queue().acquire(endpoint, work, waitSignal);
+        } catch (error) {
+          if (
+            error instanceof LocalComputerOfflineError ||
+            (!options.signal.aborted && connection.disconnectSignal.aborted)
+          ) {
+            leaseOutcome = "not_sent";
+            return unavailable;
+          }
+          throw error;
+        }
       }
-      if (options.signal.aborted) {
-        leaseOutcome = "not_sent";
-        options.signal.throwIfAborted();
-      }
-      const outcome = await this.#compact(target, options);
+      const outcome = await this.#compact(target, options, connection);
       leaseOutcome = outcome.outcome;
       return outcome;
     } finally {
@@ -131,9 +161,9 @@ export class RunnerSessionCompaction {
   async #compact(
     target: RunnerSessionCompactTarget,
     options: RunnerSessionCompactOptions,
+    connection: ConnectedRunner,
   ): Promise<SessionCompacted> {
     const connections = this.owners.connections();
-    const connection = connections.getConnection(target.runnerId)!;
     const command = parseAgentToDaemonEnvelope({
       type: "execute",
       kind: "session_compact",

@@ -139,6 +139,22 @@ export class ModelPlaces {
     this.#active.set(leaseId, place);
   }
 
+  /**
+   * Synchronously occupies a free place (or allocates an overflow place if
+   * needed) for an operation already active on a legacy Daemon after reconnect,
+   * blocking new admission until retained work drains back below capacity.
+   */
+  occupyRetained(leaseId: symbol, owner: PlaceOwner): void {
+    let free: ModelPlace | undefined;
+    for (const place of this.#places) {
+      if (place.state.kind === "free") {
+        free = place;
+        break;
+      }
+    }
+    this.occupy(free ?? this.#addFree(), leaseId, owner);
+  }
+
   finish(
     leaseId: symbol,
     until?: number,

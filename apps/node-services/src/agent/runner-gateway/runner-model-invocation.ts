@@ -16,6 +16,7 @@ import {
 } from "./local-computer-management.js";
 import type { ModelSignal } from "./adaptive-limit.js";
 import {
+  delegatedLeaseMeta,
   resolveQueueEndpoint,
   sameModelEndpoint,
   type ModelEndpoint,
@@ -220,16 +221,39 @@ export class RunnerModelInvocation {
             .operations()
             .borrowModelPlace(queue.runOperationId, endpoint)
         : undefined);
-    const lease =
+    let lease =
       borrowed ??
       (await this.owners.queue().acquire(endpoint, queueWork, request.signal));
     let sent = false;
     try {
-      request.signal.throwIfAborted();
-      const connections = this.owners.connections();
-      const connection = connections.getConnection(computerId);
-      this.#assertAvailable(computerId, request.runtimeType);
-      if (!connection) throw new LocalComputerOfflineError();
+      let connections = this.owners.connections();
+      let connection = connections.getConnection(computerId);
+      // Loop-revalidate delegated lease ownership (both direct and borrowed) at
+      // dispatch time so even repeated connection replacements onto a
+      // non-delegated legacy Computer can never bypass Node ModelQueue admission.
+      for (;;) {
+        request.signal.throwIfAborted();
+        connections = this.owners.connections();
+        connection = connections.getConnection(computerId);
+        this.#assertAvailable(computerId, request.runtimeType);
+        if (!connection || !connection.connected) {
+          throw new LocalComputerOfflineError();
+        }
+        const delegatedMeta = delegatedLeaseMeta(lease);
+        const needsReacquire =
+          delegatedMeta !== undefined &&
+          (!this.owners.queue().isDelegated(endpoint) ||
+            delegatedMeta.connectionEpoch !== connection.connectionEpoch);
+        if (!needsReacquire) break;
+        lease.release({ outcome: "not_sent" });
+        const waitSignal = AbortSignal.any([
+          request.signal,
+          connection.disconnectSignal,
+        ]);
+        lease = await this.owners
+          .queue()
+          .acquire(endpoint, queueWork, waitSignal);
+      }
       const supportsDeltaFields = connections.supportsModelInvokeDelta(
         computerId,
         connection.connectionEpoch,
@@ -330,6 +354,7 @@ export class RunnerModelInvocation {
    * waiting work. Returns how many calls on endpoint are now yielding.
    */
   yieldCall(endpoint: ModelEndpoint, priority: number, count = 1): number {
+    if (this.owners.queue().isDelegated(endpoint)) return 0;
     const calls = [...this.#inFlight].filter(([, call]) =>
       sameModelEndpoint(call.endpoint, endpoint),
     );

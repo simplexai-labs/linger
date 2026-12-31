@@ -1,5 +1,6 @@
 import type { ModelLease } from "../../model-tasks.js";
 import type {
+  ActiveOperation,
   DaemonToAgentEnvelope,
   OperationPrepare,
   OperationPrepared,
@@ -7,7 +8,11 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 import { isRecord } from "@linger/service-kit";
 import { isDeepStrictEqual } from "node:util";
-import { runPriorities, RunPriority } from "../../model-tasks.js";
+import {
+  INTERACTIVE_PRIORITY,
+  runPriorities,
+  RunPriority,
+} from "../../model-tasks.js";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   FIRST_PREVIOUS_SESSION_COMPUTER_VERSION,
@@ -17,6 +22,8 @@ import {
   resolveOperationModel,
 } from "./local-computer-management.js";
 import {
+  createDelegatedModelLease,
+  delegatedLeaseMeta,
   resolveQueueEndpoint,
   sameModelEndpoint,
   type ModelEndpoint,
@@ -29,6 +36,7 @@ import type {
   RetiredOperationPreparation,
   RunnerGatewayContext,
   RunnerGatewayControllers,
+  RunnerGatewayWriteGuard,
 } from "./runner-gateway-context.js";
 import type {
   RunnerCapacityPermit,
@@ -37,6 +45,7 @@ import type {
 import {
   acknowledgeDroppedOperationEvent,
   createOrphanCancel,
+  isTerminalEnvelope,
   RunnerGatewayError,
   RunnerGatewayProtocolError,
   RunnerOperationState,
@@ -116,6 +125,37 @@ export class RunnerOperations {
     }
   >();
 
+  // Unaccepted Operations whose start was dispatched and locally cancelled
+  // without a Daemon terminal. They keep BOTH their Context and ModelLease
+  // fenced until reconnect reconciliation proves the Daemon is not running them
+  // (or an identity-verified orphan terminal arrives, or stop grace expires).
+  readonly #unconfirmedCancelledOperations = new Map<
+    string,
+    {
+      readonly runnerId: string;
+      readonly tenantId: string;
+      readonly executionContextKey: string;
+      readonly endpoint: ModelEndpoint;
+      readonly assertIdentity: (
+        value: ActiveOperation | OperationEnvelope,
+      ) => void;
+      readonly matchesIdentity: (
+        value: ActiveOperation | OperationEnvelope,
+      ) => boolean;
+      lease?: ModelLease;
+      readonly timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  // Aborts deferred non-delegated replay acquisitions when an unaccepted
+  // Operation retires or reconciles onto a newer connection. Keyed with
+  // connectionEpoch so a superseded reconciliation can never abort a newer
+  // connection's active replay waiter.
+  readonly #pendingReplayAborts = new Map<
+    string,
+    { readonly connectionEpoch: number; readonly controller: AbortController }
+  >();
+
   #capacitySignal = capacitySignal();
 
   constructor(
@@ -162,6 +202,12 @@ export class RunnerOperations {
           ({ start }) =>
             start.tenant_id === target.tenantId &&
             start.execution_context_key === target.executionContextKey,
+        ) ||
+        [...this.#unconfirmedCancelledOperations.values()].some(
+          (entry) =>
+            entry.runnerId === target.runnerId &&
+            entry.tenantId === target.tenantId &&
+            entry.executionContextKey === target.executionContextKey,
         ) ||
         [...this.#capacityReservations.values()].some(
           (reservation) =>
@@ -293,6 +339,7 @@ export class RunnerOperations {
 
   /** Interactive work waiting on the endpoint swaps out a lower Run there. */
   yieldFor(endpoint: ModelEndpoint, priority: number): void {
+    if (this.owners.queue().isDelegated(endpoint)) return;
     yieldLowerRun(
       this.activeOperations(endpoint.computerId).filter(
         (operation) =>
@@ -310,8 +357,23 @@ export class RunnerOperations {
     if (
       operation &&
       sameModelEndpoint(this.#operationEndpoint(operation), endpoint)
-    )
-      return this.#leases.get(operationId)?.borrow();
+    ) {
+      const lease = this.#leases.get(operationId);
+      const meta = delegatedLeaseMeta(lease);
+      if (meta) {
+        const currentEpoch = this.owners
+          .connections()
+          .getConnection(endpoint.computerId)?.connectionEpoch;
+        if (
+          !this.owners.queue().isDelegated(endpoint) ||
+          (meta.connectionEpoch !== undefined &&
+            currentEpoch !== meta.connectionEpoch)
+        ) {
+          return undefined;
+        }
+      }
+      return lease?.borrow();
+    }
     return undefined;
   }
 
@@ -358,6 +420,16 @@ export class RunnerOperations {
       throw new RunnerGatewayError(
         "Operation reservation was released before admission",
       );
+    const delegatedMeta = delegatedLeaseMeta(lease);
+    if (
+      delegatedMeta &&
+      (!this.owners.queue().isDelegated(leaseEndpoint) ||
+        delegatedMeta.connectionEpoch !== connection.connectionEpoch)
+    ) {
+      throw new RunnerGatewayError(
+        "Delegated model lease no longer matches the current Runner connection",
+      );
+    }
     const targetForDaemon = filterOperationTargetForDaemon(
       resolvedTarget,
       connection.hello.daemon_version,
@@ -367,10 +439,20 @@ export class RunnerOperations {
       connectionEpoch: connection.connectionEpoch,
       runnerRevision: desiredRunner.runnerRevision,
       createId: this.context.createId,
-      send: (command) => this.owners.connections().sendToCurrentRunner(command),
+      send: (command) =>
+        this.owners.connections().sendToCurrentRunner(
+          command,
+          command.type === "operation.input"
+            ? async (write) => {
+                if (operation.shouldSendReconnectCommand(command)) write();
+              }
+            : undefined,
+        ),
       cancelTimeoutMs: this.context.operationCancelTimeoutMs,
       yieldDeadlineMs: this.context.operationYieldDeadlineMs,
       stoppedTaskGraceMs: this.context.stoppedTaskGraceMs,
+      permissionReviewTimeoutMs: this.context.permissionReviewTimeoutMs,
+      runtimeHookTimeoutMs: this.context.runtimeHookTimeoutMs,
       onSchedulingChange: () => this.#schedulingChanged(operation),
       runtimeAssignment: {
         registrationId: desiredRunner.registrationId,
@@ -489,6 +571,102 @@ export class RunnerOperations {
   }
 
   /**
+   * Synchronously converts pass-through delegated leases on retained active,
+   * cancelling, suspended, or fenced operations into real Node ModelQueue
+   * leases as soon as a replacement connection is registered (BEFORE welcome
+   * completes), eliminating any window where external model calls can slip
+   * ahead of retained Daemon work during reconciliation.
+   *
+   * Note on suspended (`waiting_background`) operations: per ModelQueue's
+   * background-suspension semantics, adopted suspended leases increment
+   * `state.suspended` rather than holding an active inference slot while
+   * waiting on background tools, and queue in Node ModelQueue upon `resume()`.
+   */
+  adoptRetainedLeasesOnReconnect(connection: ConnectedRunner): void {
+    const retainedByDaemon = new Set(
+      connection.reportedActiveOperations.map(
+        (operation) => operation.operation_id,
+      ),
+    );
+    for (const [operationId, entry] of this.#unconfirmedCancelledOperations) {
+      if (entry.runnerId !== connection.runnerId) continue;
+      const retained = connection.reportedActiveOperations.some(
+        (active) =>
+          active.operation_id === operationId && entry.matchesIdentity(active),
+      );
+      if (!retained) continue;
+      const meta = delegatedLeaseMeta(entry.lease);
+      if (!meta) continue;
+      if (!this.owners.queue().isDelegated(entry.endpoint)) {
+        const oldLease = entry.lease;
+        entry.lease = this.owners.queue().adoptRetained(entry.endpoint, {
+          priority: INTERACTIVE_PRIORITY,
+          kind: "chat",
+          key: operationId,
+        });
+        oldLease?.release({ outcome: "rebound" });
+      } else if (meta.connectionEpoch !== connection.connectionEpoch) {
+        const oldLease = entry.lease;
+        entry.lease = createDelegatedModelLease(
+          new AbortController().signal,
+          undefined,
+          {
+            endpoint: entry.endpoint,
+            connectionEpoch: connection.connectionEpoch,
+          },
+        );
+        oldLease?.release({ outcome: "rebound" });
+      }
+    }
+    for (const operation of this.retainedOperations(connection.runnerId)) {
+      if (operation.terminal) continue;
+      const opId = operation.start.operation_id;
+      const isRetained = operation.accepted || retainedByDaemon.has(opId);
+      if (!isRetained) continue;
+      const lease = this.#leases.get(opId);
+      const meta = delegatedLeaseMeta(lease);
+      if (!meta) continue;
+      const endpoint = this.#operationEndpoint(operation);
+      if (!this.owners.queue().isDelegated(endpoint)) {
+        const isSuspended = Boolean(
+          lease?.suspended || operation.phase === "waiting_background",
+        );
+        const adopted = this.owners.queue().adoptRetained(
+          endpoint,
+          {
+            priority: operation.priority,
+            kind: "chat",
+            key: operation.start.request.run_context.execution_run_ref,
+            affinity: JSON.stringify([
+              "run",
+              operation.start.tenant_id,
+              operation.start.agent_id,
+              operation.start.execution_context_key,
+              operation.start.request.session.sessionId ??
+                operation.start.request.session.threadId,
+            ]),
+          },
+          { suspended: isSuspended },
+        );
+        this.#leases.set(opId, adopted);
+        lease?.release({ outcome: "rebound" });
+      } else if (meta.connectionEpoch !== connection.connectionEpoch) {
+        const refreshed = createDelegatedModelLease(
+          new AbortController().signal,
+          undefined,
+          {
+            endpoint,
+            connectionEpoch: connection.connectionEpoch,
+          },
+        );
+        if (lease?.suspended) refreshed.suspend();
+        this.#leases.set(opId, refreshed);
+        lease?.release({ outcome: "rebound" });
+      }
+    }
+  }
+
+  /**
    * Runs once the connection's Agent Runners match the registration rows.
    * Operations of an Agent no longer placed on this Computer end here and
    * are cancelled there; the others resume by operation_id. An Operation the
@@ -501,6 +679,7 @@ export class RunnerOperations {
     if (!connection.operationReconciled) {
       const abandoned = new Set<string>();
       for (const operation of this.retainedOperations(connection.runnerId)) {
+        this.owners.connections().assertCurrentConnection(connection);
         if (
           operation.terminal ||
           this.owners
@@ -519,24 +698,108 @@ export class RunnerOperations {
         abandoned.add(operation.start.operation_id);
         this.#retireOperation(operation);
       }
+      this.owners.connections().assertCurrentConnection(connection);
       const retainedByDaemon = new Set(
         connection.reportedActiveOperations.map(
           (operation) => operation.operation_id,
         ),
       );
-      for (const operation of this.retainedOperations(connection.runnerId)) {
+      // 1. Reconcile unconfirmed cancelled fences: clear authoritatively absent
+      //    entries and ensure any retained fences/operations have adopted real
+      //    Node ModelQueue leases (idempotent with #replaceConnection adoption).
+      let clearedUnconfirmedFence = false;
+      for (const [operationId, entry] of this.#unconfirmedCancelledOperations) {
+        if (entry.runnerId !== connection.runnerId) continue;
+        const retained = connection.reportedActiveOperations.some(
+          (active) =>
+            active.operation_id === operationId &&
+            entry.matchesIdentity(active),
+        );
+        if (!retained) {
+          this.#clearUnconfirmedCancelFence(operationId, "reconciled_absent");
+          clearedUnconfirmedFence = true;
+        }
+      }
+      if (clearedUnconfirmedFence) this.wakeCapacityWaiters();
+      this.adoptRetainedLeasesOnReconnect(connection);
+
+      const retainedOps = this.retainedOperations(connection.runnerId);
+      // 2. Reconcile commands: retained/accepted ops and already-admitted ops
+      //    replay immediately (revalidating connection ownership and command
+      //    liveness before every async write); unaccepted fresh starts whose
+      //    delegated lease cannot carry onto a non-delegated legacy connection
+      //    MUST acquire a real Node ModelQueue slot before replaying start.
+      for (const operation of retainedOps) {
+        this.owners.connections().assertCurrentConnection(connection);
+        if (operation.terminal) continue;
+        const opId = operation.start.operation_id;
         const wasTerminal = operation.terminal;
+        const isRetained = retainedByDaemon.has(opId);
+        const lease = this.#leases.get(opId);
+        const meta = delegatedLeaseMeta(lease);
+        const endpoint = this.#operationEndpoint(operation);
+        if (
+          !operation.accepted &&
+          !isRetained &&
+          !operation.cancelling &&
+          meta &&
+          !this.owners.queue().isDelegated(endpoint)
+        ) {
+          void this.#replayUnacceptedAfterNonDelegatedAcquire(
+            connection,
+            operation,
+            endpoint,
+          );
+          continue;
+        }
+        if (
+          meta &&
+          this.owners.queue().isDelegated(endpoint) &&
+          meta.connectionEpoch !== connection.connectionEpoch
+        ) {
+          const refreshed = createDelegatedModelLease(
+            new AbortController().signal,
+            undefined,
+            {
+              endpoint,
+              connectionEpoch: connection.connectionEpoch,
+            },
+          );
+          if (lease?.suspended) refreshed.suspend();
+          this.#leases.set(opId, refreshed);
+          lease?.release({ outcome: "rebound" });
+        }
         for (const command of operation.reconnectCommands({
           connectionEpoch: connection.connectionEpoch,
-          retainedByDaemon: retainedByDaemon.has(operation.start.operation_id),
+          retainedByDaemon: isRetained,
         })) {
-          await this.owners.connections().send(connection, command);
+          this.owners.connections().assertCurrentConnection(connection);
+          if (!operation.shouldSendReconnectCommand(command)) continue;
+          const guardWrite: RunnerGatewayWriteGuard | undefined =
+            command.type === "operation.input"
+              ? async (write) => {
+                  if (
+                    connection.connected &&
+                    this.owners
+                      .connections()
+                      .isCurrentConnection(
+                        connection.runnerId,
+                        connection.connectionEpoch,
+                      ) &&
+                    operation.shouldSendReconnectCommand(command)
+                  ) {
+                    write();
+                  }
+                }
+              : undefined;
+          await this.owners.connections().send(connection, command, guardWrite);
         }
-        // An unaccepted start past its re-send bound ends here instead.
+        // An unaccepted start past its re-send bound or cleanly cancelled ends here.
         if (!wasTerminal && operation.terminal)
           this.#retireOperation(operation);
       }
       for (const orphan of connection.reportedActiveOperations) {
+        this.owners.connections().assertCurrentConnection(connection);
         if (
           !this.#operations.has(orphan.operation_id) &&
           !abandoned.has(orphan.operation_id)
@@ -559,7 +822,9 @@ export class RunnerOperations {
       (a, b) => a.priority - b.priority,
     );
     for (const operation of active) {
-      if (operation.phase === "running") void this.#resumeModelLease(operation);
+      if (operation.phase === "running" && !operation.cancelling) {
+        void this.#resumeModelLease(operation);
+      }
     }
     await this.context.computerRegistry?.touch(connection.runnerId, {
       status: "online",
@@ -619,7 +884,34 @@ export class RunnerOperations {
     if (this.#operations.get(operationId) !== operation) {
       return;
     }
-    // A terminal Operation no longer counts against capacity.
+    this.#pendingReplayAborts.get(operationId)?.controller.abort();
+    this.#pendingReplayAborts.delete(operationId);
+    const holdFence = operation.unconfirmedLocalCancel;
+    let fencedLease: ModelLease | undefined;
+    if (holdFence) {
+      fencedLease = this.#leases.get(operationId);
+      const endpoint = this.#operationEndpoint(operation);
+      const timer = setTimeout(() => {
+        if (
+          this.#clearUnconfirmedCancelFence(operationId, "stop_unconfirmed")
+        ) {
+          this.wakeCapacityWaiters();
+        }
+      }, this.context.stoppedTaskGraceMs);
+      timer.unref?.();
+      this.#unconfirmedCancelledOperations.set(operationId, {
+        runnerId: operation.start.runner_id,
+        tenantId: operation.start.tenant_id,
+        executionContextKey: operation.start.execution_context_key,
+        endpoint,
+        assertIdentity: (frame) => operation.assertIdentity(frame),
+        matchesIdentity: (frame) => operation.matchesIdentity(frame),
+        ...(fencedLease ? { lease: fencedLease } : {}),
+        timer,
+      });
+    }
+    // A terminal Operation no longer counts against capacity (unless fenced
+    // above as an unconfirmed local cancellation of a dispatched start).
     this.wakeCapacityWaiters();
     this.#recordRunOperation(operation);
     const prepare = operation.prepareCommand();
@@ -630,10 +922,17 @@ export class RunnerOperations {
     // Keep only its authenticated identity; the terminal owns measurement.
     if (prepare && connection) retireOperationPreparation(connection, prepare);
     this.#operations.delete(operationId);
-    this.#releaseLease(
-      operation,
-      operation.yielded ? "yielded" : (operation.outcomeType ?? "retired"),
-    );
+    if (holdFence && fencedLease) {
+      // Lease ownership transferred to #unconfirmedCancelledOperations until
+      // reconnect confirms absence, orphan terminal arrives, or grace expires.
+      this.#leases.delete(operationId);
+      this.#leaseEndpoints.delete(operationId);
+    } else {
+      this.#releaseLease(
+        operation,
+        operation.yielded ? "yielded" : (operation.outcomeType ?? "retired"),
+      );
+    }
     const receipts = operation.inputReceipts();
     if (receipts) {
       this.#awaitingInputReceipts.set(operationId, operation);
@@ -661,13 +960,181 @@ export class RunnerOperations {
     this.#leaseEndpoints.delete(operationId);
   }
 
+  #clearUnconfirmedCancelFence(operationId: string, outcome: string): boolean {
+    const fenced = this.#unconfirmedCancelledOperations.get(operationId);
+    if (!fenced) return false;
+    this.#unconfirmedCancelledOperations.delete(operationId);
+    clearTimeout(fenced.timer);
+    fenced.lease?.release({ outcome });
+    return true;
+  }
+
+  async #replayUnacceptedAfterNonDelegatedAcquire(
+    connection: ConnectedRunner,
+    operation: RunnerOperationState,
+    endpoint: ModelEndpoint,
+  ): Promise<void> {
+    const operationId = operation.start.operation_id;
+    // Reject obsolete reconciliation before touching replay ownership so a
+    // superseded connection can never abort a newer connection's active waiter.
+    if (
+      !connection.connected ||
+      !this.owners
+        .connections()
+        .isCurrentConnection(connection.runnerId, connection.connectionEpoch)
+    ) {
+      return;
+    }
+    const existingWaiter = this.#pendingReplayAborts.get(operationId);
+    if (
+      existingWaiter &&
+      existingWaiter.connectionEpoch > connection.connectionEpoch
+    ) {
+      return;
+    }
+    existingWaiter?.controller.abort();
+    const replayAbort = new AbortController();
+    const waiterEntry = {
+      connectionEpoch: connection.connectionEpoch,
+      controller: replayAbort,
+    };
+    this.#pendingReplayAborts.set(operationId, waiterEntry);
+    const waitSignal = AbortSignal.any([
+      connection.disconnectSignal,
+      replayAbort.signal,
+    ]);
+    try {
+      const replacement = await this.owners.queue().acquire(
+        endpoint,
+        {
+          priority: operation.priority,
+          kind: "chat",
+          key: operation.start.request.run_context.execution_run_ref,
+          affinity: JSON.stringify([
+            "run",
+            operation.start.tenant_id,
+            operation.start.agent_id,
+            operation.start.execution_context_key,
+            operation.start.request.session.sessionId ??
+              operation.start.request.session.threadId,
+          ]),
+        },
+        waitSignal,
+      );
+      const repMeta = delegatedLeaseMeta(replacement);
+      if (
+        !connection.connected ||
+        !this.owners
+          .connections()
+          .isCurrentConnection(
+            connection.runnerId,
+            connection.connectionEpoch,
+          ) ||
+        operation.terminal ||
+        this.#operations.get(operationId) !== operation ||
+        (repMeta &&
+          (!this.owners.queue().isDelegated(endpoint) ||
+            repMeta.connectionEpoch !== connection.connectionEpoch))
+      ) {
+        replacement.release({ outcome: "not_sent" });
+        return;
+      }
+      if (operation.cancelling) {
+        replacement.release({ outcome: "not_sent" });
+        operation.reconnectCommands({
+          connectionEpoch: connection.connectionEpoch,
+          retainedByDaemon: false,
+        });
+        if (operation.terminal) this.#retireOperation(operation);
+        return;
+      }
+      const oldLease = this.#leases.get(operationId);
+      this.#leases.set(operationId, replacement);
+      oldLease?.release({ outcome: "rebound" });
+      const wasTerminal = operation.terminal;
+      try {
+        for (const command of operation.reconnectCommands({
+          connectionEpoch: connection.connectionEpoch,
+          retainedByDaemon: false,
+        })) {
+          if (
+            !connection.connected ||
+            !this.owners
+              .connections()
+              .isCurrentConnection(
+                connection.runnerId,
+                connection.connectionEpoch,
+              )
+          ) {
+            return;
+          }
+          if (!operation.shouldSendReconnectCommand(command)) continue;
+          const guardWrite: RunnerGatewayWriteGuard | undefined =
+            command.type === "operation.input"
+              ? async (write) => {
+                  if (
+                    connection.connected &&
+                    this.owners
+                      .connections()
+                      .isCurrentConnection(
+                        connection.runnerId,
+                        connection.connectionEpoch,
+                      ) &&
+                    operation.shouldSendReconnectCommand(command)
+                  ) {
+                    write();
+                  }
+                }
+              : undefined;
+          await this.owners.connections().send(connection, command, guardWrite);
+        }
+      } catch (sendError) {
+        // Transport write failed after acquiring the replacement lease: tear
+        // down the broken connection so gateway availability clears and the
+        // next reconnect reconciles uncertain execution ownership cleanly.
+        logAgentEvent("warn", "runner.operation.deferred_replay_send_failed", {
+          operation_id: operationId,
+          computer_id: connection.runnerId,
+          connection_epoch: connection.connectionEpoch,
+          error: sendError,
+        });
+        if (connection.connected) {
+          this.owners.connections().disconnect(connection);
+        }
+        return;
+      }
+      if (!wasTerminal && operation.terminal) {
+        this.#retireOperation(operation);
+      }
+    } catch (error) {
+      if (
+        error instanceof LocalComputerOfflineError ||
+        replayAbort.signal.aborted ||
+        connection.disconnectSignal.aborted
+      ) {
+        return;
+      }
+      logAgentEvent("warn", "runner.operation.model_lease_reacquire_failed", {
+        operation_id: operationId,
+        error,
+      });
+    } finally {
+      if (this.#pendingReplayAborts.get(operationId) === waiterEntry) {
+        this.#pendingReplayAborts.delete(operationId);
+      }
+    }
+  }
+
   async #resumeModelLease(operation: RunnerOperationState): Promise<void> {
+    if (operation.terminal || operation.cancelling) return;
     const operationId = operation.start.operation_id;
     try {
       await this.#leases.get(operationId)?.resume(undefined, (queueAhead) => {
         operation.pushLeaseQueueStatus(queueAhead);
       });
-      operation.clearLeaseQueueStatus();
+      if (!operation.terminal && !operation.cancelling) {
+        operation.clearLeaseQueueStatus();
+      }
     } catch (error) {
       if (error instanceof LocalComputerOfflineError) return;
       logAgentEvent("warn", "runner.operation.model_lease_resume_failed", {
@@ -677,10 +1144,18 @@ export class RunnerOperations {
     }
   }
 
-  /** A hello must report this process's Operations with their own identity. */
+  /** A hello must report this process's Operations (including retired
+   * unconfirmed cancellation fences) with their own exact identity. */
   validateReconciliationInventory(hello: RunnerHello): void {
-    for (const active of hello.active_operations)
+    for (const active of hello.active_operations) {
       this.#operations.get(active.operation_id)?.assertIdentity(active);
+      const fenced = this.#unconfirmedCancelledOperations.get(
+        active.operation_id,
+      );
+      if (fenced && fenced.runnerId === hello.runner_id) {
+        fenced.assertIdentity(active);
+      }
+    }
   }
 
   async receiveOperation(
@@ -722,6 +1197,22 @@ export class RunnerOperations {
     }
     const operation = this.#operations.get(envelope.operation_id);
     if (!operation || operation.start.runner_id !== connection.runnerId) {
+      if (isTerminalEnvelope(envelope)) {
+        const fenced = this.#unconfirmedCancelledOperations.get(
+          envelope.operation_id,
+        );
+        if (
+          fenced &&
+          fenced.runnerId === connection.runnerId &&
+          fenced.matchesIdentity(envelope)
+        ) {
+          this.#clearUnconfirmedCancelFence(
+            envelope.operation_id,
+            envelope.type,
+          );
+          this.wakeCapacityWaiters();
+        }
+      }
       logAgentEvent("warn", "runner.operation.late_event_dropped", {
         runnerId: connection.runnerId,
         operationId: envelope.operation_id,
@@ -744,7 +1235,7 @@ export class RunnerOperations {
       const lease = this.#leases.get(operation.start.operation_id);
       if (operation.phase === "waiting_background") {
         lease?.suspend();
-      } else {
+      } else if (!operation.cancelling) {
         // The terminal event can free a place while the lease is waiting.
         void this.#resumeModelLease(operation);
       }

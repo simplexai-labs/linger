@@ -446,6 +446,93 @@ interface EndpointState {
   readonly waiting: Waiter[];
 }
 
+/** Whether an already-resolved endpoint targets a concrete managed-local Pi model
+ * eligible for host-wide local queue delegation (excludes BYOK, subscription,
+ * legacy generic local sentinel, and non-Pi runtimes). */
+export function isDelegatableLocalPiEndpoint(endpoint: ModelEndpoint): boolean {
+  if (endpoint.runtimeType !== "pi" || !endpoint.model) return false;
+  if (isByokModelId(endpoint.model)) return false;
+  if (managedPiModelSource(endpoint.model) !== "local") return false;
+  return (
+    normalizeLocalPiModel(endpoint.model) !== "localmodels/localmodels-agent"
+  );
+}
+
+export interface DelegatedLeaseMeta {
+  readonly endpoint?: ModelEndpoint;
+  readonly connectionEpoch?: number;
+}
+
+const DELEGATED_LEASE_META = new WeakMap<object, DelegatedLeaseMeta>();
+
+/** Returns delegation metadata if lease (or a borrow derived from it) was
+ * issued as a pass-through local-queue lease, or undefined for Node-owned leases. */
+export function delegatedLeaseMeta(
+  lease: Pick<ModelLease, "release"> | undefined,
+): DelegatedLeaseMeta | undefined {
+  return lease ? DELEGATED_LEASE_META.get(lease) : undefined;
+}
+
+/**
+ * Pass-through ModelLease used ONLY when a concrete managed-local Pi endpoint
+ * is explicitly delegated to the Computer's unified local queue. Implements the
+ * full ModelLease contract (abort checks, idempotent release, borrow tracking,
+ * suspend/resume state) without occupying Node ModelQueue places or probes.
+ */
+export function createDelegatedModelLease(
+  signal: AbortSignal,
+  onRelease?: (outcome: ModelLeaseResult) => void,
+  meta: DelegatedLeaseMeta = {},
+): ModelLease {
+  signal.throwIfAborted();
+  let result: ModelLeaseResult | undefined;
+  let borrowers = 0;
+  let suspended = false;
+  let finished = false;
+  const finish = () => {
+    if (finished || !result || borrowers > 0) return;
+    finished = true;
+    onRelease?.(result);
+  };
+  const lease: ModelLease = {
+    get suspended() {
+      return suspended;
+    },
+    borrow() {
+      if (result) throw new Error("The model lease was released");
+      borrowers++;
+      let held = true;
+      const borrowedHandle = {
+        release() {
+          if (!held) return;
+          held = false;
+          borrowers--;
+          finish();
+        },
+      };
+      DELEGATED_LEASE_META.set(borrowedHandle, meta);
+      return borrowedHandle;
+    },
+    suspend() {
+      if (result) return;
+      suspended = true;
+    },
+    resume(resumeSignal?: AbortSignal) {
+      if (result || !suspended) return Promise.resolve();
+      if (resumeSignal?.aborted) return Promise.reject(resumeSignal.reason);
+      suspended = false;
+      return Promise.resolve();
+    },
+    release(outcome: ModelLeaseResult) {
+      if (result) return;
+      result = outcome;
+      finish();
+    },
+  };
+  DELEGATED_LEASE_META.set(lease, meta);
+  return lease;
+}
+
 /** Admits the highest ranked eligible waiter on each endpoint. Only active
  * leases contribute to occupancy measurements and preemption decisions. */
 export class ModelQueue {
@@ -477,7 +564,25 @@ export class ModelQueue {
     private readonly localityForEndpoint: (
       endpoint: ModelEndpoint,
     ) => EndpointLocality | number = () => 0,
+    /** Default-off predicate opting concrete managed-local Pi endpoints into
+     * host-wide local queue delegation. */
+    private readonly isDelegatedEndpoint: (
+      endpoint: ModelEndpoint,
+    ) => boolean = () => false,
+    /** Current serving connection epoch for endpoint, stamped onto delegated leases
+     * so reconnects to non-delegating connections revalidate ownership. */
+    private readonly delegatedConnectionEpoch: (
+      endpoint: ModelEndpoint,
+    ) => number | undefined = () => undefined,
   ) {}
+
+  /** Whether endpoint is currently delegated to the Computer's local queue. */
+  isDelegated(endpoint: ModelEndpoint): boolean {
+    return (
+      isDelegatableLocalPiEndpoint(endpoint) &&
+      this.isDelegatedEndpoint(endpoint)
+    );
+  }
 
   /** A model request on endpoint finished, whoever holds its place. Pass
    * `deferDrain: true` when the finishing call is about to release its lease
@@ -488,6 +593,7 @@ export class ModelQueue {
     signal: ModelSignal,
     options?: { readonly deferDrain?: boolean },
   ): void {
+    if (this.isDelegated(endpoint)) return;
     const key = endpointKey(endpoint);
     const limit = this.#limit(key, endpoint);
     const state = this.#endpoints.get(key);
@@ -609,6 +715,12 @@ export class ModelQueue {
     onQueueWait?: (queueAhead: number) => void,
   ): Promise<ModelLease> {
     signal.throwIfAborted();
+    if (this.isDelegated(endpoint)) {
+      return createDelegatedModelLease(signal, undefined, {
+        endpoint,
+        connectionEpoch: this.delegatedConnectionEpoch(endpoint),
+      });
+    }
     if (work.skipWhenSingleSlotBusy) {
       const state = this.#state(endpoint);
       const limit = this.#limit(state.key, state.endpoint);
@@ -704,10 +816,54 @@ export class ModelQueue {
     return this.#lease(state, endpoint, work, queuedAt, seq, leaseId);
   }
 
+  /**
+   * Synchronously accounts for an operation or unconfirmed cancellation fence
+   * already active (or suspended) on a non-delegated legacy Daemon after a
+   * connection replacement, occupying a real Node ModelQueue slot immediately
+   * so competing work cannot slip past while it drains.
+   */
+  adoptRetained(
+    endpoint: ModelEndpoint,
+    work: ModelWork,
+    options?: { readonly suspended?: boolean },
+  ): ModelLease {
+    const now = this.now();
+    const seq = this.#seq++;
+    const state = this.#state(endpoint);
+    this.#limit(state.key, endpoint);
+    const leaseId = Symbol();
+    if (options?.suspended) {
+      state.suspended += 1;
+      return this.#lease(state, endpoint, work, now, seq, leaseId, true);
+    }
+    const model = normalizeLocalPiModel(endpoint.model);
+    if (state.model !== model) {
+      state.model = model;
+      state.locality = this.#locality({ ...state.endpoint, model });
+    }
+    state.places.occupyRetained(leaseId, {
+      affinity: work.affinity,
+      chain: work.chain,
+      model,
+      priority: () => priorityOf(work),
+    });
+    if (isBackgroundModelCall(work.kind) && work.batchKey) {
+      state.activeBatchLeases.set(leaseId, {
+        batchKey: work.batchKey,
+        startedAt: now,
+      });
+    } else if (!isBackgroundModelCall(work.kind)) {
+      state.activeNonBackground += 1;
+    }
+    state.occupancy.record(now, state.active);
+    return this.#lease(state, endpoint, work, now, seq, leaseId, false);
+  }
+
   /** Waiting work first in line and blocked asks lower work holding places to
    * yield: interactive work clears a place, and non-background work trims
    * background calls left above its steady-state cap after a probe aborts. */
   recheckInteractiveWait(endpoint: ModelEndpoint): void {
+    if (this.isDelegated(endpoint)) return;
     const state = this.#endpoints.get(endpointKey(endpoint));
     if (state?.waiting.length) this.#drain(state);
   }
@@ -854,7 +1010,7 @@ export class ModelQueue {
     return limit;
   }
 
-  /** Admission already counted the unit as active. */
+  /** Admission already counted the unit as active (or suspended when adopted). */
   #lease(
     state: EndpointState,
     endpoint: ModelEndpoint,
@@ -862,13 +1018,14 @@ export class ModelQueue {
     queuedAt: number,
     seq: number,
     leaseId: symbol,
+    initiallySuspended = false,
   ): ModelLease {
     const startedAt = this.now();
     const nonBackground = !isBackgroundModelCall(work.kind);
     let result: ModelLeaseResult | undefined;
     let warmUntil: number | undefined;
     let borrowers = 0;
-    let suspended = false;
+    let suspended = initiallySuspended;
     let pendingResume:
       | { promise: Promise<void>; cancel: () => void }
       | undefined;

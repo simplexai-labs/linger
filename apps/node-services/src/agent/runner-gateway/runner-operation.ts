@@ -255,19 +255,48 @@ export type OperationEnvelope = Extract<
   { readonly operation_id: string; readonly seq: number }
 >;
 
+type InputDisposition =
+  | "pending"
+  | "accepted"
+  | "rejected"
+  | "closed"
+  | "cancel_uncertain"
+  | "interaction_expired"
+  | "receipt_expired";
+
 interface PendingInput {
   readonly command: OperationInput;
   readonly outcome: Deferred<ProviderSteerAck>;
-  settled: boolean;
+  disposition: InputDisposition;
+  readonly interaction?: PendingInteraction;
 }
 
+type InteractionKind = "permission_review" | "runtime_hook" | "human";
+
+interface PendingInteraction {
+  readonly requestId: string;
+  readonly kind: InteractionKind;
+  readonly responseCommandIds: Set<string>;
+  readonly settled: Deferred<"settled" | "expired" | "cleared">;
+  settledReason?: "settled" | "expired" | "cleared";
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** Node.js maximum 32-bit signed setTimeout delay in milliseconds. */
+export const MAX_OPERATION_TIMER_MS = 2_147_483_647;
 /** How long a yield may stay unconfirmed before the Run stops counting as
  * yielding. */
 export const DEFAULT_OPERATION_YIELD_DEADLINE_MS = 90_000;
-/** How long a stopped Task keeps its place after the cancel timeout. Longer
+/** How long a stopped Operation keeps its place after the cancel timeout. Longer
  * than the Computer's own stop waits: a stop hook gets 15 s and a Runtime
  * process 5 s more to exit. */
 export const DEFAULT_STOPPED_TASK_GRACE_MS = 45_000;
+/** Fallback expiry for bounded permission reviews (above the Daemon's 20 s
+ * review timeout and Agent Service's 18 s judge timeout). */
+export const DEFAULT_PERMISSION_REVIEW_TIMEOUT_MS = 25_000;
+/** Fallback expiry for bounded runtime hooks such as stop hooks (above the
+ * Daemon's 8 s stop-hook timeout). */
+export const DEFAULT_RUNTIME_HOOK_TIMEOUT_MS = 12_000;
 
 /**
  * One Runner Operation as this Agent Service process sees it. It lives only
@@ -285,6 +314,8 @@ export class RunnerOperationState {
   readonly #cancelTimeoutMs: number;
   readonly #yieldDeadlineMs: number;
   readonly #stoppedTaskGraceMs: number;
+  readonly #permissionReviewTimeoutMs: number;
+  readonly #runtimeHookTimeoutMs: number;
   readonly #onSchedulingChange: (() => void) | undefined;
   readonly #epoch: string | undefined;
   #lastSequence = 0;
@@ -303,7 +334,7 @@ export class RunnerOperationState {
   #accepted = false;
   #terminal = false;
   #cancelCommand?: OperationCancel;
-  readonly #delegatedTask: boolean;
+  #unconfirmedLocalCancel = false;
   readonly #priority: RunPriority;
   #yieldSessionId?: string;
   #yieldRequested = false;
@@ -312,7 +343,12 @@ export class RunnerOperationState {
   #yieldTimer: ReturnType<typeof setTimeout> | undefined;
   #stopTimer: ReturnType<typeof setTimeout> | undefined;
   #observedNativeWork = false;
-  readonly #interactions = new Set<string>();
+  readonly #interactions = new Map<string, PendingInteraction>();
+  readonly #settledBoundedInteractions = new Map<
+    string,
+    "expired" | "settled"
+  >();
+  readonly #cancelNotifier = deferred<void>();
   #prepareCommand?: OperationPrepare;
   #prepareResumeObserved = false;
   #currentContextViewRef: ContextViewRef;
@@ -360,6 +396,8 @@ export class RunnerOperationState {
     readonly cancelTimeoutMs: number;
     readonly yieldDeadlineMs?: number;
     readonly stoppedTaskGraceMs?: number;
+    readonly permissionReviewTimeoutMs?: number;
+    readonly runtimeHookTimeoutMs?: number;
     /** Called when the Run stops counting as yielding, or ends here after a
      * stop its Computer never confirmed. */
     readonly onSchedulingChange?: () => void;
@@ -369,17 +407,31 @@ export class RunnerOperationState {
     };
   }) {
     this.#epoch = options.target.executionEpoch;
-    this.#delegatedTask = options.target.runKind === "task";
     this.#priority =
       options.target.priority ??
       new RunPriority(runPriorities[options.target.runKind ?? "chat"]);
     this.#createId = options.createId;
     this.#send = options.send;
-    this.#cancelTimeoutMs = options.cancelTimeoutMs;
-    this.#yieldDeadlineMs =
-      options.yieldDeadlineMs ?? DEFAULT_OPERATION_YIELD_DEADLINE_MS;
-    this.#stoppedTaskGraceMs =
-      options.stoppedTaskGraceMs ?? DEFAULT_STOPPED_TASK_GRACE_MS;
+    this.#cancelTimeoutMs = assertValidTimerMs(
+      options.cancelTimeoutMs,
+      "cancelTimeoutMs",
+    );
+    this.#yieldDeadlineMs = assertValidTimerMs(
+      options.yieldDeadlineMs ?? DEFAULT_OPERATION_YIELD_DEADLINE_MS,
+      "yieldDeadlineMs",
+    );
+    this.#stoppedTaskGraceMs = assertValidTimerMs(
+      options.stoppedTaskGraceMs ?? DEFAULT_STOPPED_TASK_GRACE_MS,
+      "stoppedTaskGraceMs",
+    );
+    this.#permissionReviewTimeoutMs = assertValidTimerMs(
+      options.permissionReviewTimeoutMs ?? DEFAULT_PERMISSION_REVIEW_TIMEOUT_MS,
+      "permissionReviewTimeoutMs",
+    );
+    this.#runtimeHookTimeoutMs = assertValidTimerMs(
+      options.runtimeHookTimeoutMs ?? DEFAULT_RUNTIME_HOOK_TIMEOUT_MS,
+      "runtimeHookTimeoutMs",
+    );
     this.#onSchedulingChange = options.onSchedulingChange;
     const start = parseAgentToDaemonEnvelope({
       type: "operation.start",
@@ -582,6 +634,23 @@ export class RunnerOperationState {
     return this.#accepted;
   }
 
+  /** Whether cancellation or yield has already been requested. */
+  get cancelling(): boolean {
+    return this.#cancelCommand !== undefined;
+  }
+
+  /** True when the Gateway ended an unaccepted Operation locally after its
+   * start was sent without receiving a Daemon terminal; reconnect must fence
+   * until the Daemon confirms the Operation is not active. */
+  get unconfirmedLocalCancel(): boolean {
+    return this.#unconfirmedLocalCancel;
+  }
+
+  /** Number of pending human/approval interactions currently tracked. */
+  get pendingInteractionCount(): number {
+    return this.#interactions.size;
+  }
+
   async waitForAcceptance(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     if (!this.#accepted && !this.#terminal) {
@@ -649,6 +718,26 @@ export class RunnerOperationState {
     readonly retainedByDaemon: boolean;
   }): readonly AgentToDaemonEnvelope[] {
     if (this.#terminal) return [];
+    // Never replay a fresh operation.start for an unaccepted cancelled Operation
+    // that the Daemon does not report active: replaying could start work that
+    // had never begun, and the Daemon's hello just authoritatively proved the
+    // Operation is absent, so settle cleanly as cancelled even if earlier
+    // reconnects had reached the resend ceiling.
+    if (
+      this.#cancelCommand &&
+      !this.#accepted &&
+      options &&
+      !options.retainedByDaemon
+    ) {
+      this.#unconfirmedLocalCancel = false;
+      const reason = this.#cancelCommand.reason;
+      this.#complete(() =>
+        this.#outcome.reject(
+          new RunnerOperationError("cancelled", reason, false),
+        ),
+      );
+      return [];
+    }
     // A Daemon that reports the Operation active still holds it and replays
     // its acceptance, so only a start it does not report counts as a re-send.
     if (options && !this.#accepted && !options.retainedByDaemon) {
@@ -678,13 +767,40 @@ export class RunnerOperationState {
     const commands: AgentToDaemonEnvelope[] = [
       this.start,
       ...[...this.#pendingInputs.values()]
-        .filter((pending) => !pending.settled && !this.#cancelCommand)
+        .filter(
+          (pending) =>
+            pending.disposition === "pending" && !this.#cancelCommand,
+        )
         .map((pending) => pending.command),
     ];
     if (this.#cancelCommand) {
       commands.push(this.#cancelCommand);
     }
     return commands;
+  }
+
+  /**
+   * Revalidates a command snapshotted by reconnectCommands() right before each
+   * asynchronous transport write so cancellation or interaction expiry that
+   * happened while an earlier replayed frame (such as operation.start) was
+   * still writing can never send a stale operation.input onto the wire.
+   */
+  shouldSendReconnectCommand(command: AgentToDaemonEnvelope): boolean {
+    if (this.#terminal) return false;
+    if (command.type === "operation.input") {
+      if (this.#cancelCommand || this.#yieldRequested) return false;
+      const pending = this.#pendingInputs.get(command.command_id);
+      if (!pending || pending.disposition !== "pending") return false;
+      if (pending.interaction) {
+        const current = this.#interactions.get(pending.interaction.requestId);
+        if (current !== pending.interaction) return false;
+      }
+      return true;
+    }
+    if (command.type === "operation.start") {
+      if (!this.#accepted && this.#cancelCommand) return false;
+    }
+    return true;
   }
 
   #rebaseConnectionEpoch(connectionEpoch: number): void {
@@ -760,7 +876,11 @@ export class RunnerOperationState {
     // again, so repeated swaps cannot keep a Run from progressing.
     if (!this.#observedNativeWork) return "no_native_work";
     if (this.#interactions.size) return "interaction";
-    if ([...this.#pendingInputs.values()].some((input) => !input.settled))
+    if (
+      [...this.#pendingInputs.values()].some(
+        (input) => input.disposition === "pending",
+      )
+    )
       return "pending_input";
     return undefined;
   }
@@ -775,6 +895,7 @@ export class RunnerOperationState {
       this.#createId(),
       "scheduler_yield",
     );
+    this.#cancelNotifier.resolve();
     // Reconciliation resends this exact command if the Computer disconnected.
     void this.#send(this.#cancelCommand).catch(() => undefined);
     this.#yieldTimer = setTimeout(
@@ -814,9 +935,11 @@ export class RunnerOperationState {
       clearTimeout(this.#yieldTimer);
       this.#yieldTimer = undefined;
       this.#cancelCommand = createCancel(this.start, this.#createId(), reason);
+      this.#cancelNotifier.resolve();
       return;
     }
     this.#cancelCommand ??= createCancel(this.start, this.#createId(), reason);
+    this.#cancelNotifier.resolve();
   }
 
   /**
@@ -864,6 +987,17 @@ export class RunnerOperationState {
     assertOperationIdentity(this.#identityAt(value.connection_epoch), value);
   }
 
+  matchesIdentity(
+    value: ActiveOperation | OperationEnvelope | OperationInputClosed,
+  ): boolean {
+    try {
+      this.assertIdentity(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // The start's identity under an epoch it was sent with; any other epoch
   // keeps the current one and so fails the identity check.
   #identityAt(connectionEpoch: number): OperationStart {
@@ -893,7 +1027,8 @@ export class RunnerOperationState {
       // commits a terminal while it holds an unanswered input, so a receipt
       // after the terminal is still the input's authoritative outcome. Late
       // duplicates of an input already settled are expected and ignored.
-      if (this.#terminal && (!pending || pending.settled)) return;
+      if (this.#terminal && (!pending || pending.disposition !== "pending"))
+        return;
       if (
         !pending ||
         pending.command.expected_turn_id !== envelope.expected_turn_id
@@ -902,14 +1037,21 @@ export class RunnerOperationState {
           "Runner emitted an unmatched closed input receipt",
         );
       }
-      if (pending.settled) return;
-      this.#settleInput(envelope.command_id, envelope.expected_turn_id, () => {
-        throw new RunnerOperationInputError(
-          "Previous Runtime operation has ended",
-          envelope.effect,
-          "no_active_turn",
-        );
-      });
+      if (pending.disposition !== "pending") return;
+      const wasYieldable = this.yieldBlocker === undefined;
+      this.#settleInput(
+        envelope.command_id,
+        envelope.expected_turn_id,
+        "closed",
+        () => {
+          throw new RunnerOperationInputError(
+            "Previous Runtime operation has ended",
+            envelope.effect,
+            "no_active_turn",
+          );
+        },
+      );
+      this.#notifyIfYieldable(wasYieldable);
     });
   }
 
@@ -965,14 +1107,27 @@ export class RunnerOperationState {
         envelope.outcome === "accepted"
           ? envelope.turn_id
           : envelope.expected_turn_id;
-      if (
-        !pending ||
-        pending.settled ||
-        pending.command.expected_turn_id !== turnId
-      )
+      if (!pending || pending.command.expected_turn_id !== turnId)
         throw new RunnerGatewayProtocolError(
           "Runner emitted an unmatched input outcome",
         );
+      if (pending.disposition !== "pending") {
+        // An input already settled locally as uncertain during cancellation
+        // grace or bounded interaction expiry may still receive its sequenced
+        // Daemon receipt before the terminal arrives; advance #lastSequence and
+        // ACK cleanly without double-settling or failing the connection.
+        if (
+          pending.disposition === "cancel_uncertain" ||
+          pending.disposition === "interaction_expired"
+        ) {
+          this.#acceptEnvelope(envelope);
+          this.#lastSequence = envelope.seq;
+          return ack(this.#lastSequence);
+        }
+        throw new RunnerGatewayProtocolError(
+          "Runner emitted an unmatched input outcome",
+        );
+      }
     }
     this.#acceptEnvelope(envelope);
     if (
@@ -1086,22 +1241,33 @@ export class RunnerOperationState {
           this.#observedNativeWork = true;
         if (envelope.event.type === "human_interaction.requested") {
           // A prompt in transit belongs to the retiring Operation and cannot be answered on its successor.
-          if (this.#yieldRequested) break;
-          if (typeof envelope.event.request.request_id === "string")
-            this.#interactions.add(envelope.event.request.request_id);
+          if (this.#yieldRequested || this.#cancelCommand || this.#terminal)
+            break;
+          const rawRequestId = envelope.event.request.request_id;
+          const requestId =
+            typeof rawRequestId === "string" ? rawRequestId.trim() : "";
+          if (requestId) {
+            this.#registerInteraction(
+              requestId,
+              classifyInteractionKind(envelope.event.request),
+            );
+          }
         }
         await this.#events.push(envelope.event);
         break;
       case "operation.input_result":
         if (envelope.outcome === "accepted") {
           const turnId = envelope.turn_id;
-          this.#settleInput(envelope.command_id, turnId, () => ({ turnId }));
+          this.#settleInput(envelope.command_id, turnId, "accepted", () => ({
+            turnId,
+          }));
           break;
         } else {
           const rejected = envelope;
           this.#settleInput(
             rejected.command_id,
             rejected.expected_turn_id,
+            "rejected",
             () => {
               throw new RunnerOperationInputError(
                 rejected.message,
@@ -1109,6 +1275,7 @@ export class RunnerOperationState {
                 rejected.reason,
               );
             },
+            rejected.reason,
           );
           break;
         }
@@ -1184,76 +1351,236 @@ export class RunnerOperationState {
   }
 
   async #input(options: RunnerOperationInput): Promise<ProviderSteerAck> {
-    const pending = await this.#serialize(async () => {
-      if (!this.#accepted || this.#terminal || this.#yieldRequested) {
+    const rawResponseId = options.input.runtime_response?.request_id;
+    const responseRequestId =
+      typeof rawResponseId === "string" ? rawResponseId.trim() : "";
+    const rejectUnavailable = (): never => {
+      if (responseRequestId) {
+        const wasYieldable = this.yieldBlocker === undefined;
+        if (this.#forgetInteraction(responseRequestId, undefined, "cleared")) {
+          this.#notifyIfYieldable(wasYieldable);
+        }
+      }
+      throw new RunnerOperationInputError(
+        "No active Runtime run",
+        "definitely_not_applied",
+        "no_active_turn",
+      );
+    };
+    const rejectSettledBounded = (state: "expired" | "settled"): never => {
+      if (state === "expired") {
         throw new RunnerOperationInputError(
-          "No active Runtime run",
+          "Runtime interaction already expired",
           "definitely_not_applied",
           "no_active_turn",
         );
       }
-      const command = parseAgentToDaemonEnvelope({
-        ...operationIdentity(this.start),
-        type: "operation.input",
-        command_id: this.#createId(),
-        expected_turn_id: options.expectedTurnId,
-        input_context_view_ref:
-          options.contextViewRef ?? this.#currentContextViewRef,
-        input: options.input,
-      });
-      if (command.type !== "operation.input") {
-        throw new RunnerGatewayProtocolError("Invalid operation input command");
-      }
-      const pending: PendingInput = {
-        command,
-        outcome: deferred<ProviderSteerAck>(),
-        settled: false,
-      };
-      this.#currentContextViewRef = command.input_context_view_ref;
-      this.#pendingInputs.set(command.command_id, pending);
-      return pending;
-    });
-    await this.#send(pending.command).catch(() => undefined);
-    return pending.outcome.promise;
+      throw new RunnerOperationInputError(
+        "Runtime interaction already settled",
+        "definitely_not_applied",
+        "rejected",
+      );
+    };
+    if (
+      !this.#accepted ||
+      this.#terminal ||
+      this.#yieldRequested ||
+      this.#cancelCommand !== undefined
+    ) {
+      rejectUnavailable();
+    }
+    if (responseRequestId) {
+      const settledState =
+        this.#settledBoundedInteractions.get(responseRequestId);
+      if (settledState) rejectSettledBounded(settledState);
+    }
+    const capturedInteraction = responseRequestId
+      ? this.#interactions.get(responseRequestId)
+      : undefined;
+    let waitAborted = false;
+    let dispatchedPending: PendingInput | undefined;
+    const serializePromise = this.#serialize(
+      async (): Promise<PendingInput | undefined> => {
+        if (waitAborted) return undefined;
+        if (
+          !this.#accepted ||
+          this.#terminal ||
+          this.#yieldRequested ||
+          this.#cancelCommand !== undefined
+        ) {
+          rejectUnavailable();
+        }
+        if (responseRequestId) {
+          const settledState =
+            this.#settledBoundedInteractions.get(responseRequestId);
+          if (settledState) rejectSettledBounded(settledState);
+          const existing = this.#interactions.get(responseRequestId);
+          if (
+            capturedInteraction &&
+            capturedInteraction.kind !== "human" &&
+            existing !== capturedInteraction
+          ) {
+            throw new RunnerOperationInputError(
+              "Runtime interaction is no longer active",
+              "definitely_not_applied",
+              "rejected",
+            );
+          }
+          if (
+            existing &&
+            existing.kind !== "human" &&
+            [...existing.responseCommandIds].some(
+              (id) => this.#pendingInputs.get(id)?.disposition === "pending",
+            )
+          ) {
+            throw new RunnerOperationInputError(
+              "Runtime interaction already has a response in flight",
+              "definitely_not_applied",
+              "rejected",
+            );
+          }
+        }
+        const command = parseAgentToDaemonEnvelope({
+          ...operationIdentity(this.start),
+          type: "operation.input",
+          command_id: this.#createId(),
+          expected_turn_id: options.expectedTurnId,
+          input_context_view_ref:
+            options.contextViewRef ?? this.#currentContextViewRef,
+          input: options.input,
+        });
+        if (command.type !== "operation.input") {
+          throw new RunnerGatewayProtocolError(
+            "Invalid operation input command",
+          );
+        }
+        const boundInteraction = responseRequestId
+          ? this.#interactions.get(responseRequestId)
+          : undefined;
+        const pending: PendingInput = {
+          command,
+          outcome: deferred<ProviderSteerAck>(),
+          disposition: "pending",
+          ...(boundInteraction ? { interaction: boundInteraction } : {}),
+        };
+        this.#currentContextViewRef = command.input_context_view_ref;
+        this.#pendingInputs.set(command.command_id, pending);
+        if (boundInteraction && boundInteraction.kind !== "human") {
+          boundInteraction.responseCommandIds.add(command.command_id);
+        }
+        // Record dispatchedPending synchronously right as we insert & write
+        // so a concurrent cancellation/expiry winning the outer Promise.race
+        // can NEVER misclassify an already-dispatched input as
+        // definitely_not_applied.
+        dispatchedPending = pending;
+        // Dispatch synchronously in the same turn as pending insertion (with
+        // zero microtask gap) so cancellation can never overtake operation.input
+        // on the wire, while still never blocking settlement on a stalled send.
+        if (
+          !this.#terminal &&
+          !this.#cancelCommand &&
+          !this.#yieldRequested &&
+          pending.disposition === "pending"
+        ) {
+          void this.#send(pending.command).catch(() => undefined);
+        }
+        return pending;
+      },
+    );
+    type SerializeRace =
+      | {
+          readonly kind: "serialized";
+          readonly pending: PendingInput | undefined;
+        }
+      | { readonly kind: "cancelled" }
+      | {
+          readonly kind: "interaction_settled";
+          readonly reason: "settled" | "expired" | "cleared";
+        };
+    const racers: Promise<SerializeRace>[] = [
+      serializePromise.then((pending) => ({ kind: "serialized", pending })),
+      this.#cancelNotifier.promise.then(() => ({ kind: "cancelled" })),
+    ];
+    if (capturedInteraction && capturedInteraction.kind !== "human") {
+      racers.push(
+        capturedInteraction.settled.promise.then((reason) => ({
+          kind: "interaction_settled",
+          reason,
+        })),
+      );
+    }
+    const raced = await Promise.race(racers);
+    if (dispatchedPending) {
+      return dispatchedPending.outcome.promise;
+    }
+    if (raced.kind === "cancelled") {
+      waitAborted = true;
+      void serializePromise.catch(() => undefined);
+      return rejectUnavailable();
+    }
+    if (raced.kind === "interaction_settled") {
+      waitAborted = true;
+      void serializePromise.catch(() => undefined);
+      if (raced.reason === "expired") return rejectSettledBounded("expired");
+      if (raced.reason === "settled") return rejectSettledBounded("settled");
+      return rejectUnavailable();
+    }
+    if (!raced.pending) {
+      return rejectUnavailable();
+    }
+    return raced.pending.outcome.promise;
   }
 
   async #cancel(reason: string): Promise<void> {
     const message = `Runner operation "${this.start.operation_id}" cancellation was not confirmed`;
-    const command = await this.#serialize(async () => {
-      if (this.#terminal) return undefined;
-      this.retainCancellation(reason);
-      return this.#cancelCommand;
-    });
+    // Apply cancellation state synchronously so event-buffer backpressure in
+    // #receive/#events.push cannot block cancellation from starting or timing out.
+    if (this.#terminal) return;
+    this.retainCancellation(reason);
+    this.#clearAllInteractions();
+    const command = this.#cancelCommand;
     if (!command) return;
-    await this.#send(command).catch(() => undefined);
+    const sendPromise = this.#send(command).catch(() => undefined);
     try {
       await settleWithin(
-        this.#outcome.promise.then(
-          () => undefined,
-          () => undefined,
-        ),
+        Promise.all([
+          sendPromise,
+          this.#outcome.promise.then(
+            () => undefined,
+            () => undefined,
+          ),
+        ]),
         this.#cancelTimeoutMs,
         message,
       );
     } catch {
       if (this.#terminal) return;
-      // A user stop may precede a chat waiter. The Task keeps its place,
-      // including across reconnects, while its Computer may still be
-      // cleaning it up, so the chat cannot start beside it.
-      if (this.#delegatedTask) {
-        this.#boundStoppedTask(message);
+      if (this.#accepted) {
+        // An accepted Operation of ANY kind (chat, task, routine, follow_up)
+        // keeps its Context capacity and ModelLease across reconnects until the
+        // Computer confirms stop or the bounded stop grace expires, preventing
+        // oversubscription while the underlying engine is still stopping.
+        this.#boundStoppedOperation(message);
         return;
       }
+      // Never confirmed accepted: settle locally so reconnect will not replay
+      // operation.start, notify RunnerOperations to retire cleanly without
+      // leaking its ModelLease, and mark unconfirmed if start was dispatched.
+      this.#unconfirmedLocalCancel = this.#startSentCount > 0;
       this.#complete(() =>
         this.#outcome.reject(
           new RunnerOperationError("cancelled", message, false),
         ),
       );
+      this.#onSchedulingChange?.();
     }
   }
 
-  // A Computer that never confirms the stop must not hold the place for good.
-  #boundStoppedTask(message: string): void {
+  // A Computer that never confirms the stop must not hold the place for good,
+  // while an accepted Operation holds its slot/lease through stop confirmation.
+  #boundStoppedOperation(message: string): void {
+    this.#clearAllInteractions();
+    this.#settlePendingInputsAsCancelUncertain();
     if (this.#stopTimer) return;
     this.#stopTimer = setTimeout(() => {
       this.#stopTimer = undefined;
@@ -1273,28 +1600,153 @@ export class RunnerOperationState {
       );
       this.#onSchedulingChange?.();
     }, this.#stoppedTaskGraceMs);
+    this.#stopTimer.unref?.();
+  }
+
+  #settlePendingInputsAsCancelUncertain(): void {
+    for (const pending of this.#pendingInputs.values()) {
+      if (pending.disposition !== "pending") continue;
+      pending.disposition = "cancel_uncertain";
+      pending.outcome.reject(
+        new RunnerOperationInputError(
+          "Runtime operation cancellation was not confirmed before input settled",
+          "uncertain",
+          "transport",
+        ),
+      );
+    }
+  }
+
+  #registerInteraction(requestId: string, kind: InteractionKind): void {
+    // Do not overwrite or extend an existing interaction's deadline on replay,
+    // and never resurrect an already-settled or expired bounded interaction.
+    if (this.#interactions.has(requestId)) return;
+    if (kind !== "human" && this.#settledBoundedInteractions.has(requestId))
+      return;
+    const entry: PendingInteraction = {
+      requestId,
+      kind,
+      responseCommandIds: new Set(),
+      settled: deferred<"settled" | "expired" | "cleared">(),
+    };
+    if (kind === "permission_review" || kind === "runtime_hook") {
+      const timeoutMs =
+        kind === "permission_review"
+          ? this.#permissionReviewTimeoutMs
+          : this.#runtimeHookTimeoutMs;
+      entry.timer = setTimeout(() => this.#expireInteraction(entry), timeoutMs);
+      entry.timer.unref?.();
+    }
+    this.#interactions.set(requestId, entry);
+  }
+
+  #forgetInteraction(
+    requestId: string,
+    expected?: PendingInteraction,
+    reason: "settled" | "expired" | "cleared" = "settled",
+  ): boolean {
+    const current = this.#interactions.get(requestId);
+    if (!current || (expected && current !== expected)) return false;
+    clearTimeout(current.timer);
+    current.timer = undefined;
+    this.#interactions.delete(requestId);
+    current.settledReason = reason;
+    current.settled.resolve(reason);
+    return true;
+  }
+
+  #clearAllInteractions(): void {
+    for (const entry of this.#interactions.values()) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+      entry.settledReason = "cleared";
+      entry.settled.resolve("cleared");
+    }
+    this.#interactions.clear();
+  }
+
+  #expireInteraction(entry: PendingInteraction): void {
+    entry.timer = undefined;
+    if (this.#terminal) return;
+    const wasYieldable = this.yieldBlocker === undefined;
+    if (entry.kind !== "human") {
+      this.#settledBoundedInteractions.set(entry.requestId, "expired");
+    }
+    if (!this.#forgetInteraction(entry.requestId, entry, "expired")) return;
+    for (const commandId of entry.responseCommandIds) {
+      const pending = this.#pendingInputs.get(commandId);
+      if (
+        pending &&
+        pending.disposition === "pending" &&
+        pending.interaction === entry
+      ) {
+        pending.disposition = "interaction_expired";
+        pending.outcome.reject(
+          new RunnerOperationInputError(
+            "Runtime interaction timed out before confirming response",
+            "uncertain",
+            "interaction_timeout",
+          ),
+        );
+      }
+    }
+    logAgentEvent("warn", "runner.operation.interaction_expired", {
+      operationId: this.start.operation_id,
+      computerId: this.start.runner_id,
+      agentId: this.start.agent_id,
+      executionContextKey: this.start.execution_context_key,
+      runtimeType: this.start.runtime_type,
+      requestId: entry.requestId,
+      kind: entry.kind,
+    });
+    this.#notifyIfYieldable(wasYieldable);
+  }
+
+  #notifyIfYieldable(wasYieldable: boolean): void {
+    if (!this.#terminal && !wasYieldable && this.yieldBlocker === undefined) {
+      this.#onSchedulingChange?.();
+    }
   }
 
   #settleInput(
     commandId: string,
     expectedTurnId: string,
+    disposition: "accepted" | "rejected" | "closed",
     outcome: () => ProviderSteerAck,
+    rejectedReason?: string,
   ): void {
     const pending = this.#pendingInputs.get(commandId);
     if (
       !pending ||
-      pending.settled ||
+      pending.disposition !== "pending" ||
       pending.command.expected_turn_id !== expectedTurnId
     ) {
       throw new RunnerGatewayProtocolError(
         "Runner emitted an unmatched input outcome",
       );
     }
-    pending.settled = true;
+    pending.disposition = disposition;
+    const rawRequestId = pending.command.input.runtime_response?.request_id;
+    const requestId =
+      typeof rawRequestId === "string" ? rawRequestId.trim() : "";
+    if (requestId) {
+      const interaction =
+        pending.interaction ?? this.#interactions.get(requestId);
+      if (
+        interaction &&
+        (disposition === "accepted" ||
+          disposition === "closed" ||
+          interaction.kind !== "human" ||
+          rejectedReason === "no_active_turn")
+      ) {
+        if (interaction.kind !== "human") {
+          this.#settledBoundedInteractions.set(requestId, "settled");
+        }
+        this.#forgetInteraction(requestId, interaction, "settled");
+      }
+    }
     try {
       const accepted = outcome();
-      const requestId = pending.command.input.runtime_response?.request_id;
-      if (typeof requestId === "string") this.#interactions.delete(requestId);
       pending.outcome.resolve(accepted);
     } catch (error) {
       pending.outcome.reject(error);
@@ -1320,8 +1772,8 @@ export class RunnerOperationState {
   expireInputReceipts(): void {
     if (!this.#terminal) return;
     for (const pending of this.#pendingInputs.values()) {
-      if (pending.settled) continue;
-      pending.settled = true;
+      if (pending.disposition !== "pending") continue;
+      pending.disposition = "receipt_expired";
       pending.outcome.reject(
         new RunnerOperationInputError(
           "Runtime operation terminated before confirming input",
@@ -1336,7 +1788,7 @@ export class RunnerOperationState {
   #noteInputSettled(): void {
     if (!this.#terminal || !this.#inputReceipts) return;
     for (const pending of this.#pendingInputs.values())
-      if (!pending.settled) return;
+      if (pending.disposition === "pending") return;
     clearTimeout(this.#inputReceiptTimer);
     this.#inputReceiptTimer = undefined;
     this.#inputReceipts.resolve();
@@ -1356,11 +1808,16 @@ export class RunnerOperationState {
     clearTimeout(this.#yieldTimer);
     clearTimeout(this.#stopTimer);
     this.#yieldTimer = this.#stopTimer = undefined;
+    this.#clearAllInteractions();
+    this.#settledBoundedInteractions.clear();
+    this.#cancelNotifier.resolve();
     this.#acceptance.emit("settled");
     this.#events.close();
     if (
       awaitInputReceipts &&
-      [...this.#pendingInputs.values()].some((pending) => !pending.settled)
+      [...this.#pendingInputs.values()].some(
+        (pending) => pending.disposition === "pending",
+      )
     ) {
       this.#inputReceipts = deferred<void>();
       this.#inputReceiptTimer = setTimeout(
@@ -1389,10 +1846,29 @@ export class RunnerOperationState {
  * an earlier Agent Service process started, or that this process ended. The
  * event is dropped; the acknowledgement only clears the Daemon's buffer.
  */
-const isTerminalEnvelope = (envelope: OperationEnvelope): boolean =>
+export const isTerminalEnvelope = (envelope: OperationEnvelope): boolean =>
   envelope.type === "operation.completed" ||
   envelope.type === "operation.failed" ||
   envelope.type === "operation.cancelled";
+
+const classifyInteractionKind = (request: OpaqueObject): InteractionKind => {
+  if (request.kind === "permission_review") return "permission_review";
+  if (request.kind === "runtime_hook") return "runtime_hook";
+  return "human";
+};
+
+const assertValidTimerMs = (value: number, name: string): number => {
+  if (
+    !Number.isSafeInteger(value) ||
+    value <= 0 ||
+    value > MAX_OPERATION_TIMER_MS
+  ) {
+    throw new RangeError(
+      `RunnerOperationState ${name} must be a positive safe integer <= ${MAX_OPERATION_TIMER_MS}`,
+    );
+  }
+  return value;
+};
 
 export const acknowledgeDroppedOperationEvent = (
   envelope: OperationEnvelope,
@@ -1532,9 +2008,9 @@ class AsyncValueQueue<T> implements AsyncIterable<T> {
   #closed = false;
   #claimed = false;
 
-  async push(value: T): Promise<void> {
+  async push(value: T): Promise<boolean> {
     if (this.#closed) {
-      throw new RunnerGatewayProtocolError("Operation event queue is closed");
+      return false;
     }
     const bytes = encodedBytes(value);
     if (bytes > MAX_QUEUED_EVENT_BYTES) {
@@ -1550,11 +2026,12 @@ class AsyncValueQueue<T> implements AsyncIterable<T> {
       await new Promise<void>((resolve) => this.#spaceWaiters.push(resolve));
     }
     if (this.#closed) {
-      throw new RunnerGatewayProtocolError("Operation event queue is closed");
+      return false;
     }
     this.#values.push({ value, bytes });
     this.#bytes += bytes;
     this.#notify();
+    return true;
   }
 
   close(): void {
