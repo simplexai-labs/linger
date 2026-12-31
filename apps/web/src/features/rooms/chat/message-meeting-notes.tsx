@@ -183,14 +183,14 @@ function FullNotesStatus({
   const partial = recovery === "failed";
   const t = useT();
   return (
-    <div className="flex items-center gap-2.5 text-[13px] leading-[18px] text-app-muted">
+    <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2 text-[13px] leading-[18px] text-app-muted">
       {ready && meeting ? (
         <>
-          <span className="grid size-4 shrink-0 place-items-center rounded-full bg-app-success text-white">
-            <Icon icon={Tick02Icon} size={10} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <strong className="font-semibold text-app-ink">
+          <span className="flex min-w-0 grow basis-40 items-start gap-2">
+            <span className="mt-px grid size-4 shrink-0 place-items-center rounded-full bg-app-success text-white">
+              <Icon icon={Tick02Icon} size={10} />
+            </span>
+            <strong className="min-w-0 font-semibold text-app-ink [overflow-wrap:anywhere]">
               {t(
                 partial
                   ? chatMessages.partialNotesReady
@@ -199,7 +199,7 @@ function FullNotesStatus({
             </strong>
           </span>
           <Link
-            className="card-link card-primary"
+            className="card-link card-primary max-w-full whitespace-nowrap"
             to={meetingPath(tenantId, meeting.id)}
           >
             {t(commonMessages.open)}
@@ -208,11 +208,11 @@ function FullNotesStatus({
         </>
       ) : unavailable && meeting ? (
         <>
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 grow basis-40 [overflow-wrap:anywhere]">
             {t(chatMessages.fullNotesUnavailable)}
           </span>
           <Link
-            className="card-link card-primary"
+            className="card-link card-primary max-w-full whitespace-nowrap"
             to={meetingPath(tenantId, meeting.id)}
           >
             {t(commonMessages.open)}
@@ -220,13 +220,13 @@ function FullNotesStatus({
           </Link>
         </>
       ) : (
-        <>
+        <span className="flex min-w-0 flex-1 items-start gap-2.5">
           <Icon
-            className="shrink-0 animate-spin"
+            className="mt-0.5 shrink-0 animate-spin"
             icon={Loading03Icon}
             size={14}
           />
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {recovering(recovery) ? (
               t(chatMessages.recoveringNotes)
             ) : (
@@ -249,7 +249,7 @@ function FullNotesStatus({
               />
             )}
           </span>
-        </>
+        </span>
       )}
     </div>
   );

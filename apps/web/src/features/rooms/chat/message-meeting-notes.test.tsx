@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -10,6 +12,8 @@ import type {
   TeamHubMessageMeetingNotesSegment,
   TeamHubVoiceCapture,
 } from "@/features/teamhub/teamhub-types";
+import { setLanguage } from "@/i18n/language";
+import zhCnCatalog from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { MessageMeetingNotes } from "./message-meeting-notes";
@@ -309,5 +313,60 @@ describe("MessageMeetingNotes", () => {
     const settledReads = meetingReads;
     await vi.advanceTimersByTimeAsync(45_000);
     expect(meetingReads).toBe(settledReads);
+  });
+
+  it("wraps the ready footer without collapsing the status text or overflowing the open link", async () => {
+    await setLanguage("zh-CN");
+    renderNotes({ notes: ready, meetings: [meeting(true)] });
+
+    const statusText = await screen.findByText(zhCnCatalog.chat.fullNotesReady);
+    const openLink = screen.getByRole("link", {
+      name: zhCnCatalog.common.open,
+    });
+    const statusGroup = statusText.parentElement;
+    const footer = openLink.parentElement;
+
+    expect(footer).toHaveClass("flex", "flex-wrap", "justify-end");
+    expect(statusGroup).toHaveClass("flex", "min-w-0", "grow", "basis-40");
+    // Avoid combining flex-1 (flex-basis: 0%) with basis-40 on the same node.
+    expect(statusGroup).not.toHaveClass("flex-1");
+    expect(openLink).toHaveClass("max-w-full", "whitespace-nowrap");
+  });
+
+  it("wraps the unavailable footer so the open link never overlaps the status message", async () => {
+    renderNotes({
+      notes: ready,
+      meetings: [meeting(false, "unavailable")],
+    });
+
+    const statusText = await screen.findByText(
+      "Full meeting notes aren’t available for this recording",
+    );
+    const openLink = screen.getByRole("link", { name: "Open" });
+    const footer = openLink.parentElement;
+
+    expect(footer).toHaveClass("flex", "flex-wrap", "justify-end");
+    expect(statusText).toHaveClass("min-w-0", "grow", "basis-40");
+    expect(statusText).not.toHaveClass("flex-1");
+    expect(openLink).toHaveClass("max-w-full", "whitespace-nowrap");
+  });
+
+  it("expands wide chat cards across narrow split-view chat columns via container query", () => {
+    const globalsCss = readFileSync(
+      resolve(import.meta.dirname, "../../../app/globals.css"),
+      "utf8",
+    );
+    const containerBlock =
+      /@container\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\n\}/m.exec(
+        globalsCss,
+      )?.[0];
+
+    expect(containerBlock).toBeDefined();
+    expect(containerBlock).toContain(
+      ".room-message-card.has-wide-card[data-current-actor] > .room-message-content",
+    );
+    expect(containerBlock).toContain("width: calc(100% - 44px);");
+    expect(containerBlock).toContain("max-width: calc(100% - 44px);");
+    expect(containerBlock).toContain("> .message-row-meta");
   });
 });

@@ -2371,8 +2371,9 @@ a[href][aria-disabled="true"],
   max-width: calc(var(--chat-message-width) - 2 * var(--chat-bubble-padding-x));
 }
 
-/* On narrow screens a card takes the whole lane beside the avatar, and the
-   Message actions move up onto the author line instead of reserving room. */
+/* On narrow viewports or narrow split-view chat columns a card takes the whole
+   lane beside the avatar, and the Message actions move above the card instead
+   of reserving side room. */
 @media (max-width: 767px) {
   .room-message-card.has-wide-card[data-current-actor] > .room-message-content {
     width: calc(100% - 44px);
@@ -2383,7 +2384,34 @@ a[href][aria-disabled="true"],
     flex: 1 1 auto;
   }
 
-  .room-message-card.has-wide-card .room-message-body-line > .message-row-meta {
+  .room-message-card.has-wide-card[data-current-actor]
+    .room-message-body-line
+    > .message-row-meta {
+    top: -28px;
+    right: 0;
+    left: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
+    margin: 0;
+    transform: none;
+  }
+}
+
+@container (max-width: 640px) {
+  .room-message-card.has-wide-card[data-current-actor] > .room-message-content {
+    width: calc(100% - 44px);
+    max-width: calc(100% - 44px);
+  }
+
+  .room-message-card.has-wide-card .room-message-body-main {
+    flex: 1 1 auto;
+  }
+
+  .room-message-card.has-wide-card[data-current-actor]
+    .room-message-body-line
+    > .message-row-meta {
     top: -28px;
     right: 0;
     left: auto;
