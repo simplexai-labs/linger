@@ -328,8 +328,11 @@ activity` past the recent block limit rather than pinning permanently; only
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup prompts when other apps occupy pool memory or unified
-  memory is constrained), shows a persistent live free-memory readout in the
-  `My Models` section header (click to open `AdvancedDialog` hardware details)
+  memory is constrained, and checking all GPU pools on multi-GPU hosts before
+  opening Make room), shows a persistent live free-memory readout in the
+  `My Models` section header (appending a compact GPU count and showing grouped
+  GPUs with a scrollable pool list in `AdvancedDialog` only when
+  `host.gpus.length > 1`; click to open `AdvancedDialog` hardware details)
   alongside the unified `+ Add model` button instead of top-bar `Recheck memory`
   / `Details` buttons, offers the per-row `Use` action that
   switches the whole Computer's model source to that local model on older
