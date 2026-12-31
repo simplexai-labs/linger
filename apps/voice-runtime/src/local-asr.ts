@@ -142,6 +142,13 @@ export interface LocalASRProviderOptions {
   readonly fetchImpl?: typeof fetch;
   readonly transcribe?: LocalASRTranscribeFn;
   readonly createVad?: () => Promise<SpeechActivityDetector>;
+  /**
+   * Live interim captions decode the accumulating segment on a cadence.
+   * A paid per-request cloud endpoint bills the whole WAV each time, so a
+   * provider that only decodes closed segments sets false and speaks at the
+   * segment finals.
+   */
+  readonly partials?: boolean;
   /** The pause after speech that closes a segment and decodes it as a final. */
   readonly segmentCloseMs?: number;
   /**
@@ -882,6 +889,7 @@ class LocalASRStream implements ASRStream {
       ? this.effectivePartialIntervalSamples()
       : this.effectiveFirstPartialSamples();
     if (
+      this.options.partials !== false &&
       speech &&
       this.segmentSpeechSamples >= MINIMUM_SPEECH_SAMPLES &&
       windowEndSample - this.lastPartialSample >= requiredElapsedSamples &&
@@ -1138,13 +1146,15 @@ class LocalASRStream implements ASRStream {
             this.controller.signal.aborted ||
             partialSignal.aborted ||
             this.discardGeneration !== generation ||
-            activeSegmentId <= this.finalizedSegmentId ||
-            !isLocalModelFailure(error)
+            activeSegmentId <= this.finalizedSegmentId
           )
             return undefined;
-          this.partialFailures += 1;
-          if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
-            this.failWith(error);
+          if (isLocalModelFailure(error)) {
+            this.partialFailures += 1;
+            if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
+              this.failWith(error);
+            return undefined;
+          }
           return undefined;
         } finally {
           track.settled = true;

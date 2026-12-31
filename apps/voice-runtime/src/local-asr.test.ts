@@ -113,6 +113,139 @@ describe("LocalASRProvider", () => {
     await stream.close();
   });
 
+  it("with partials disabled decodes only closed segments, never the accumulating segment", async () => {
+    const calls: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 300,
+      turnEndMs: 600,
+      partialIntervalMs: 200,
+      partials: false,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        calls.push(input);
+        return { text: input.partial ? "should not happen" : "final text" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+    await sendChunked(stream, makePcm(200, 0));
+    await sendChunked(stream, makePcm(1_200, 8_000));
+    // Long enough that the partial cadence (200 ms) would have fired several
+    // times if partial decodes were enabled.
+    await sendChunked(stream, makePcm(500, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+    expect(calls.every((call) => !call.partial)).toBe(true);
+    expect(events.some((event) => event.kind === "partial")).toBe(false);
+    expect(events.find((event) => event.kind === "final")?.text).toBe(
+      "final text",
+    );
+  });
+
+  it("keeps the stream alive when every partial decode refuses and lets the segment final run", async () => {
+    const refusal = new VoiceFailure("asr_custom_auth_rejected", "nope");
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 300,
+      turnEndMs: 600,
+      partialIntervalMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) throw refusal;
+        return { text: "final text" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })().catch(() => undefined);
+    await sendChunked(stream, makePcm(200, 0));
+    // Every partial decode refuses; the provider keeps the stream alive and
+    // lets the closed segment's final decode caption the speech instead.
+    await sendChunked(stream, makePcm(1_200, 8_000)).catch(() => undefined);
+    await sendChunked(stream, makePcm(500, 0));
+    await stream.finish();
+    await reading;
+    expect(events.some((event) => event.kind === "partial")).toBe(false);
+    expect(events.find((event) => event.kind === "final")?.text).toBe(
+      "final text",
+    );
+    await stream.close();
+  });
+
+  it("keeps captioning after a single non-recoverable partial failure", async () => {
+    const refusal = new VoiceFailure("asr_custom_auth_rejected", "nope");
+    let partialCalls = 0;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 300,
+      turnEndMs: 600,
+      partialIntervalMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialCalls += 1;
+          if (partialCalls === 1) throw refusal;
+          return { text: `partial ${partialCalls}` };
+        }
+        return { text: "final text" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })().catch(() => undefined);
+    await sendChunked(stream, makePcm(200, 0));
+    // Only the first partial decode refuses; later partials and the segment
+    // final keep the stream captioning instead of ending it.
+    await sendChunked(stream, makePcm(1_200, 8_000)).catch(() => undefined);
+    await sendChunked(stream, makePcm(500, 0));
+    await stream.finish();
+    await reading;
+    expect(events.some((event) => event.kind === "partial")).toBe(true);
+    expect(events.find((event) => event.kind === "final")?.text).toBe(
+      "final text",
+    );
+    await stream.close();
+  });
+
+  it("fails the stream when a closed segment refuses permanently", async () => {
+    const refusal = new VoiceFailure("asr_custom_auth_rejected", "nope");
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 300,
+      turnEndMs: 600,
+      partialIntervalMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (!input.partial) throw refusal;
+        return { text: "partial text" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    await sendChunked(stream, makePcm(1_200, 8_000)).catch(() => undefined);
+    await sendChunked(stream, makePcm(500, 0)).catch(() => undefined);
+    await stream.finish();
+    // A refusal on a closed segment's final decode still fails the stream:
+    // there is no later attempt that could caption the speech.
+    await expect(reading).rejects.toMatchObject({
+      code: "asr_custom_auth_rejected",
+    });
+    await stream.close();
+  });
+
   it("handles chat_dictation partials, VAD silence utterance_end, manual commit, and finish without dictation_unconfirmed", async () => {
     const calls: LocalASRTranscribeInput[] = [];
     const provider = new LocalASRProvider({
