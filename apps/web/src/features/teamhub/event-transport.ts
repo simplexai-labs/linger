@@ -53,7 +53,6 @@ export type TeamHubEventSignal =
   | { type: "stream.resync" };
 
 export interface TeamHubEventTransport {
-  beginRoomDeletion?(roomId: string): () => void;
   subscribeRoom(input: RoomRealtimeSubscription): () => void;
   subscribeSignals(listener: (signal: TeamHubEventSignal) => void): () => void;
 }
@@ -71,7 +70,6 @@ const invalidationResources = {
   "local-models": true,
   "local-speech": true,
   "local-tts": true,
-  "chat-layout": true,
   meetings: true,
   room: true,
   "room-background-tasks": true,
@@ -113,7 +111,6 @@ export function createTeamHubEventTransport(
   const onSessionExpired =
     options.onSessionExpired ?? reportTeamHubAuthenticationRequired;
   const rooms = new Map<string, Set<RoomEntry>>();
-  const deletingRooms = new Set<string>();
   // The highest room_seq signaled per Room; overlapping streams repeat events.
   const signaledRoomSeq = new Map<string, number>();
   const signalListeners = new Set<(signal: TeamHubEventSignal) => void>();
@@ -207,8 +204,6 @@ export function createTeamHubEventTransport(
     // A resource type this client does not know, such as one a newer TeamHub
     // added, names nothing it displays.
     if (!hint) return;
-    // The deleting client owns cache removal until the route has unmounted.
-    if (hint.resource === "room" && deletingRooms.has(hint.id)) return;
     if (hint.resource === "room" && handle.roomIds.has(hint.id)) {
       for (const entry of [...(rooms.get(hint.id) ?? [])]) {
         entry.input.onRoomInvalidated();
@@ -373,10 +368,6 @@ export function createTeamHubEventTransport(
   };
 
   return {
-    beginRoomDeletion(roomId) {
-      deletingRooms.add(roomId);
-      return () => deletingRooms.delete(roomId);
-    },
     subscribeRoom(input) {
       const entry: RoomEntry = { caughtUp: false, input };
       const entries = rooms.get(input.roomId) ?? new Set();

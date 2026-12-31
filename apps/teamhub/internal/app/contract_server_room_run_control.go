@@ -111,31 +111,3 @@ func (a *App) redeliverRoomRunUnconfirmedInputs(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, result)
 }
-
-func (a *App) roomRunRecovery(c *gin.Context) {
-	accountID, roomID, runID := currentPrincipal(c).Session.AccountID, c.Param("roomId"), c.Param("runId")
-	ctx := c.Request.Context()
-	_, err := a.collaboration.AuthorizedRoom(ctx, accountID, roomID)
-	if a.notFoundOrError(c, "authorize Room execution recovery", err) {
-		return
-	}
-	var decision *agentruntimestate.RecoveryDecision
-	if c.Request.Method == http.MethodPost {
-		decision = &agentruntimestate.RecoveryDecision{}
-		if err := c.ShouldBindJSON(decision); err != nil || decision.ExpectedRevision < 1 || (decision.Action != "resume" && decision.Action != "stop") {
-			a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "A recovery decision and revision are required")
-			return
-		}
-	}
-	result, err := a.agentRuntimeState.RoomRunRecovery(ctx, accountID, roomID, runID, decision)
-	switch {
-	case errors.Is(err, agentruntimestate.ErrNotFound):
-		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "Recovery was not found")
-	case errors.Is(err, agentruntimestate.ErrConflict), errors.Is(err, agentruntimestate.ErrFenced), errors.Is(err, agentruntimestate.ErrInboxNotAuthorized):
-		a.writeError(c, http.StatusConflict, "CONFLICT", "Check external effects and refresh recovery before continuing")
-	case err != nil:
-		a.internalError(c, "resolve Room execution recovery", err)
-	default:
-		c.JSON(http.StatusOK, result)
-	}
-}

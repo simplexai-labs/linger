@@ -865,11 +865,6 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
         ? { agent_actor_id: agent.actor.id, room_id: "room-another-me" }
         : {};
     })
-    .on("GET", "/v0/tenants/{tenantId}/me/chat-layout", () => ({
-      revision: 0,
-      groups: [],
-      placements: [],
-    }))
     .on("GET", "/v0/tenants/{tenantId}/room-activity", () => ({
       failed_room_ids: [],
       running_room_ids: [],

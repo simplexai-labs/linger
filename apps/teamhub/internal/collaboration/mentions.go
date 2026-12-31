@@ -74,7 +74,7 @@ func resolveAndAdmitMessageMentions(ctx context.Context, queries *store.Queries,
 		if neverAdmit {
 			return nil, ErrInvalidMention
 		}
-		if direct, directErr := queries.IsPrivateAgentRoom(ctx, roomID); directErr != nil {
+		if direct, directErr := queries.IsDirectRoom(ctx, roomID); directErr != nil {
 			return nil, directErr
 		} else if direct {
 			return nil, ErrInvalidMention

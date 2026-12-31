@@ -141,10 +141,9 @@ func (s *Service) CreateSponsorAgent(ctx context.Context, accountID, tenantID, c
 
 // AgentChangeRequest is the stored change a decision runs.
 type AgentChangeRequest struct {
-	ModelSwitch *httpapi.ModelSwitchApply `json:"model_switch,omitempty"`
-	Name        *string                   `json:"name,omitempty"`
-	Description *string                   `json:"description,omitempty"`
-	Prompt      *string                   `json:"prompt,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Prompt      *string `json:"prompt,omitempty"`
 }
 
 func agentChangeRequestOf(change AgentProfileChange) AgentChangeRequest {

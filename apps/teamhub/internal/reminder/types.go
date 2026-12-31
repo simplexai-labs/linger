@@ -61,11 +61,11 @@ type Authority struct {
 type Cadence struct {
 	Kind            string     `json:"kind"`
 	Timezone        string     `json:"timezone"`
-	Hour            *int       `json:"hour,omitempty" yaml:"hour,omitempty"`
-	Minute          *int       `json:"minute,omitempty" yaml:"minute,omitempty"`
-	Weekdays        []string   `json:"weekdays,omitempty" yaml:"weekdays,omitempty"`
-	IntervalMinutes *int       `json:"interval_minutes,omitempty" yaml:"interval_minutes,omitempty"`
-	RunAt           *time.Time `json:"run_at,omitempty" yaml:"run_at,omitempty"`
+	Hour            *int       `json:"hour,omitempty"`
+	Minute          *int       `json:"minute,omitempty"`
+	Weekdays        []string   `json:"weekdays,omitempty"`
+	IntervalMinutes *int       `json:"interval_minutes,omitempty"`
+	RunAt           *time.Time `json:"run_at,omitempty"`
 }
 
 // Reminder is a Routine: it runs on Cadence, or, as an app listener, it has

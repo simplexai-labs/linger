@@ -1,8 +1,6 @@
 import type { ModelLease } from "../src/model-tasks.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  BackgroundPausedError,
-  type RuntimeModelCallOptions,
   COMPUTER_OFFLINE_MESSAGE,
   createRuntimeModelCall,
   createTeamHubBackgroundOutcomeReporter,
@@ -60,7 +58,6 @@ const schema = {
 function setup(
   options: {
     placements?: readonly ModelPlacement[];
-    readPolicy?: RuntimeModelCallOptions["readPolicy"];
     ready?: (computerId: string, runtime: string) => boolean;
     outcomes?: (Outcome | Error)[];
     /** Answers every invocation instead of the outcome list. */
@@ -94,7 +91,6 @@ function setup(
   let time = 0;
   const logger = { log: vi.fn() };
   const modelCall = createRuntimeModelCall({
-    readPolicy: options.readPolicy,
     gateway: {
       invokeModel,
       supportsModelInvoke,
@@ -131,100 +127,6 @@ const ask = {
 };
 
 describe("Runtime model call", () => {
-  it("routes overrides only to ready catalogs on the target Computer and omits a default selector", async () => {
-    let model = "other";
-    let ready = true;
-    const { modelCall, invokeModel } = setup({
-      readPolicy: async (_, task) => ({
-        task_kind: task,
-        effective_model: model,
-        source: "override",
-        paused: false,
-        revision: 1,
-        override_supported: true,
-      }),
-      ready: (_, runtime) =>
-        runtime === "codex" || (runtime === "claude" && ready),
-      runtimeModels: (_, runtime) =>
-        runtime === "codex"
-          ? [{ id: "codex-default" }]
-          : [{ id: "other", runtimeModel: "provider-id" }],
-    });
-    const call = () =>
-      modelCall.call({
-        ...ask,
-        key: model + String(ready),
-        owner: alice,
-        instructions: "Write",
-        input: "Example",
-      });
-    await call();
-    expect(invokeModel.mock.calls[0]?.[1]).toMatchObject({
-      runtimeType: "claude",
-      model: "provider-id",
-      requireModel: true,
-    });
-    ready = false;
-    await expect(call()).rejects.toBeInstanceOf(BackgroundPausedError);
-    expect(invokeModel).toHaveBeenCalledOnce();
-    model = "codex-default";
-    await call();
-    const request = invokeModel.mock.calls[1]![1];
-    expect(request.runtimeType).toBe("codex");
-    expect(request.model).toBeUndefined();
-    expect(request.requireModel).toBeUndefined();
-  });
-  it("guards nightly Wiki admission, retries and queued dispatch without a failure streak", async () => {
-    let paused = true;
-    let pauseQueued = false;
-    let dispatched = 0;
-    const onBackgroundOutcome = vi.fn();
-    const { modelCall, invokeModel } = setup({
-      onBackgroundOutcome,
-      runtimeModels: () => [{ id: "wiki-model", runtimeModel: "wiki-model" }],
-      readPolicy: async (_, task) => ({
-        task_kind: task,
-        effective_model: "wiki-model",
-        source: "override",
-        paused,
-        revision: 1,
-        override_supported: true,
-      }),
-      invoke: async (_, request) => {
-        expect(request.model).toBe("wiki-model");
-        if (pauseQueued) paused = true;
-        await request.beforeDispatch?.();
-        dispatched++;
-        if (dispatched === 1) {
-          paused = true;
-          return completed("invalid");
-        }
-        return completed('{"answer":"yes"}');
-      },
-    });
-    const wiki = () =>
-      modelCall.call({
-        ...ask,
-        kind: "wiki",
-        owner: alice,
-        instructions: "Write",
-        input: "Wiki",
-      });
-    await expect(wiki()).rejects.toBeInstanceOf(BackgroundPausedError);
-    expect(invokeModel).not.toHaveBeenCalled();
-    paused = false;
-    pauseQueued = true;
-    await expect(wiki()).rejects.toBeInstanceOf(BackgroundPausedError);
-    expect(dispatched).toBe(0);
-    paused = false;
-    pauseQueued = false;
-    await expect(wiki()).rejects.toBeInstanceOf(BackgroundPausedError);
-    expect(dispatched).toBe(1);
-    expect(onBackgroundOutcome).not.toHaveBeenCalled();
-    paused = false;
-    await expect(wiki()).resolves.toMatchObject({ output: { answer: "yes" } });
-    expect(dispatched).toBe(2);
-  });
   it("runs on the owner's Another Me Computer with its Runtime and low effort", async () => {
     const { modelCall, invokeModel } = setup();
     await expect(
@@ -2939,7 +2841,7 @@ describe("Model call usage accounting", () => {
       ],
     });
 
-    // Legacy calls without a stable identity still skip empty totals.
+    // Zero-token receipts are skipped without making an HTTP call.
     report({
       kind: "memory",
       runtimeType: "codex",
@@ -2955,48 +2857,6 @@ describe("Model call usage accounting", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("sends a stable invocation ID for both measured zero and missing usage", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({ success: true }),
-    );
-    const report = createTeamHubModelCallUsageReporter({
-      baseUrl: "http://teamhub.test",
-      serviceToken: "service-token",
-      logger: { log: vi.fn() },
-      fetch,
-    });
-    const call = {
-      kind: "wiki",
-      agentId: "agent",
-      runtimeType: "codex",
-      outcome: "failed",
-    } as const;
-    report({
-      ...call,
-      invokeId: "zero",
-      usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
-    });
-    report({ ...call, invokeId: "missing" });
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    const bodies = fetch.mock.calls.map(
-      ([, init]) => JSON.parse(init?.body as string) as unknown,
-    );
-    expect(bodies).toMatchObject([
-      {
-        attribution: {
-          invoke_id: "zero",
-          execution_class: "background",
-          task_kind: "wiki",
-          measurement: "measured",
-        },
-        usage: [{ input: 0, output: 0 }],
-      },
-      {
-        attribution: { invoke_id: "missing", measurement: "unknown" },
-        usage: [],
-      },
-    ]);
-  });
   it("extracts JSON from mixed reasoning replies, normalizes before validation, and formats retry diagnostics", async () => {
     const schema = {
       type: "object",

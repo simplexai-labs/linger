@@ -7,8 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/resources"
 )
 
 const (
@@ -56,14 +54,9 @@ type residentProcess interface {
 	residentAttrs() []any
 }
 
-func (r *residency) observe(pid int) {
-	r.lease = resources.Host.Observe(pid, resources.Provider)
-	r.lease.Bind(r.contextKey, false)
-}
-
-// residency keeps a fixed key, Context and Agent for a single launch.
+// residency is the table-facing state every provider process carries.
+// key, contextKey and agentID are fixed at spawn.
 type residency struct {
-	lease      resources.Lease
 	key        string
 	contextKey string
 	agentID    string
@@ -90,7 +83,6 @@ type residentStopCall struct {
 // bind fixes the process's key and its Context and Agent scope.
 func (r *residency) bind(key string, profile Profile) {
 	r.key, r.contextKey, r.agentID = key, profile.ContextKey, profile.AgentID
-	r.lease.Bind(r.contextKey, false)
 }
 
 // bindEpoch fixes the table invalidation epoch observed before spawn.
@@ -330,7 +322,6 @@ func (t *residentTable[P]) take(key string, mismatch func(P) []string, logger *s
 			delete(t.entries, key)
 			res.mu.Lock()
 			adopted, res.prestart = res.prestart, false
-			res.lease.Bind(res.contextKey, false)
 			res.mu.Unlock()
 			t.mu.Unlock()
 			if adopted {
@@ -428,7 +419,6 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 	}
 	res.mu.Lock()
 	res.prestart = prestart
-	res.lease.Bind(res.contextKey, true)
 	if logger != nil {
 		res.owner = logger
 	}

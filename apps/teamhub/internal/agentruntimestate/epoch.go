@@ -117,9 +117,7 @@ func settleSteersOfInterruptedRuns(ctx context.Context, queries *store.Queries, 
 		if err != nil {
 			return err
 		}
-		// An assigned explicit steer may have reached its native turn before
-		// the previous process lost the acknowledgement. Never replay it.
-		if trusted && !(rows[0].LocalRunID.Valid && steerTarget(rows[0]) != "") {
+		if trusted {
 			// No member Room was locked, so the queued Run opens its status when
 			// claimed.
 			if _, err := enqueueSteerRows(ctx, queries, contextKey, groupID, rows, nil); err != nil {

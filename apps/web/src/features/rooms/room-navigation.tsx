@@ -3,10 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useParams } from "react-router";
 
 import {
-  Activity01Icon,
-  CheckListIcon,
-  Task01Icon,
-  WorkflowSquare01Icon,
   BookOpen01Icon,
   LibrariesIcon,
   Message01Icon,
@@ -230,33 +226,6 @@ export function RoomNavigation({
               onNavigate={onCloseMobile}
               to={`/t/${tenant.id}/apps`}
             />
-            {(
-              [
-                ["dashboard", CheckListIcon, navigationMessages.workItems],
-                ["live-center", Activity01Icon, navigationMessages.liveCenter],
-                ["needs-you", Task01Icon, navigationMessages.needsYou],
-                [
-                  "automations",
-                  WorkflowSquare01Icon,
-                  navigationMessages.automation,
-                ],
-              ] as const
-            ).map(([path, icon, message]) => {
-              const to = `/t/${tenant.id}/${path}`;
-              return (
-                <RailLink
-                  key={path}
-                  active={
-                    effectivePathname === to ||
-                    effectivePathname.startsWith(to + "/")
-                  }
-                  icon={<RoomRailGlyph icon={icon} />}
-                  label={t(message)}
-                  onNavigate={onCloseMobile}
-                  to={to}
-                />
-              );
-            })}
           </div>
           <div className="primary-navigation-footer flex shrink-0 flex-col gap-2.5">
             {accountMenu}

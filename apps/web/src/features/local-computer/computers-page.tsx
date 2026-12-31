@@ -5,7 +5,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { useParams } from "react-router";
 
 import { Add01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
@@ -35,13 +35,10 @@ import {
   localComputersQueryKey,
   localComputersQueryOptions,
 } from "./local-computer-queries";
-import { ProcessResources } from "./process-resources";
 import { RemoveComputerDialog } from "./remove-computer-dialog";
 
 export function ComputersPage() {
   const t = useT();
-  const [params, setParams] = useSearchParams();
-  const resourceId = params.get("resources");
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
@@ -72,8 +69,7 @@ export function ComputersPage() {
   // visit would open a different Computer.
   const selectedComputer = desktopPending
     ? undefined
-    : (computerById(resourceId) ??
-      computerById(chosenComputerId) ??
+    : (computerById(chosenComputerId) ??
       computerById(desktop?.status?.computerId) ??
       computerById(shownComputerId) ??
       computerById(readLastModelsComputer(tenantId)) ??
@@ -99,7 +95,7 @@ export function ComputersPage() {
       tenantId,
       selectedComputer?.computer_id ?? "",
     ),
-    enabled: !resourceId && selectedComputer?.status === "online",
+    enabled: Boolean(selectedComputer && selectedComputer.status === "online"),
   });
   const removeAgents = removeComputer
     ? agents.items.filter(
@@ -143,7 +139,6 @@ export function ComputersPage() {
   );
 
   function chooseComputer(computerId: string) {
-    if (resourceId) setParams({ resources: computerId });
     setChosenComputerId(computerId);
     writeLastModelsComputer(tenantId, computerId);
   }
@@ -174,19 +169,6 @@ export function ComputersPage() {
         value={selectedComputer.computer_id}
       />
     ) : null;
-  if (resourceId) {
-    return (
-      <ProcessResources
-        key={resourceId}
-        agents={agents.items}
-        computer={computerById(resourceId)}
-        computerId={resourceId}
-        picker={computerPicker}
-        onReturn={() => setChosenComputerId(resourceId)}
-        tenantId={tenantId}
-      />
-    );
-  }
   const connectButton =
     cliInstallAvailable && inventory.items.length ? (
       <Button

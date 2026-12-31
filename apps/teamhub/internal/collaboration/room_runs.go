@@ -20,10 +20,6 @@ func (s *Service) RoomRunStatuses(ctx context.Context, accountID, roomID string)
 	if err != nil {
 		return nil, err
 	}
-	steering, err := agentruntimestate.RoomSteering(ctx, s.queries, roomID)
-	if err != nil {
-		return nil, err
-	}
 	items := make([]httpapi.RoomRunStatus, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, agentruntimestate.RoomRunStatus(agentruntimestate.RoomRunStatusFields{
@@ -33,12 +29,6 @@ func (s *Service) RoomRunStatuses(ctx context.Context, accountID, roomID string)
 			VisibilityKind: row.VisibilityKind, QueueAhead: agentruntimestate.OptionalQueueAhead(row.QueueAhead), VisibilityTitle: row.VisibilityTitle,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}))
-		capability, ok := steering[row.RunID]
-		if !ok {
-			reason := "turn_not_ready"
-			capability = httpapi.TurnSteering{Mode: "unavailable", Reason: &reason}
-		}
-		items[len(items)-1].Steering = &capability
 	}
 	return items, nil
 }

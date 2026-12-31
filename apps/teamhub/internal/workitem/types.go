@@ -47,12 +47,6 @@ type TaskExecutionSummary struct {
 }
 
 type Item struct {
-	ParentWorkItemID     *string               `json:"parent_work_item_id,omitempty"`
-	ChildWorkItemIDs     []string              `json:"child_work_item_ids"`
-	SessionRoomIDs       []string              `json:"session_room_ids"`
-	LastProgressAt       time.Time             `json:"last_progress_at,omitzero"`
-	ProgressRevision     int64                 `json:"progress_revision,omitempty"`
-	StaleReminderAt      *time.Time            `json:"stale_reminder_at,omitempty"`
 	ID                   string                `json:"id"`
 	TenantID             string                `json:"tenant_id"`
 	Number               int64                 `json:"number"`
@@ -104,9 +98,6 @@ type ListFilter struct {
 }
 
 type CreateInput struct {
-	ParentWorkItemID *string   `json:"parent_work_item_id,omitempty"`
-	SessionRoomIDs   *[]string `json:"session_room_ids,omitempty"`
-
 	Kind                string   `json:"kind"`
 	Title               string   `json:"title"`
 	Description         string   `json:"description"`
@@ -118,10 +109,6 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
-	ParentWorkItemID *string   `json:"parent_work_item_id,omitempty"`
-	SessionRoomIDs   *[]string `json:"session_room_ids,omitempty"`
-	Progress         string    `json:"progress,omitempty"`
-
 	ExpectedVersion    int64     `json:"expected_version"`
 	Title              *string   `json:"title,omitempty"`
 	Description        *string   `json:"description,omitempty"`

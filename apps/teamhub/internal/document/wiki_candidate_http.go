@@ -17,7 +17,6 @@ import (
 	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
-	"github.com/riverqueue/river"
 	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 )
 
@@ -160,9 +159,6 @@ func (g *HTTPWikiCandidateGenerator) GenerateWikiCandidates(
 		decodeErr := json.Unmarshal(body, &failure)
 		if decodeErr == nil && failure.Error.Code == wikiComputerOfflineCode {
 			return WikiCandidateGenerationResult{}, fmt.Errorf("%w: Wiki candidate response status=%d", ErrWikiCandidateComputerOffline, response.StatusCode)
-		}
-		if decodeErr == nil && failure.Error.Code == "WIKI_TASK_PAUSED" {
-			return WikiCandidateGenerationResult{}, river.JobSnooze(wikiRefreshDispatchBusyDelay)
 		}
 		if decodeErr == nil && failure.Error.Code == wikiServiceStoppingCode {
 			return WikiCandidateGenerationResult{}, fmt.Errorf("%w: Wiki candidate response status=%d", ErrWikiCandidateServiceStopping, response.StatusCode)

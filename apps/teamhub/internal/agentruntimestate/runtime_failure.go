@@ -12,11 +12,10 @@ const maxRuntimeFailureDetailRunes = 500
 // PublicRuntimeFailure carries the structured public failure classification and
 // an optional redacted, single-line diagnostic detail for Activity display.
 type PublicRuntimeFailure struct {
-	Recovery       *CodexRecovery `json:"recovery,omitempty"`
-	Code           string         `json:"code"`
-	RuntimeType    string         `json:"runtime_type,omitempty"`
-	RuntimeVersion string         `json:"runtime_version,omitempty"`
-	Detail         string         `json:"detail,omitempty"`
+	Code           string `json:"code"`
+	RuntimeType    string `json:"runtime_type,omitempty"`
+	RuntimeVersion string `json:"runtime_version,omitempty"`
+	Detail         string `json:"detail,omitempty"`
 }
 
 var runtimeVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$`)
@@ -37,7 +36,7 @@ func terminalRuntimeFailure(raw json.RawMessage) (*PublicRuntimeFailure, error) 
 		return nil, ErrInvalid
 	}
 	switch failure.Code {
-	case "quota_exhausted", "unknown", "session_not_found", "protocol_incompatible", "authentication_required", "byok_authentication_failed", "network_error", "rate_limited",
+	case "session_not_found", "protocol_incompatible", "authentication_required", "byok_authentication_failed", "network_error", "rate_limited",
 		"model_unavailable", "model_not_offered", "local_model_unavailable", "model_gateway_unavailable", "context_too_long", "model_service_error", "timeout", "execution_failed",
 		"execution_outcome_unknown", "reply_undelivered", "reply_not_sent", "interrupted", "computer_unavailable",
 		"cleanup_unconfirmed", "response_too_large", "unclassified":
@@ -48,13 +47,6 @@ func terminalRuntimeFailure(raw json.RawMessage) (*PublicRuntimeFailure, error) 
 	switch failure.RuntimeType {
 	case "", "codex", "claude", "pi", "antigravity", "acp":
 	default:
-		return nil, ErrInvalid
-	}
-	if failure.Code == "quota_exhausted" {
-		if failure.RuntimeType != "codex" || !failure.Recovery.valid() || failure.Detail != "" {
-			return nil, ErrInvalid
-		}
-	} else if failure.Recovery != nil {
 		return nil, ErrInvalid
 	}
 	if failure.RuntimeVersion != "" && (len(failure.RuntimeVersion) > 80 || !runtimeVersionPattern.MatchString(failure.RuntimeVersion)) {

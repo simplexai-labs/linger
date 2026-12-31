@@ -322,15 +322,6 @@ export function createAppRoutes(
           },
           path: "profile",
         },
-        createWorkItemDashboardRoute(queryClient, client, "dashboard"),
-        ...["automations", "live-center", "needs-you"].map((path) => ({
-          path,
-          ErrorBoundary: PanelRouteErrorSurface,
-          lazy: async () => ({
-            Component: (await import("@/features/work-items/work-overview"))
-              .WorkOverviewPage,
-          }),
-        })),
         createWorkItemDashboardRoute(
           queryClient,
           client,
@@ -412,7 +403,7 @@ export function createAppRoutes(
 function createWorkItemDashboardRoute(
   queryClient: QueryClient,
   client: TeamHubClient,
-  path: "dashboard" | "dashboard/:workItemId",
+  path: "dashboard/:workItemId",
 ): RouteObject {
   return {
     ErrorBoundary: PanelRouteErrorSurface,
@@ -838,26 +829,11 @@ function createSettingsRoute(): RouteObject {
         path: "models",
       },
       {
-        path: "background-usage",
-        lazy: async () => ({
-          Component: (
-            await import("@/features/background-usage/background-usage-page")
-          ).BackgroundUsagePage,
-        }),
-      },
-      {
         path: "plugins",
         lazy: async () => ({
           Component: (await import("@/features/plugins/plugins-page"))
             .PluginsPage,
         }),
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/migration/migration-page"))
-            .MigrationPage,
-        }),
-        path: "migration",
       },
       {
         lazy: async () => ({

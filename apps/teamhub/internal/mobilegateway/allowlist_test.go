@@ -20,15 +20,7 @@ func TestAllowedRoomAndAgentManagement(t *testing.T) {
 		path   string
 		want   bool
 	}{
-		{"GET", "/v0/tenants/tenant_1/local-computers/computer_1/processes", true},
-		{"POST", "/v0/tenants/tenant_1/local-computers/computer_1/processes", false},
-		{"DELETE", "/v0/tenants/tenant_1/local-computers/computer_1/processes/42", false},
 		{"POST", "/v0/tenants/tenant_1/rooms", true},
-		{"GET", "/v0/tenants/tenant_1/background-models", true},
-		{"PATCH", "/v0/tenants/tenant_1/background-models/wiki", true},
-		{"GET", "/v0/tenants/tenant_1/usage", true},
-		{"POST", "/v0/tenants/tenant_1/usage", false},
-		{"GET", "/v0/agent-runtime/background-models", false},
 		{"PUT", "/v0/rooms/room_1/members/actor_1", true},
 		{"PATCH", "/v0/tenants/tenant_1/agents/agent_1", true},
 		{"PUT", "/v0/tenants/tenant_1/agents/agent_1/avatar", true},

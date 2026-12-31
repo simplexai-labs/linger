@@ -77,7 +77,6 @@ import {
 
 import { AgentRunResendButton, AgentRunStopButton } from "./room-run-controls";
 import { ChatTimelineNotice } from "./chat-notice-bar";
-import { CodexRecoveryNotice } from "./codex-recovery-notice";
 import {
   useAgentStatusLine,
   type AgentStatusLineContent,
@@ -809,7 +808,6 @@ const stateLabels: Record<AgentRuntimeState, Message<string>> = {
 };
 
 interface AgentRuntimeStatusSegment {
-  recovery?: RuntimeExecutionFailure["recovery"];
   activities: readonly RuntimeActivityPresentation[];
   key: string;
   /** What the Dock's status line shows for this Agent. */
@@ -1204,9 +1202,6 @@ function resolveAgentRuntimeStatusSegment({
     outputs,
     plan,
     state,
-    ...(failure?.code === "quota_exhausted" && failure.recovery
-      ? { recovery: failure.recovery }
-      : {}),
     ...(unconfirmed ? { unconfirmedFollowUps: true as const } : {}),
   };
 }
@@ -1506,28 +1501,6 @@ function TerminalRunNoticeRows({
         const isDanger = line.tone === "danger";
         const text = statusLineText(line, t);
         const runId = row.runStatus.run_id;
-        if (row.recovery && runId) {
-          return (
-            <CodexRecoveryNotice
-              key={runId}
-              roomId={row.runStatus.room_id}
-              runId={runId}
-              scopeKey={scopeKey}
-              name={row.runStatus.agent.display_name}
-              recovery={row.recovery}
-              onActivity={
-                onOpenAgentActivity
-                  ? () =>
-                      onOpenAgentActivity(
-                        row.runStatus.agent.id,
-                        row.runStatus.id,
-                        runId,
-                      )
-                  : undefined
-              }
-            />
-          );
-        }
         return (
           <ChatTimelineNotice
             action={

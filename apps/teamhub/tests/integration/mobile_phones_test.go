@@ -135,26 +135,11 @@ func (p *mobilePhone) next() (mobileFrame, error) {
 }
 
 // do sends one request and returns its status and body, or the reset code.
-func (p *mobilePhone) requestWithKey(method, path string, body any, key string) (int, []byte, string) {
-	return p.doWithKey(method, path, body, key)
-}
-
-func (p *mobilePhone) do(method, path string, body any, key ...string) (int, []byte, string) {
-	if len(key) > 0 {
-		return p.doWithKey(method, path, body, key[0])
-	}
-	return p.doWithKey(method, path, body, "")
-}
-
-func (p *mobilePhone) doWithKey(method, path string, body any, key string) (int, []byte, string) {
+func (p *mobilePhone) do(method, path string, body any) (int, []byte, string) {
 	p.t.Helper()
 	stream := p.stream
 	p.stream += 2
-	headers := map[string][]string{"Content-Type": {"application/json"}}
-	if key != "" {
-		headers["Idempotency-Key"] = []string{key}
-	}
-	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": headers})
+	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": map[string][]string{"Content-Type": {"application/json"}}})
 	p.frame(1, stream, head)
 	if body != nil {
 		encoded, _ := json.Marshal(body)
@@ -213,8 +198,8 @@ type pairingCode struct {
 	ExpiresAt string   `json:"expires_at"`
 }
 
-func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string, pairingCode, []byte, noise.DHKey) {
-	t.Helper()
+func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
+	allowParallelIntegrationTest(t)
 	settings := config.ForTest()
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
@@ -269,10 +254,6 @@ func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string,
 	if _, _, reset := phone.do(http.MethodGet, "/v0/me", nil); reset != "PAIRING_PENDING" {
 		t.Fatalf("pending request reset = %q", reset)
 	}
-	const processes = "/v0/tenants/" + acmeTenant + "/local-computers/missing/processes"
-	if _, _, reset := phone.do(http.MethodGet, processes, nil); reset != "PAIRING_PENDING" {
-		t.Fatalf("pending process lookup reset = %q", reset)
-	}
 
 	// The spent invite cannot pair a second phone.
 	other, _ := noise.DH25519.GenerateKeypair(rand.Reader)
@@ -285,67 +266,9 @@ func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string,
 		t.Fatalf("approve = %d %s", status, body)
 	}
 	phone.awaitControl("approved")
-	return env, alice, phone, phoneID, code, hostKey, static
-}
-
-func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
-	allowParallelIntegrationTest(t)
-	env, alice, phone, phoneID, code, hostKey, static := newPairedPhone(t)
-	const processes = "/v0/tenants/" + acmeTenant + "/local-computers/missing/processes"
-	if status, body, _ := phone.do(http.MethodGet, processes, nil); status != http.StatusNotFound || !strings.Contains(string(body), "LOCAL_COMPUTER_NOT_FOUND") {
-		t.Fatalf("approved phone process lookup = %d %s", status, body)
-	}
-	status, body, _ := phone.do(http.MethodGet, "/v0/me", nil)
+	status, body, _ = phone.do(http.MethodGet, "/v0/me", nil)
 	if status != 200 || !strings.Contains(string(body), "alice@example.com") {
 		t.Fatalf("phone /v0/me = %d %s", status, body)
-	}
-	post := func(path string, req map[string]any, key string) string {
-		t.Helper()
-		status, body, reset := phone.do(http.MethodPost, path, req, key)
-		if status != 201 {
-			t.Fatalf("phone chat %s: %d %s %s", key, status, body, reset)
-		}
-		var response struct {
-			ID string `json:"id"`
-		}
-		decode(t, body, &response)
-		return response.ID
-	}
-	const chats = "/v0/tenants/" + acmeTenant + "/agent-chats"
-	side := post(chats, map[string]any{"kind": "side", "agent_actor_id": chatAgent}, "mobile-side")
-	msg := humanTextMessage("From my phone")
-	msg["delivery_mode"] = "queue"
-	anchor := post("/v0/rooms/"+side+"/messages", msg, "mobile-queue")
-	fork := post(chats, map[string]any{"kind": "fork", "agent_actor_id": chatAgent, "origin_room_id": side, "origin_message_id": anchor}, "mobile-fork")
-	followUp := humanTextMessage("Try the current turn")
-	followUp["delivery_mode"], followUp["target_run_id"] = "steer", "finished-run"
-	id := post("/v0/rooms/"+fork+"/messages", followUp, "mobile-steer")
-	if status, body, _ := phone.do(http.MethodGet, "/v0/rooms/"+fork+"/messages/"+id, nil); status != 200 || !containsJSONText(body, "target_not_running") || !containsJSONText(body, "queued") {
-		t.Fatalf("phone fallback %d %s", status, body)
-	}
-	if status, body, _ := phone.do(http.MethodDelete, "/v0/rooms/"+side, nil); status != 204 {
-		t.Fatalf("phone close %d %s", status, body)
-	}
-	if status, body, _ := phone.do(http.MethodGet, "/v0/rooms/"+fork, nil); status != 200 || !containsJSONText(body, "From my phone") {
-		t.Fatalf("phone fork %d %s", status, body)
-	}
-	if status, _, _ := phone.do(http.MethodGet, "/v0/rooms/"+side+"/messages/"+anchor, nil); status != 404 {
-		t.Fatalf("deleted origin %d", status)
-	}
-	verifyMobileChatLayout(t, env, alice, phone)
-	const policies = "/v0/tenants/" + acmeTenant + "/background-models"
-	if status, body, _ := phone.do(http.MethodGet, policies, nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"source":"native_session_locked"`)) {
-		t.Fatalf("phone policies = %d %s", status, body)
-	}
-	change := map[string]any{"expected_revision": 0, "paused": true}
-	if status, body, _ := phone.do(http.MethodPatch, policies+"/wiki", change); status != http.StatusOK || !bytes.Contains(body, []byte(`"paused":true`)) {
-		t.Fatalf("phone pause = %d %s", status, body)
-	}
-	if status, _, _ := env.request(alice, http.MethodPatch, policies+"/wiki", change, ""); status != http.StatusConflict {
-		t.Fatalf("stale desktop policy write = %d", status)
-	}
-	if status, body, _ := phone.do(http.MethodGet, "/v0/tenants/"+acmeTenant+"/usage?task_kind=wiki", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"measured_tokens":null`)) {
-		t.Fatalf("phone usage = %d %s", status, body)
 	}
 	if status, _, _ := phone.do(http.MethodPost, "/v0/account/email", map[string]any{"current_password": alicePassword, "new_email": "alice-next@example.com"}); status != http.StatusNotFound {
 		t.Fatalf("email change from a phone = %d", status)
@@ -702,33 +625,5 @@ func TestMobileReviewInviteExpiredFallsBackToStandardInvite(t *testing.T) {
 	})
 	if refused.hello["code"] != "INVITE_INVALID" {
 		t.Fatalf("expired review token hello = %v, want INVITE_INVALID", refused.hello)
-	}
-}
-
-func pairConfigurationPhone(t *testing.T, env *testEnv, user *http.Client) (*mobilePhone, func()) {
-	t.Helper()
-	code := waitForPairingCode(t, env, user)
-	host, err := base64.RawURLEncoding.DecodeString(code.HostKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := noise.DH25519.GenerateKeypair(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	phone := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "pair", "invite": code.Invite, "name": "Fixture", "platform": "ios"})
-	id, _ := phone.hello["phone_id"].(string)
-	if status, _, _ := env.request(user, "POST", "/v0/me/phones/"+id+"/approve", nil, ""); status != 204 {
-		t.Fatalf("approve: %d", status)
-	}
-	phone.awaitControl("approved")
-	return phone, func() {
-		if status, _, _ := env.request(user, "DELETE", "/v0/me/phones/"+id, nil, ""); status != 204 {
-			t.Fatalf("remove: %d", status)
-		}
-		again := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "resume"})
-		if again.hello["code"] != "PHONE_REMOVED" {
-			t.Fatal("revoked phone resumed")
-		}
 	}
 }

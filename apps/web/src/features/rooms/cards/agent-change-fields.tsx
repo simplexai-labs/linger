@@ -8,14 +8,13 @@ import { useT } from "@/i18n/use-translation";
 import { cardsMessages } from "./cards.messages";
 
 export interface AgentFieldChange {
-  field: "name" | "description" | "prompt" | "models";
+  field: "name" | "description" | "prompt";
   before?: string;
   after: string;
 }
 
 const fieldLabel: Record<AgentFieldChange["field"], Message<string>> = {
   description: cardsMessages.fieldDescription,
-  models: cardsMessages.agentFieldModels,
   name: cardsMessages.fieldName,
   prompt: cardsMessages.instructions,
 };

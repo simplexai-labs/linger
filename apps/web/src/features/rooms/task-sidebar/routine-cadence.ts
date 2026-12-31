@@ -18,15 +18,15 @@ export const WEEKDAYS = [
 ] as const;
 
 export type CadenceKind = TeamHubRoutineCadence["kind"];
+export type EditableCadenceKind = Exclude<CadenceKind, "every_n_minutes">;
 
 export interface RoutineDraft {
   instruction: string;
-  kind: CadenceKind;
+  kind: EditableCadenceKind;
   time: string;
   weekdays: (typeof WEEKDAYS)[number][];
   timezone: string;
   intervalHours: number;
-  intervalMinutes: number;
   /** Local date-time (YYYY-MM-DDTHH:mm) for a once Routine. */
   runAt: string;
 }
@@ -38,7 +38,6 @@ export const emptyRoutineDraft = (): RoutineDraft => ({
   weekdays: ["monday"],
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   intervalHours: 1,
-  intervalMinutes: 10,
   runAt: "",
 });
 
@@ -48,9 +47,16 @@ export function isScheduled(
   return routine.cadence !== undefined;
 }
 
+export function isEditableRoutine(routine: TeamHubScheduledRoutine): boolean {
+  return routine.cadence.kind !== "every_n_minutes";
+}
+
 export function draftFromRoutine(
   routine: TeamHubScheduledRoutine,
 ): RoutineDraft {
+  if (routine.cadence.kind === "every_n_minutes") {
+    throw new Error(translate(m.minuteIntervalAgentOnly));
+  }
   const hour = String(routine.cadence.hour ?? 9).padStart(2, "0");
   const minute = String(routine.cadence.minute ?? 0).padStart(2, "0");
   return {
@@ -64,7 +70,6 @@ export function draftFromRoutine(
         ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
         : routine.cadence.timezone,
     intervalHours: routine.cadence.interval_hours ?? 1,
-    intervalMinutes: routine.cadence.interval_minutes ?? 10,
     runAt: routine.cadence.run_at ? localDateTime(routine.cadence.run_at) : "",
   };
 }
@@ -83,17 +88,6 @@ export function cadenceFromDraft(draft: RoutineDraft): TeamHubRoutineCadence {
     if (!draft.runAt || Number.isNaN(runAt.getTime()))
       throw new Error(translate(m.chooseWhen));
     return { kind: "once", timezone, run_at: runAt.toISOString() };
-  }
-  if (draft.kind === "every_n_minutes") {
-    const minutes = draft.intervalMinutes;
-    if (
-      !Number.isInteger(minutes) ||
-      minutes < 10 ||
-      minutes > 10080 ||
-      minutes % 10 !== 0
-    )
-      throw new Error(translate(m.minuteRange));
-    return { kind: "every_n_minutes", timezone, interval_minutes: minutes };
   }
   if (draft.kind === "every_n_hours") {
     return {

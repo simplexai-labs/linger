@@ -1,11 +1,9 @@
-import { BackgroundPausedError } from "../runtime-model-call.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { createJsonLogger, type JsonLogger } from "@linger/service-kit/node";
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- needs an implicit index signature
 export type MemorySubjectFailure = {
-  readonly paused?: boolean;
   readonly error: string;
   readonly memory_subject_key: string;
   readonly daily_evidence_bytes?: number | null;
@@ -33,7 +31,6 @@ export function describeSubjectFailure(
   error: unknown,
 ): MemorySubjectFailure {
   return {
-    ...(error instanceof BackgroundPausedError ? { paused: true } : {}),
     memory_subject_key: subject,
     error: error instanceof Error ? error.message : String(error),
     ...(error instanceof DailyModelDeadlineError
@@ -79,7 +76,6 @@ export function writeMemoryLog(
 
 export function recordSubjectFailure(failure: MemorySubjectFailure): void {
   memorySubjectFailureLog.getStore()?.push(failure);
-  if (failure.paused) return;
   writeMemoryLog("memory_subject_refresh_failed", failure, "ERROR");
 }
 
@@ -100,10 +96,9 @@ export function recordWikiRefresh(refresh: MemoryWikiRefresh): void {
 }
 
 export function memoryScheduleRunLevel(run: {
-  readonly status: "failed" | "running" | "succeeded" | "paused";
+  readonly status: "failed" | "running" | "succeeded";
   readonly subjectFailures?: readonly unknown[];
 }): MemoryLogLevel {
-  if (run.status === "paused") return "INFO";
   if (run.status === "failed") return "ERROR";
   if ((run.subjectFailures?.length ?? 0) > 0) return "ERROR";
   return "INFO";

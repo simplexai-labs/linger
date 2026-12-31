@@ -18,7 +18,6 @@ import { RoomChatComposerNotices } from "./room-chat-composer-notices";
 import { BackgroundTasksIndicator } from "./background-tasks-indicator";
 import { AgentStreamingStatusDock } from "./message-timeline";
 import { roomOffersVoiceMaterials } from "./voice-mode/voice-materials-context";
-import { useBusyDelivery } from "./busy-delivery";
 import { RoomComposerDock } from "./room-composer-dock";
 import { composerMessages } from "./composer.messages";
 import type { RoomChatData } from "./use-room-chat-data";
@@ -134,7 +133,6 @@ export function RoomChatComposerSection({
     openActorProfile,
     sendMessage,
   } = actions;
-  const busy = useBusyDelivery(data, agentStreaming.runStatuses, sendMessage);
   // A Direct Room wakes its Agent without a mention, so only a collaboration
   // Room needs the "nobody will run" reminder. Another Me wakes on every
   // unmentioned message in a Room, and an Agent that is offline or missing
@@ -147,7 +145,7 @@ export function RoomChatComposerSection({
     .map((member) => agentRegistrations.get(member.actor.id)?.agent_type);
   const hasAgentMembers = shouldWarnNoAgentMention({
     agentDirectoryReady: agentDirectory.isSuccess,
-    direct: room.kind === "direct" || !!room.session_kind,
+    direct: room.kind === "direct",
     memberAgentTypes,
     mentionOptionKinds: mentionOptions.map((actor) => actor.kind),
   });
@@ -274,7 +272,6 @@ export function RoomChatComposerSection({
       ) : (
         <AgentStreamingStatusDock {...dock} />
       )}
-      {busy.controls}
       <MessageComposer
         agentPeek={{
           busyAgentIds: agentStreaming.runStatuses.flatMap((runStatus) =>
@@ -337,7 +334,7 @@ export function RoomChatComposerSection({
             </Suspense>
           ) : undefined
         }
-        onSend={busy.onSend}
+        onSend={sendMessage}
         sendBlocked={Boolean(directPeerState.blockedPlugin)}
         isVoiceDraftCurrent={(expected) =>
           readRoomComposerDraft(draftScope).body === expected

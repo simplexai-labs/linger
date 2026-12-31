@@ -208,7 +208,6 @@ export function useRoomMessageDelivery({
       const result = await composition.createMessage({
         attachments: sending.attachmentInputs,
         body: sending.wireBody,
-        delivery: sending.delivery,
         voiceLiveTurn: sending.voiceLiveTurn,
         contextDocumentVersionIds: sending.contextDocumentVersionIds,
         documentReferences: sending.documentReferences,
@@ -387,7 +386,6 @@ export function useRoomMessageDelivery({
       skillReferences: value.skillReferences ?? [],
       status: "sending",
       wireBody: value.wireBody ?? value.body,
-      delivery: value.delivery,
       voiceLiveTurn: value.voiceLiveTurn,
     };
 

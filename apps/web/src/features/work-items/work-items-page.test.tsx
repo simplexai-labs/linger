@@ -1,12 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  within,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { Suspense } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -26,217 +19,10 @@ import type {
   TeamHubWorkItemPage,
 } from "@/features/teamhub/teamhub-types";
 import { tenantWorkItemTargetQueryKey } from "./work-item-queries";
-import { WorkOverviewPage } from "./work-overview";
 import { WorkItemsPage } from "./work-items-page";
 
-describe("Tenant work overview", () => {
-  it("switches automation tiers, pauses the shared Routine and saves a schedule in an eligible Room", async () => {
-    const runtime = await testRuntime();
-    const room = runtime.seed.rooms[0]!;
-    const tiers = ["P0", "P1", "P2"];
-    const cadence = { kind: "daily", hour: 9, minute: 0, timezone: "UTC" };
-    const page = { has_more: false };
-    const toggle = vi.fn<TestRouteHandler>(() => ({}));
-    const create = vi.fn<TestRouteHandler>(() => ({}));
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/rooms", () => ({
-        page,
-        items: [
-          room,
-          { ...room, id: "left", name: "Left", participation: "left" },
-          { ...room, id: "thread", name: "Thread", kind: "thread" },
-          { ...room, id: "channel", name: "Channel", channel: "imessage" },
-        ],
-      }))
-      .on("GET", "/v0/tenants/{tenantId}/automations", () => ({
-        page,
-        capability_matrix: tiers.map((tier) => ({
-          tier,
-          trigger_types: ["once"],
-          sources: ["gmail"],
-        })),
-        items: tiers.map((tier) => ({
-          id: tier,
-          tier,
-          room_name: room.name,
-          last_outcome: "never",
-          source: "gmail",
-          routine: {
-            id: tier === "P0" ? "scheduled" : "shared",
-            name: "Rule " + tier,
-            room_id: room.id,
-            revision: 4,
-            enabled: tier === "P0" || !toggle.mock.calls.length,
-            ...(tier === "P0" ? { cadence } : { listener: { app: "gmail" } }),
-          },
-        })),
-      }))
-      .on("PATCH", "/v0/routines/{routineId}", toggle)
-      .on("POST", "/v0/rooms/{roomId}/routines", create);
-    renderPage(runtime, "/t/tenant-northstar/automations");
-    await screen.findByText("Rule P0");
-    for (const tier of ["P1", "P2"]) {
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(tier) }));
-      expect(
-        screen
-          .getAllByRole("heading", { name: /Rule/ })
-          .map((node) => node.textContent),
-      ).toEqual(["Rule " + tier]);
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    expect(toggle.mock.calls[0]?.[0]).toMatchObject({
-      params: { routineId: "shared" },
-      body: { enabled: false, expected_revision: 4 },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /P0/ }));
-    const selector = screen.getByLabelText<HTMLSelectElement>("Choose a room");
-    expect(Array.from(selector.options, (option) => option.value)).toEqual([
-      "",
-      room.id,
-    ]);
-    fireEvent.change(selector, { target: { value: room.id } });
-    const dialog = await screen.findByRole("dialog", { name: "New routine" });
-    fireEvent.change(within(dialog).getByLabelText("Instruction"), {
-      target: { value: "Send summary" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(create.mock.calls[0]?.[0]).toMatchObject({
-      params: { roomId: room.id },
-      body: { instruction: "Send summary" },
-    });
-  });
-
-  it("renders the hierarchy and stale reminder and updates parent, conversations and progress", async () => {
-    const runtime = await testRuntime();
-    const actor = runtime.seed.identity.actors[0]!;
-    const parent = workItem(actor, { id: "parent", title: "Launch" });
-    const child = workItem(actor, {
-      id: "child",
-      title: "Write notes",
-      progress_revision: 1,
-      parent_work_item_id: parent.id,
-      stale_reminder_at: "2026-08-03T00:00:00Z",
-    });
-    const other = workItem(actor, {
-      id: "other",
-      title: "Preparation",
-      state: "in_progress",
-    });
-    seedWorkItems(runtime, [child, parent, other]);
-    const room = runtime.seed.rooms[0]!;
-    runtime.server.on("GET", "/v0/tenants/{tenantId}/rooms", () => ({
-      page: { has_more: false },
-      items: [
-        room,
-        { ...room, id: "left", name: "Left", participation: "left" },
-      ],
-    }));
-    const patches: unknown[] = [];
-    runtime.server.on("PATCH", WORK_ITEM_PATH, ({ body }) => {
-      patches.push(body);
-      const { progress, ...fields } = body as Partial<TeamHubWorkItem> & {
-        progress?: string;
-      };
-      const current = runtime.seed.workItems[0]!;
-      const updated = {
-        ...current,
-        ...fields,
-        version: current.version + 1,
-        stale_reminder_at: progress ? undefined : current.stale_reminder_at,
-      };
-      runtime.seed.workItems[0] = updated;
-      return updated;
-    });
-    renderPage(runtime, "/t/tenant-northstar/dashboard/child");
-    const drawer = within(await screen.findByRole("complementary"));
-    const column = within(screen.getByRole("region", { name: "Todo" }));
-    const cards = column.getAllByRole("link");
-    expect(cards[0]).toHaveTextContent("Launch");
-    expect(cards[1]).toHaveTextContent("Write notes");
-    expect(cards[1]?.closest("li")).toHaveStyle({ paddingInlineStart: "12px" });
-    expect(column.getByText("No progress for 72h")).toBeVisible();
-    expect(drawer.getByText("No progress for 72h")).toBeVisible();
-    const sessions = drawer.getByLabelText("Link a conversation");
-    expect(within(sessions).queryByText("Left")).toBeNull();
-    fireEvent.change(sessions, { target: { value: room.id } });
-    fireEvent.click(await drawer.findByRole("button", { name: "Unlink" }));
-    await drawer.findByLabelText("Link a conversation");
-    fireEvent.change(drawer.getByLabelText("Parent"), {
-      target: { value: other.id },
-    });
-    await drawer.findByRole("link", { name: /Preparation/ });
-    fireEvent.click(drawer.getByRole("button", { name: "Record progress" }));
-    await waitFor(() =>
-      expect(screen.queryAllByText("No progress for 72h")).toHaveLength(0),
-    );
-    expect(patches).toEqual([
-      { expected_version: 1, session_room_ids: [room.id] },
-      { expected_version: 2, session_room_ids: [] },
-      { expected_version: 3, parent_work_item_id: other.id },
-      { expected_version: 4, progress: "submitted" },
-    ]);
-  });
-
-  it("keeps independent Run links and removes settled and expired reviews", async () => {
-    const runtime = await testRuntime();
-    const room = { room_id: "room-all", room_name: "Release" };
-    let pending = true;
-    runtime.server.on("GET", "/v0/tenants/{tenantId}/work-overview", () => ({
-      snapshot_at: "2026-08-01T00:00:00Z",
-      revision: pending ? "one" : "two",
-      live_center: (["running", "failed"] as const).map((category) => ({
-        ...room,
-        category,
-        status: category,
-        run_id: category,
-        agent_actor_id: "agent",
-        title: "Release check",
-      })),
-      needs_you: pending
-        ? [
-            {
-              ...room,
-              kind: "runtime_permission",
-              message_id: "review",
-              decision_id: "first",
-            },
-            {
-              ...room,
-              kind: "question",
-              message_id: "old",
-              decision_id: "second",
-              expires_at: "2000-01-01T00:00:00Z",
-            },
-          ]
-        : [],
-    }));
-    const queries = renderPage(runtime, "/t/tenant-northstar/live-center");
-    const links = await screen.findAllByRole("link", { name: /Release check/ });
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/t/tenant-northstar/rooms/room-all/chat?activityRun=running&agent=agent",
-      "/t/tenant-northstar/rooms/room-all/chat?activityRun=failed&agent=agent",
-    ]);
-    fireEvent.click(screen.getByRole("link", { name: "Needs You" }));
-    expect(
-      await screen.findByRole("link", { name: /Review a permission request/ }),
-    ).toHaveAttribute(
-      "href",
-      "/t/tenant-northstar/rooms/room-all/chat?message=review",
-    );
-    expect(screen.queryByText("Review a decision")).toBeNull();
-    pending = false;
-    await act(async () => {
-      await queries.invalidateQueries();
-    });
-    expect(await screen.findByText(/all caught up/)).toBeInTheDocument();
-    expect(screen.queryByText("Review a permission request")).toBeNull();
-  });
-});
-
 describe("Dashboard page", () => {
-  it("renders the authoritative lifecycle as a four-column board", async () => {
+  it("renders the authoritative lifecycle as a five-column read-only board", async () => {
     const runtime = await testRuntime();
     const identity = runtime.seed.identity;
     const human = identity.actors[0]!;
@@ -348,7 +134,7 @@ describe("Dashboard page", () => {
       screen.queryByRole("complementary", { name: "Work Item details" }),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/t/tenant-northstar/dashboard",
+      "/t/tenant-northstar/dashboard/workitem-linked",
     );
 
     fireEvent.click(screen.getByRole("link", { name: /Linked task/ }));
@@ -1191,18 +977,6 @@ function renderPage(
         <MemoryRouter initialEntries={[initialEntry]}>
           <Suspense fallback={<p>Loading...</p>}>
             <Routes>
-              <Route
-                element={<WorkOverviewPage />}
-                path="/t/:tenantId/automations"
-              />
-              <Route
-                element={<WorkOverviewPage />}
-                path="/t/:tenantId/live-center"
-              />
-              <Route
-                element={<WorkOverviewPage />}
-                path="/t/:tenantId/needs-you"
-              />
               <Route
                 element={<WorkItemsPage />}
                 path="/t/:tenantId/dashboard"

@@ -83,6 +83,13 @@ WHERE delegation.connection_id=sqlc.arg(connection_id)::text
   AND conn.status='active'
 FOR SHARE OF delegation, conn, registration;
 
+-- name: GetRoutineEventDelivery :one
+SELECT routine_id, source, upstream_event_id, created_at
+FROM routine_event_deliveries
+WHERE routine_id=sqlc.arg(routine_id)::text
+  AND source=sqlc.arg(source)::text
+  AND upstream_event_id=sqlc.arg(upstream_event_id)::text;
+
 -- name: InsertRoutineEventDelivery :one
 INSERT INTO routine_event_deliveries (
     routine_id, source, upstream_event_id
@@ -91,38 +98,3 @@ INSERT INTO routine_event_deliveries (
 )
 ON CONFLICT (routine_id, source, upstream_event_id) DO NOTHING
 RETURNING routine_id;
-
--- name: RecordRoutineOutcome :exec
-INSERT INTO routine_outcomes (routine_id,binding_id,tier,outcome,reason_code,last_success_at)
-VALUES (sqlc.arg(routine_id),sqlc.arg(binding_id),sqlc.arg(tier),sqlc.arg(outcome),sqlc.arg(reason_code),
-  CASE WHEN sqlc.arg(outcome)::text='succeeded' THEN clock_timestamp() END)
-ON CONFLICT (routine_id,binding_id,tier) DO UPDATE SET outcome=excluded.outcome,reason_code=excluded.reason_code,
-  last_success_at=coalesce(excluded.last_success_at,routine_outcomes.last_success_at);
-
--- name: ListVisibleAutomations :many
-WITH entries AS (
-    SELECT rr.id AS routine_id, ''::text AS binding_id, 'P0'::text AS tier FROM room_reminders rr
-    WHERE rr.tenant_id=sqlc.arg(tenant_id)::text AND rr.cadence_kind IS NOT NULL
-    UNION ALL
-    SELECT l.routine_id,l.id,'P1'::text FROM room_routine_listeners l WHERE l.tenant_id=sqlc.arg(tenant_id)::text
-    UNION ALL
-    SELECT l.routine_id,l.id,'P2'::text FROM room_routine_listeners l WHERE l.tenant_id=sqlc.arg(tenant_id)::text
-)
-SELECT sqlc.embed(reminder), room.name AS room_name, e.tier,
-  (e.tier||':'||e.routine_id||':'||e.binding_id)::text AS entry_id,
-  coalesce(l.ordinal,0)::int AS ordinal,coalesce(l.poll_interval_seconds,0)::int AS interval_seconds,l.poll_next_at,
-  (conn.id IS NOT NULL AND registration.actor_id IS NOT NULL)::boolean AS connected,
-  coalesce(result.outcome,'never')::text AS outcome,coalesce(result.reason_code,'')::text AS reason_code,result.last_success_at
-FROM entries e JOIN room_reminders reminder ON reminder.id=e.routine_id
-JOIN rooms room ON room.id=reminder.room_id AND room.tenant_id=reminder.tenant_id
-JOIN active_room_members member ON member.room_id=room.id AND member.actor_id=sqlc.arg(actor_id)::text
-LEFT JOIN room_routine_listeners l ON l.id=e.binding_id
-LEFT JOIN external_connections conn ON conn.id=l.connection_id AND conn.status='active'
-LEFT JOIN external_connection_agent_grants delegation ON delegation.connection_id=l.connection_id
-  AND delegation.agent_actor_id=reminder.mention_actor_id AND delegation.status='active' AND delegation.tenant_id=l.tenant_id
-LEFT JOIN agent_registrations registration ON registration.actor_id=delegation.agent_actor_id
-  AND registration.tenant_id=l.tenant_id AND registration.status='active'
-LEFT JOIN routine_outcomes result ON result.routine_id=e.routine_id AND result.binding_id=e.binding_id AND result.tier=e.tier
-WHERE room.deleted_at IS NULL AND room.deletion_started_at IS NULL AND room_actor_participating(room.id,member.actor_id)
-  AND (e.tier||':'||e.routine_id||':'||e.binding_id)>sqlc.arg(after_id)::text
-ORDER BY entry_id LIMIT sqlc.arg(page_limit)::int;

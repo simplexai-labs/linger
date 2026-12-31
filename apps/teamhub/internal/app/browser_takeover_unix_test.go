@@ -37,7 +37,6 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	listening := make(chan struct{}, 1)
-	var stalled atomic.Bool
 	var notice atomic.Value
 	notice.Store(takeoverNotice{ID: "first", RunID: "run"})
 	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,10 +50,6 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/browser-takeover/pending" && r.Method == http.MethodGet {
-			if stalled.Load() {
-				<-r.Context().Done()
-				return
-			}
 			_ = json.NewEncoder(w).Encode(notice.Load())
 			return
 		}
@@ -112,15 +107,6 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 		}
 	})
 	a := &App{cfg: config.Config{Mobile: cfg}, workerContext: t.Context()}
-	t.Run("overview leaves the database context live when the Daemon stalls", func(t *testing.T) {
-		stalled.Store(true)
-		defer stalled.Store(false)
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
-		if id := a.overviewTakeoverRun(ctx); id != "" || ctx.Err() != nil {
-			t.Fatalf("stalled probe returned %q with parent context error %v", id, ctx.Err())
-		}
-	})
 	var checks []string
 	alert := func(_ context.Context, id, runID string, pending func() bool) error {
 		if runID != "run" || !pending() {

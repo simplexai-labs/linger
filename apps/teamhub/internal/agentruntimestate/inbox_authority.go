@@ -39,11 +39,6 @@ type inboxAuthority struct {
 	agentType   string
 }
 
-type inboxLockOptions struct {
-	receiving         bool
-	lockConfiguration bool
-}
-
 func lockRuntimeInputsContext(ctx context.Context, queries *store.Queries, contextKey string, inputs []RuntimeInput, receiving bool) (contextRecord, inboxAuthority, error) {
 	stored, err := queries.GetAgentExecutionContext(ctx, contextKey)
 	owner := stored
@@ -66,10 +61,10 @@ func lockRuntimeInputsContext(ctx context.Context, queries *store.Queries, conte
 			inboxIDs = append(inboxIDs, input.SourceInboxID)
 		}
 	}
-	return lockInboxContextForOwner(ctx, queries, owner, inboxIDs, inboxLockOptions{receiving: receiving && owner.ContextKind == "meta"})
+	return lockInboxContextForOwner(ctx, queries, owner, inboxIDs, receiving && owner.ContextKind == "meta")
 }
 
-func lockInboxContext(ctx context.Context, queries *store.Queries, contextKey string, inboxIDs []string, resuming bool) (contextRecord, inboxAuthority, error) {
+func lockInboxContext(ctx context.Context, queries *store.Queries, contextKey string, inboxIDs []string, receiving bool) (contextRecord, inboxAuthority, error) {
 	stored, err := queries.GetAgentExecutionContext(ctx, contextKey)
 	owner := stored
 	if isNoRows(err) {
@@ -78,16 +73,14 @@ func lockInboxContext(ctx context.Context, queries *store.Queries, contextKey st
 	if err != nil {
 		return owner, inboxAuthority{}, err
 	}
-	// Opening status only inspects existing sources. Resume admits a new
-	// turn against the saved configuration.
-	return lockInboxContextForOwner(ctx, queries, owner, inboxIDs, inboxLockOptions{receiving: resuming, lockConfiguration: resuming})
+	return lockInboxContextForOwner(ctx, queries, owner, inboxIDs, receiving)
 }
 
 // Membership/epoch locks come before Context and Room locks, in the canonical
 // order documented on document.Lock. Waiting for membership after
 // locking a Context or Room would invert that order. The unlocked owner is only
 // an identity hint: identity is checked again after acquiring the Context lock.
-func lockInboxContextForOwner(ctx context.Context, queries *store.Queries, owner contextRecord, inboxIDs []string, options inboxLockOptions) (contextRecord, inboxAuthority, error) {
+func lockInboxContextForOwner(ctx context.Context, queries *store.Queries, owner contextRecord, inboxIDs []string, receiving bool) (contextRecord, inboxAuthority, error) {
 	taskIDs := make([]string, 0)
 	publicTasks := make(map[string]string)
 	roomIDs := make([]string, 0)
@@ -101,7 +94,7 @@ func lockInboxContextForOwner(ctx context.Context, queries *store.Queries, owner
 		case strings.HasPrefix(inboxID, "room:"), strings.HasPrefix(inboxID, "thread:"):
 			roomID := strings.TrimPrefix(strings.TrimPrefix(inboxID, "room:"), "thread:")
 			roomIDs = append(roomIDs, roomID)
-			if options.receiving {
+			if receiving {
 				requiredRooms[roomID] = true
 			}
 		case strings.HasPrefix(inboxID, "task:"):
@@ -151,7 +144,7 @@ func lockInboxContextForOwner(ctx context.Context, queries *store.Queries, owner
 			inboxAuthorized = false
 		}
 	}
-	if options.receiving {
+	if receiving {
 		for _, taskID := range taskIDs {
 			roomID, public := publicTasks[taskID]
 			if !public || memberRooms[roomID] {
@@ -166,15 +159,6 @@ func lockInboxContextForOwner(ctx context.Context, queries *store.Queries, owner
 			if !independent {
 				inboxAuthorized = false
 			}
-		}
-	}
-	// Agent deletion locks membership before registration, then Context.
-	if options.lockConfiguration {
-		if _, err := queries.LockAgentLocalRunConfiguration(ctx, owner.ContextKey); err != nil {
-			if isNoRows(err) {
-				return owner, inboxAuthority{}, ErrNotFound
-			}
-			return owner, inboxAuthority{}, err
 		}
 	}
 	locked, err := lockContext(ctx, queries, owner.ContextKey)

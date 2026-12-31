@@ -136,7 +136,6 @@ export async function startMemoryService({
       isRebuildStep(input)
         ? runRebuildStep(input, { raw: chunkIndex, wiki: wikiIndex })
         : runMemoryTask(config.dataRoot, input, undefined, undefined, {
-            deferFollowUp: (task) => scheduler.deferFollowUp(task),
             generateMeetingSummary: meetingGenerator?.(),
             // The checkpoint is already readable. A missed hint is recovered
             // by the client's resync and must never replay the model call.

@@ -484,8 +484,8 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List visible active Agents, including those without a Direct Room.
-     * @description Includes Agents visible through shared membership. Use created_by and visibility_scope to limit chat suggestions to the caller's own and workspace-visible Agents.
+     * List every Agent Registration in an accessible Tenant.
+     * @description Returns complete Agent Registration records for every status. Product Clients use created_by and status to determine Sponsor-owned admission candidates.
      */
     get: operations["listTenantAgents"];
     put?: never;
@@ -514,64 +514,6 @@ export interface paths {
      * @description Returns the volatile execution and Local Computer projection separately from the persisted Agent directory. Clients should treat this endpoint as the authoritative availability snapshot.
      */
     get: operations["listTenantAgentAvailability"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/background-models": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** List the current owner's task policies and Agent bindings. */
-    get: operations["listBackgroundModels"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/background-models/{taskKind}": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        taskKind: components["schemas"]["BackgroundTaskKind"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    /** Change one background task at its current revision. */
-    patch: operations["updateBackgroundModel"];
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/usage": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** Read owner usage for a half-open time range. Summaries cover all pages. */
-    get: operations["getTokenUsage"];
     put?: never;
     post?: never;
     delete?: never;
@@ -671,70 +613,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/v0/tenants/{tenantId}/agents/batch-model-switch/preview": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Preview a selection without changing any Agent.
-     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed.
-     */
-    post: operations["tenantModelSwitchPreview"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/agents/batch-model-switch/apply": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Switch only explicitly listed Agents or retry a previous batch.
-     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed. A batch ID replays its original results. Reuse with different input conflicts.
-     */
-    post: operations["tenantModelSwitchApply"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/agents/batch-model-switch/batches/{batchId}": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        batchId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    /** Read a completed batch by its original identity. */
-    get: operations["tenantModelSwitchGet"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v0/tenants/{tenantId}/agents/{agentId}": {
     parameters: {
       query?: never;
@@ -757,7 +635,7 @@ export interface paths {
     head?: never;
     /**
      * Update one Sponsor-owned Tenant Agent profile and Runtime.
-     * @description Applies a configuration-revision compare-and-swap in one TeamHub transaction. TeamHub rejects Runtime updates while a Run is running or an input is steering. Queued-only work uses the new configuration on its next claim. The Sponsor may switch Runtime, and may move the Agent to another owned Computer that offers the chosen writable workspace grant; the target does not need to be online, and the Agent waits for it. A Computer that is removed or not owned by the Sponsor is refused with AGENT_PLACEMENT_TARGET_UNAVAILABLE. Work left on a previous Computer that is not online ends as failed so the move can proceed. A repeated submission carries a stale configuration revision and fails with 409 AGENT_CONFIGURATION_CONFLICT.
+     * @description Applies a configuration-revision compare-and-swap in one TeamHub transaction. TeamHub rejects updates while the Agent has queued or running local work. The Sponsor may switch Runtime, and may move the Agent to another owned Computer that offers the chosen writable workspace grant; the target does not need to be online, and the Agent waits for it. A Computer that is removed or not owned by the Sponsor is refused with AGENT_PLACEMENT_TARGET_UNAVAILABLE. Work left on a previous Computer that is not online ends as failed so the move can proceed. A repeated submission carries a stale configuration revision and fails with 409 AGENT_CONFIGURATION_CONFLICT.
      */
     patch: operations["updateTenantAgent"];
     trace?: never;
@@ -1040,26 +918,6 @@ export interface paths {
     put?: never;
     /** List, add, or remove persistent custom scan directories on an owned Local Computer. */
     post: operations["manageLocalComputerImportScanRoots"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/local-computers/{computerId}/processes": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        computerId: components["parameters"]["ComputerId"];
-      };
-      cookie?: never;
-    };
-    /** Read a process resource snapshot from one owned Computer. */
-    get: operations["getLocalComputerProcesses"];
-    put?: never;
-    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1686,29 +1544,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/v0/tenants/{tenantId}/me/chat-layout": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** Read the calling Human's chat layout, initially empty at revision zero. */
-    get: operations["getChatLayout"];
-    /**
-     * Replace the calling Human's chat layout.
-     * @description Arrays define order. Use unique client-assigned group IDs and place each Room at most once. Omit group_id for ungrouped Rooms. Omitted Rooms are ungrouped and unranked. Omitting a group never deletes its chats. Inaccessible Rooms, unknown groups, duplicate IDs and blank names are rejected. On 409 CHAT_LAYOUT_CONFLICT reload before editing. A successful edit emits a personal chat-layout resource.invalidated hint.
-     */
-    put: operations["updateChatLayout"];
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v0/tenants/{tenantId}/room-activity": {
     parameters: {
       query?: never;
@@ -1757,24 +1592,6 @@ export interface paths {
      * @description Stops the Task as its Meta's task stop does: the current turn ends and its approval cards expire, but its session and playground stay, so the Meta can resume it later. The Room's Meta is told who canceled it; a task a Live call started is canceled as Live's own cancel does instead. Canceling a Task that is not running for this Room changes nothing.
      */
     post: operations["cancelRoomBackgroundTask"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/rooms/{roomId}/runs/{runId}/recovery": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** Read a paused Codex turn */
-    get: operations["getRoomRunRecovery"];
-    put?: never;
-    /** Resolve a paused Codex turn once at its expected revision */
-    post: operations["resolveRoomRunRecovery"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1957,25 +1774,6 @@ export interface paths {
     get: operations["getRoomTeamMd"];
     put?: never;
     post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/agent-chats": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Create a private side chat or fork through a visible Message with the same Agent. */
-    post: operations["createAgentChat"];
     delete?: never;
     options?: never;
     head?: never;
@@ -2630,139 +2428,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/v0/tenants/{tenantId}/configuration/exports": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Export owner configuration and atomically refresh the private host mirror. */
-    post: operations["exportConfiguration"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/imports/preview": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Validate a bundle without writes. Conflicting definitions are skipped. Imported rules stay locked until individually rebound. */
-    post: operations["previewConfigurationImport"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/imports/apply": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Apply the reviewed bundle transactionally. Require a fresh preview for any changed input or destination. */
-    post: operations["applyConfigurationImport"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/mirror": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** Read the last host snapshot and locked automation drafts. No host paths are accepted. */
-    get: operations["getConfigurationMirror"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/mirror/refresh": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Replace the one-way host snapshot from current owner configuration. */
-    post: operations["refreshConfigurationMirror"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/automations/enable": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Explicitly enable one draft after choosing a local Room and, for a listener, an authorized connection. */
-    post: operations["enableConfigurationAutomation"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/configuration/automations/dismiss": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Discard one locked automation draft and unblock automatic listener installation if it was the last draft for its provider. */
-    post: operations["dismissConfigurationAutomation"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/v0/tenants/{tenantId}/voice-settings": {
     parameters: {
       query?: never;
@@ -3382,44 +3047,6 @@ export interface paths {
     };
     /** List non-deleted immutable Skill Package versions in the Tenant market. */
     get: operations["listSkillManifests"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/automations": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** List visible schedules, event triggers and connected listeners. */
-    get: operations["listTenantAutomations"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/v0/tenants/{tenantId}/work-overview": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    /** Read current Runs, Tasks and personal actions from one snapshot. */
-    get: operations["getWorkOverview"];
     put?: never;
     post?: never;
     delete?: never;
@@ -6157,90 +5784,6 @@ export interface components {
       items: components["schemas"]["TenantAgentAvailabilitySnapshot"][];
       page: components["schemas"]["PageMeta"];
     };
-    /** @enum {string} */
-    BackgroundTaskKind:
-      | "wiki"
-      | "memory_daily_weekly"
-      | "session_fact_extraction"
-      | "tracking_items"
-      | "proactive_dreaming"
-      | "personal_profile"
-      | "personal_insight"
-      | "agent_memory"
-      | "context_compaction"
-      | "voice_live_summary";
-    BackgroundModel: {
-      task_kind: components["schemas"]["BackgroundTaskKind"];
-      /** @enum {string} */
-      source:
-        | "another_me"
-        | "agent_binding"
-        | "override"
-        | "native_session_locked";
-      /** @description Empty for runtime defaults and when the model varies by Agent or native session. */
-      effective_model: string;
-      override_supported: boolean;
-      paused: boolean;
-      /** Format: int64 */
-      revision: number;
-    };
-    BackgroundAgentBinding: {
-      agent_actor_id: string;
-      name: string;
-      model: string;
-    };
-    BackgroundModelList: {
-      items: components["schemas"]["BackgroundModel"][];
-      bindings: components["schemas"]["BackgroundAgentBinding"][];
-    };
-    UpdateBackgroundModel: {
-      /** Format: int64 */
-      expected_revision: number;
-      paused?: boolean;
-      /** @description Omit to retain the current choice. An empty string restores inheritance. */
-      override_model?: string;
-    };
-    UsageSummary: {
-      /** Format: int64 */
-      attempts: number;
-      /** Format: int64 */
-      measured_tokens: number | null;
-      /** Format: int64 */
-      estimated_tokens: number | null;
-      /** Format: int64 */
-      unknown_count: number;
-    };
-    /** @enum {string} */
-    UsageClass: "foreground" | "background" | "unclassified";
-    UsageDimensions: {
-      /** @description Calendar date in the requested timezone. */
-      day: string;
-      execution_class: components["schemas"]["UsageClass"];
-      task_kind: string;
-      agent_actor_id: string;
-      provider: string;
-      model: string;
-    };
-    UsageBucket: components["schemas"]["UsageDimensions"] &
-      components["schemas"]["UsageSummary"];
-    UsageEvent: components["schemas"]["UsageDimensions"] & {
-      id: string;
-      /** Format: date-time */
-      occurred_at: string;
-      task_subkind: string;
-      outcome: string;
-      /** @enum {string} */
-      measurement: "measured" | "estimated" | "unknown";
-      /** Format: int64 */
-      tokens: number | null;
-      missing_reason?: string;
-    };
-    UsageReport: {
-      summary: components["schemas"]["UsageSummary"];
-      buckets: components["schemas"]["UsageBucket"][];
-      events: components["schemas"]["UsageEvent"][];
-      next_cursor?: string;
-    };
     /**
      * @description Why the latest background model call failed: the Runtime is incompatible or its model is not available to the account, the Runtime needs sign-in, the Runtime is unavailable, or a cause the Human cannot act on. Clients show an unknown value as unknown.
      * @enum {string}
@@ -6287,20 +5830,6 @@ export interface components {
     };
     /** @description External messaging channel bridged to this Room. */
     RoomChannel: string;
-    /** @enum {string} */
-    AgentChatKind: "side" | "fork";
-    AgentChatQuote: {
-      id: components["schemas"]["Id"];
-      author: string;
-      text: string;
-    };
-    AgentChatOrigin: {
-      room_id: components["schemas"]["Id"];
-      message_id: components["schemas"]["Id"];
-      snapshot_id: components["schemas"]["Id"];
-      /** @description Frozen display text only. Use the authorized Message read to jump to the source. */
-      messages: components["schemas"]["AgentChatQuote"][];
-    };
     /**
      * @description Personal Room participation; leaving preserves membership and its role.
      * @enum {string}
@@ -6315,10 +5844,6 @@ export interface components {
     RoomPushMode: "all" | "mentions" | "mute";
     /** @description A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID. */
     Room: {
-      session_kind?: components["schemas"]["AgentChatKind"];
-      agent_actor_id?: components["schemas"]["Id"];
-      title?: string;
-      origin?: components["schemas"]["AgentChatOrigin"];
       /**
        * Format: int64
        * @description Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
@@ -6347,77 +5872,6 @@ export interface components {
       avatar_key: string;
       /** @description JPEG, PNG, or WebP data URL. An empty string removes the uploaded image; omitting it keeps the current image. */
       avatar_image?: string;
-    };
-    ModelSwitchSelection: {
-      agent_id: components["schemas"]["Id"];
-      /** Format: int64 */
-      expected_configuration_revision: number;
-    };
-    ModelSwitchRuntime: {
-      runtime_type: components["schemas"]["LocalRuntimeType"];
-      runtime_model: string;
-      reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
-    };
-    /** @description Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default. */
-    ModelSwitchPreview: {
-      agent_ids?: components["schemas"]["Id"][];
-      /** @description Recheck a prior selection with its expected revisions instead of agent_ids. */
-      items?: components["schemas"]["ModelSwitchSelection"][];
-      runtime_type?: components["schemas"]["LocalRuntimeType"];
-      runtime_model?: string;
-      target: components["schemas"]["ModelSwitchRuntime"];
-    };
-    ModelSwitchItem: {
-      agent_id: components["schemas"]["Id"];
-      name?: string;
-      /** Format: int64 */
-      expected_configuration_revision?: number;
-      before?: components["schemas"]["ModelSwitchRuntime"];
-      target?: components["schemas"]["ModelSwitchRuntime"];
-      after?: components["schemas"]["ModelSwitchRuntime"];
-      /** @enum {string} */
-      status:
-        | "ready"
-        | "unchanged"
-        | "unauthorized"
-        | "incompatible"
-        | "busy"
-        | "conflict"
-        | "not_found_or_inaccessible"
-        | "applied"
-        | "failed";
-      /** @enum {string} */
-      reason:
-        | "eligible"
-        | "already_set"
-        | "sponsor_required"
-        | "placement_unavailable"
-        | "model_unavailable"
-        | "unsupported_effort"
-        | "active_work"
-        | "revision_mismatch"
-        | "inaccessible"
-        | "updated"
-        | "transient_failure";
-      retryable: boolean;
-    };
-    ModelSwitchFollower: {
-      agent_id: components["schemas"]["Id"];
-      name: string;
-    };
-    ModelSwitchResult: {
-      batch_id?: components["schemas"]["Id"];
-      target: components["schemas"]["ModelSwitchRuntime"];
-      items: components["schemas"]["ModelSwitchItem"][];
-      /** @description Informational only. These followers of Another Me will not change. */
-      unselected_followers?: components["schemas"]["ModelSwitchFollower"][];
-    };
-    /** @description Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes. */
-    ModelSwitchApply: {
-      batch_id: components["schemas"]["Id"];
-      retry_batch_id?: components["schemas"]["Id"];
-      target?: components["schemas"]["ModelSwitchRuntime"];
-      items?: components["schemas"]["ModelSwitchSelection"][];
     };
     TenantAgentUpdateRequest: {
       /** Format: int64 */
@@ -7061,51 +6515,6 @@ export interface components {
       added?: components["schemas"]["LocalModelScanRootItem"];
       already_present?: boolean;
       was_removed?: boolean;
-    };
-    ProcessTarget: {
-      agent_id: string;
-      room_id?: string;
-      thread_parent_room_id?: string;
-      root_message_id?: string;
-      task_id?: string;
-    };
-    ComputerProcess: {
-      pid: number;
-      parent_pid?: number;
-      /** @description Opaque process creation token within this host generation. */
-      birth?: string;
-      /** @enum {string} */
-      category: "attributed" | "shared" | "external" | "unknown";
-      idle_resident?: boolean;
-      /**
-       * Format: double
-       * @description Delta over elapsed time. One logical core is 100 percent.
-       */
-      cpu_percent: number | null;
-      /**
-       * Format: int64
-       * @description Resident or working set bytes. Shared pages can overlap.
-       */
-      rss_bytes: number | null;
-      threads?: number;
-      /** @enum {string} */
-      reason?:
-        | "first_sample"
-        | "generation_changed"
-        | "permission_denied"
-        | "partial_failure";
-      targets: components["schemas"]["ProcessTarget"][];
-    };
-    ComputerProcessView: {
-      computer_id: string;
-      display_name: string;
-      platform: string;
-      generation: string;
-      /** Format: date-time */
-      sampled_at: string;
-      stale: boolean;
-      partial: boolean;
-      processes: components["schemas"]["ComputerProcess"][];
     };
     /**
      * @description Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
@@ -8921,9 +8330,6 @@ export interface components {
     };
     /** @description Room metadata plus the current Human's durable attention projection. The latest message is omitted until the Room has a Message. Counts exclude Messages authored by the caller and clear only through an explicit monotonic read-state update. Thread rooms are included for current parent Room members who opened the Thread, posted a non-seed reply, or were mentioned. */
     RoomListItem: {
-      session_kind?: components["schemas"]["AgentChatKind"];
-      agent_actor_id?: components["schemas"]["Id"];
-      title?: string;
       participation?: components["schemas"]["RoomParticipationStatus"];
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
@@ -8964,15 +8370,6 @@ export interface components {
     HumanRoomCreateRequest: {
       name: string;
       description?: string;
-    };
-    MessageDelivery: {
-      /** @enum {string} */
-      mode: "queue" | "steer";
-      /** @enum {string} */
-      status: "queued" | "steering" | "applied" | "uncertain";
-      /** @description Stable fallback or uncertainty reason. Read the Message again to check final delivery. */
-      reason?: string;
-      target_run_id?: components["schemas"]["Id"];
     };
     /**
      * @description Product-level Message rendering and behavior category. conversation is Human-visible and Agent-inbox material. agent_runtime is Agent Inbox material and must not appear in the Human timeline, unread, latest_message, or room summary. room_notice is a Human-only timeline line about an Agent creation, a new member, or an Agent identity change; it never reaches an Agent and is not counted as unread or shown as latest_message.
@@ -9271,12 +8668,12 @@ export interface components {
     };
     AgentChangeConfirmationChange: {
       /** @enum {string} */
-      field: "name" | "description" | "prompt" | "models";
+      field: "name" | "description" | "prompt";
       /** @description The current value; absent when creating an Agent. */
       before?: string;
       after: string;
     };
-    /** @description The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it. */
+    /** @description The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it. */
     AgentChangeDecisionView: {
       /** @enum {string} */
       action: "create" | "update";
@@ -9567,7 +8964,6 @@ export interface components {
       actor_ids: components["schemas"]["Id"][];
     };
     Message: {
-      delivery?: components["schemas"]["MessageDelivery"];
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       room_id: components["schemas"]["Id"];
@@ -9622,26 +9018,6 @@ export interface components {
     MessageSearchPage: {
       items: components["schemas"]["MessageSearchHit"][];
       page: components["schemas"]["PageMeta"];
-    };
-    ChatGroup: {
-      group_id: string;
-      name: string;
-    };
-    ChatPlacement: {
-      room_id: string;
-      group_id?: string;
-    };
-    ChatLayout: {
-      /** Format: int64 */
-      revision: number;
-      groups: components["schemas"]["ChatGroup"][];
-      placements: components["schemas"]["ChatPlacement"][];
-    };
-    UpdateChatLayoutRequest: {
-      /** Format: int64 */
-      expected_revision: number;
-      groups: components["schemas"]["ChatGroup"][];
-      placements: components["schemas"]["ChatPlacement"][];
     };
     TenantRoomActivity: {
       /** @description Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
@@ -9732,37 +9108,6 @@ export interface components {
        * @enum {string}
        */
       status: "canceled" | "not_running";
-    };
-    CodexRecovery: {
-      /** Format: date-time */
-      reset_at?: string;
-      retry_after_seconds?: number;
-      completed_tools: number;
-      /** @enum {string} */
-      safety: "review_required" | "execution_outcome_unknown";
-      /** @enum {string} */
-      recovery_guidance: "check_codex_login";
-      /** @enum {string} */
-      account_switch: "unsupported";
-    };
-    RoomRunRecovery: {
-      /** Format: int64 */
-      revision: number;
-      /** @enum {string} */
-      state: "paused" | "resumed" | "stopped";
-      can_resume: boolean;
-      /** @enum {string} */
-      reason: "quota_exhausted";
-      recovery: components["schemas"]["CodexRecovery"];
-      continuation_run_id?: string;
-    };
-    RoomRunRecoveryAction: {
-      /** Format: int64 */
-      expected_revision: number;
-      /** @enum {string} */
-      action: "resume" | "stop";
-      /** @description Required for resume after the user has verified external effects. */
-      confirmed_effects?: boolean;
     };
     RoomRunCancelRequest: {
       request_id: components["schemas"]["IdempotencyKey"];
@@ -9920,13 +9265,6 @@ export interface components {
        */
       updated_at: string;
     };
-    AgentChatCreateRequest: {
-      agent_actor_id: components["schemas"]["Id"];
-      kind: components["schemas"]["AgentChatKind"];
-      title?: string;
-      origin_room_id?: components["schemas"]["Id"];
-      origin_message_id?: components["schemas"]["Id"];
-    };
     DirectRoomOpenRequest: {
       peer_actor_id: components["schemas"]["Id"];
     };
@@ -9990,12 +9328,6 @@ export interface components {
     };
     /** @description context_message_ids are optional context and never satisfy the Message content requirement by themselves. raw_message and segments may be empty only when attachment_upload_ids or context_document_version_ids is non-empty. */
     MessageCreateRequest: {
-      /**
-       * @description Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
-       * @enum {string}
-       */
-      delivery_mode?: "auto" | "queue" | "steer";
-      target_run_id?: components["schemas"]["Id"];
       /** @description Human Message creation only accepts conversation. TeamHub uses conversation when omitted. */
       message_kind?: components["schemas"]["MessageKind"];
       raw_message: string;
@@ -10347,16 +9679,6 @@ export interface components {
       /** @enum {string} */
       status: "recording" | "finalizing" | "finalized";
     };
-    TurnSteering: {
-      /** @enum {string} */
-      mode:
-        | "immediate"
-        | "tool_boundary"
-        | "background_wake"
-        | "next_tool_boundary"
-        | "unavailable";
-      reason?: string;
-    };
     RoomRunStatusAgentRef: {
       id: components["schemas"]["Id"];
       /** @enum {string} */
@@ -10380,7 +9702,6 @@ export interface components {
       | "background_proactive"
       | "background_routine";
     RoomRunStatus: {
-      steering?: components["schemas"]["TurnSteering"];
       run_id: components["schemas"]["Id"];
       /** @description The Room or Thread that shows this Run's status. */
       room_id: components["schemas"]["Id"];
@@ -10618,9 +9939,8 @@ export interface components {
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
       title?: string;
     };
-    /** @description Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one. quota_exhausted is a confirmed Codex usage limit. Missing reset and retry values are unknown. A bare 429 is rate_limited. */
+    /** @description Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one. */
     AgentRuntimeExecutionFailure: {
-      recovery?: components["schemas"]["CodexRecovery"];
       /** @enum {string} */
       code:
         | "session_not_found"
@@ -10629,8 +9949,6 @@ export interface components {
         | "byok_authentication_failed"
         | "network_error"
         | "rate_limited"
-        | "quota_exhausted"
-        | "unknown"
         | "model_unavailable"
         | "model_not_offered"
         | "local_model_unavailable"
@@ -10862,57 +10180,6 @@ export interface components {
       soniox_key?: components["schemas"]["VoiceProviderKeyStatus"];
       xai_key?: components["schemas"]["VoiceProviderKeyStatus"];
       openai_key?: components["schemas"]["VoiceProviderKeyStatus"];
-    };
-    ConfigurationDraft: {
-      portable_id: string;
-      name: string;
-      instruction: string;
-      agent_target: string;
-      listener_provider: string;
-      schedule: string;
-    };
-    ConfigurationMirror: {
-      format_version: number;
-      agent_count: number;
-      automation_count: number;
-      /** Format: date-time */
-      last_sync_at?: string;
-      folder?: string;
-      locked_rules: components["schemas"]["ConfigurationDraft"][];
-    };
-    ConfigurationExport: {
-      /** @description Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB. */
-      bundle: string;
-      mirror: components["schemas"]["ConfigurationMirror"];
-    };
-    ConfigurationPreviewRequest: {
-      /** @description Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB. */
-      bundle: string;
-    };
-    ConfigurationPlan: {
-      preview_digest: string;
-      new_agents: number;
-      pending_agents: number;
-      locked_automations: number;
-      unchanged: number;
-      conflicts: string[];
-      overwrite_settings: string[];
-      reauthorize_required: string[];
-      redownload_required: string[];
-    };
-    ConfigurationApplyRequest: {
-      /** @description Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB. */
-      bundle: string;
-      preview_digest: string;
-    };
-    ConfigurationEnableRequest: {
-      portable_id: string;
-      room_id: string;
-      connection_id?: string;
-      confirm_enable: boolean;
-    };
-    ConfigurationDismissRequest: {
-      portable_id: string;
     };
     /** @enum {string} */
     VoiceTtsEngine: "local" | "system" | "cloud";
@@ -11404,76 +10671,6 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     /** @enum {string} */
-    AutomationTier: "P0" | "P1" | "P2";
-    /** @description P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}. */
-    Automation: {
-      id: string;
-      tier: components["schemas"]["AutomationTier"];
-      routine: components["schemas"]["Routine"];
-      room_name: string;
-      trigger_type: string;
-      source: string;
-      condition: {
-        kind?: string;
-        label_id?: string;
-        events?: string[];
-        channel?: string;
-        calendar_id?: string;
-        poll_interval_seconds?: number;
-      };
-      /** @enum {string} */
-      action: "deliver" | "evaluate_event" | "poll";
-      /** @enum {string} */
-      connection_health?: "connected" | "disconnected" | "degraded";
-      /** Format: date-time */
-      next_run_at?: string;
-      /** Format: date-time */
-      last_success_at?: string;
-      /** @enum {string} */
-      last_outcome: "never" | "succeeded" | "skipped" | "failed";
-      reason_code?: string;
-    };
-    AutomationCapability: {
-      tier: components["schemas"]["AutomationTier"];
-      trigger_types: string[];
-      sources: string[];
-    };
-    AutomationPage: {
-      items: components["schemas"]["Automation"][];
-      capability_matrix: components["schemas"]["AutomationCapability"][];
-      page: components["schemas"]["PageMeta"];
-    };
-    LiveWork: {
-      room_id: string;
-      room_name: string;
-      title: string;
-      agent_actor_id?: string;
-      run_id?: string;
-      task_id?: string;
-      message_id?: string;
-      status: string;
-      /** @enum {string} */
-      category: "running" | "queued" | "waiting" | "failed";
-    };
-    PersonalAction: {
-      room_id: string;
-      room_name: string;
-      kind: string;
-      decision_id?: string;
-      message_id?: string;
-      task_id?: string;
-      /** Format: date-time */
-      expires_at?: string;
-    };
-    WorkOverview: {
-      /** Format: date-time */
-      snapshot_at: string;
-      /** @description Opaque content revision. Replace both collections together on refresh. */
-      revision: string;
-      live_center: components["schemas"]["LiveWork"][];
-      needs_you: components["schemas"]["PersonalAction"][];
-    };
-    /** @enum {string} */
     WorkItemKind: "issue" | "task";
     /** @enum {string} */
     WorkItemState: "open" | "in_progress" | "resolved";
@@ -11521,17 +10718,6 @@ export interface components {
       execution_updated_at: components["schemas"]["Timestamp"];
     };
     WorkItem: {
-      parent_work_item_id?: components["schemas"]["Id"];
-      child_work_item_ids?: components["schemas"]["Id"][];
-      session_room_ids?: components["schemas"]["Id"][];
-      last_progress_at?: components["schemas"]["Timestamp"];
-      /** Format: int64 */
-      progress_revision?: number;
-      /**
-       * Format: date-time
-       * @description Current Human's outstanding reminder. Open this Work Item to review.
-       */
-      stale_reminder_at?: string;
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       /**
@@ -11568,10 +10754,6 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     WorkItemCreateRequest: {
-      /** @description Same-tenant parent. Send an empty string to detach. */
-      parent_work_item_id?: string;
-      /** @description Replace additional linked conversations. Origin and work Rooms are independent. */
-      session_room_ids?: components["schemas"]["Id"][];
       /** @description Direct creation accepts issue only; Tasks use the managed Task creation flow. */
       kind: components["schemas"]["WorkItemKind"];
       title: string;
@@ -12337,15 +11519,6 @@ export interface components {
       updated_at: components["schemas"]["Timestamp"];
     };
     WorkItemUpdateRequest: {
-      /** @description Same-tenant parent. Send an empty string to detach. */
-      parent_work_item_id?: string;
-      /** @description Replace additional linked conversations. Origin and work Rooms are independent. */
-      session_room_ids?: components["schemas"]["Id"][];
-      /**
-       * @description Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
-       * @enum {string}
-       */
-      progress?: "submitted" | "deliverable_accepted";
       /** Format: int64 */
       expected_version: number;
       title?: string;
@@ -14052,97 +13225,6 @@ export interface operations {
       404: components["responses"]["NotFound"];
     };
   };
-  listBackgroundModels: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description List the current owner's task policies and Agent bindings. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["BackgroundModelList"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  updateBackgroundModel: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        taskKind: components["schemas"]["BackgroundTaskKind"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["UpdateBackgroundModel"];
-      };
-    };
-    responses: {
-      /** @description Change one background task at its current revision. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["BackgroundModel"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  getTokenUsage: {
-    parameters: {
-      query?: {
-        from?: string;
-        to?: string;
-        timezone?: string;
-        execution_class?: string;
-        task_kind?: string;
-        agent_id?: string;
-        model?: string;
-        limit?: number;
-        cursor?: string;
-      };
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Read owner usage for a half-open time range. Summaries cover all pages. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["UsageReport"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
   getAnotherMe: {
     parameters: {
       query?: never;
@@ -14275,91 +13357,6 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
-    };
-  };
-  tenantModelSwitchPreview: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ModelSwitchPreview"];
-      };
-    };
-    responses: {
-      /** @description Per-Agent results. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ModelSwitchResult"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  tenantModelSwitchApply: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ModelSwitchApply"];
-      };
-    };
-    responses: {
-      /** @description Per-Agent results. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ModelSwitchResult"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  tenantModelSwitchGet: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        batchId: components["schemas"]["Id"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Per-Agent results. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ModelSwitchResult"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
     };
   };
   deleteTenantAgent: {
@@ -14940,32 +13937,6 @@ export interface operations {
       502: components["responses"]["LocalModelImportRefused"];
       503: components["responses"]["LocalModelImportRefused"];
       504: components["responses"]["LocalModelImportRefused"];
-    };
-  };
-  getLocalComputerProcesses: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-        computerId: components["parameters"]["ComputerId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Authorized process usage and navigation targets. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ComputerProcessView"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      503: components["responses"]["ServiceUnavailable"];
     };
   };
   getLocalComputerModelsStaticMetrics: {
@@ -16092,60 +15063,6 @@ export interface operations {
       };
     };
   };
-  getChatLayout: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description The current personal layout. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ChatLayout"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  updateChatLayout: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["UpdateChatLayoutRequest"];
-      };
-    };
-    responses: {
-      /** @description The current personal layout. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ChatLayout"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
   getTenantRoomActivity: {
     parameters: {
       query?: never;
@@ -16213,61 +15130,6 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["RoomBackgroundTaskCancelResult"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  getRoomRunRecovery: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        roomId: string;
-        runId: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Current state, including the receipt for a repeated decision. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["RoomRunRecovery"];
-        };
-      };
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-    };
-  };
-  resolveRoomRunRecovery: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        roomId: string;
-        runId: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["RoomRunRecoveryAction"];
-      };
-    };
-    responses: {
-      /** @description Current state, including the receipt for a repeated decision. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["RoomRunRecovery"];
         };
       };
       401: components["responses"]["Unauthenticated"];
@@ -16607,39 +15469,6 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
-    };
-  };
-  createAgentChat: {
-    parameters: {
-      query?: never;
-      header: {
-        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
-        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
-      };
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["AgentChatCreateRequest"];
-      };
-    };
-    responses: {
-      /** @description Private Room. Only forks require and accept both origin identifiers. */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["Room"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
     };
   };
   openDirectRoom: {
@@ -17676,214 +16505,6 @@ export interface operations {
       404: components["responses"]["NotFound"];
     };
   };
-  exportConfiguration: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationExport"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  previewConfigurationImport: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ConfigurationPreviewRequest"];
-      };
-    };
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationPlan"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  applyConfigurationImport: {
-    parameters: {
-      query?: never;
-      header: {
-        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
-        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
-      };
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ConfigurationApplyRequest"];
-      };
-    };
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationPlan"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  getConfigurationMirror: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationMirror"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  refreshConfigurationMirror: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationMirror"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  enableConfigurationAutomation: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ConfigurationEnableRequest"];
-      };
-    };
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationMirror"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
-  dismissConfigurationAutomation: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ConfigurationDismissRequest"];
-      };
-    };
-    responses: {
-      /** @description Owner configuration result. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ConfigurationMirror"];
-        };
-      };
-      400: components["responses"]["BadRequest"];
-      401: components["responses"]["Unauthenticated"];
-      403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
-      409: components["responses"]["Conflict"];
-    };
-  };
   getVoiceSettings: {
     parameters: {
       query?: never;
@@ -18829,125 +17450,6 @@ export interface operations {
         };
       };
       401: components["responses"]["Unauthenticated"];
-    };
-  };
-  listTenantAutomations: {
-    parameters: {
-      query?: {
-        cursor?: components["parameters"]["Cursor"];
-        limit?: components["parameters"]["Limit"];
-      };
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description List visible schedules, event triggers and connected listeners. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["AutomationPage"];
-        };
-      };
-      /** @description Invalid request. */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Sign in required. */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Tenant not found. */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Internal error. */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-    };
-  };
-  getWorkOverview: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        tenantId: components["parameters"]["TenantId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Read current Runs, Tasks and personal actions from one snapshot. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["WorkOverview"];
-        };
-      };
-      /** @description Invalid request. */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Sign in required. */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Tenant not found. */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Internal error. */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
     };
   };
   listWorkItems: {

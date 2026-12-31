@@ -55,27 +55,6 @@ func NormalizeAgentSkillRegistrations(input []httpapi.AgentSkillRegistration) ([
 	return skills, nil
 }
 
-// ResolveInitialSkill checks the sponsor's selection and the empty initial
-// configuration before registration, including during a read-only preview.
-func ResolveInitialSkill(ctx context.Context, queries *store.Queries, params store.GetExplicitBindableSkillManifestParams) (httpapi.AgentSkillRegistration, error) {
-	var registration httpapi.AgentSkillRegistration
-	m, err := queries.GetExplicitBindableSkillManifest(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return registration, ErrAgentRegistrationManifestNotFound
-	}
-	if err != nil {
-		return registration, err
-	}
-	if !m.CurrentVersion.Bool {
-		return registration, ErrSkillManifestNotCurrent
-	}
-	compiled, err := skillpackage.ValidateManifest(m.ConfigSchema)
-	if m.State != "active" || err != nil || skillpackage.ValidateConfig(compiled, []byte("{}")) != nil {
-		return registration, ErrInvalidAgentSkillRegistration
-	}
-	return httpapi.AgentSkillRegistration{Name: m.Name, SkillId: m.SkillID, ManifestVersion: m.ManifestVersion}, nil
-}
-
 func storeAgentRegistrationBindings(
 	ctx context.Context,
 	queries *store.Queries,
@@ -88,16 +67,32 @@ func storeAgentRegistrationBindings(
 	initialConfig := []byte("{}")
 	seenSkillRuntimeNames := make(map[string]struct{}, len(skills))
 	for _, skill := range skills {
-		manifest, err := ResolveInitialSkill(ctx, queries, store.GetExplicitBindableSkillManifestParams{
+		manifest, err := queries.GetExplicitBindableSkillManifest(ctx, store.GetExplicitBindableSkillManifestParams{
 			TenantID: tenantID, SkillID: skill.SkillId, ManifestVersion: skill.ManifestVersion, SponsorActorID: updatedByActorID,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAgentRegistrationManifestNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if _, duplicate := seenSkillRuntimeNames[manifest.Name]; duplicate || manifest.Name != skill.Name {
+		if !manifest.CurrentVersion.Bool {
+			return ErrSkillManifestNotCurrent
+		}
+		if manifest.Name != skill.Name || manifest.State != "active" {
+			return ErrInvalidAgentSkillRegistration
+		}
+		if _, duplicate := seenSkillRuntimeNames[manifest.Name]; duplicate {
 			return ErrInvalidAgentSkillRegistration
 		}
 		seenSkillRuntimeNames[manifest.Name] = struct{}{}
+		compiled, err := skillpackage.ValidateManifest(manifest.ConfigSchema)
+		if err != nil {
+			return err
+		}
+		if err := skillpackage.ValidateConfig(compiled, initialConfig); err != nil {
+			return ErrInvalidAgentSkillRegistration
+		}
 	}
 	for _, skill := range skills {
 		if _, err := queries.CreateAgentSkillBinding(ctx, store.CreateAgentSkillBindingParams{

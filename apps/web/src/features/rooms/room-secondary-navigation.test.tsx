@@ -1,4 +1,3 @@
-import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import {
   QueryClient,
   QueryClientProvider,
@@ -29,12 +28,8 @@ import type {
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
 import { setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
-import {
-  TeamHubTestServer,
-  teamHubErrorResponse,
-} from "@/test/teamhub-test-server";
+import { TeamHubTestServer } from "@/test/teamhub-test-server";
 
-import { applyTeamHubEventSignal } from "./event-sync";
 import * as avatarImages from "./members/actor-avatar-image";
 import { agentOpeningMessages } from "./cards/agent-opening.messages";
 import { cardPromptsMessages } from "./cards/card-prompts.messages";
@@ -717,423 +712,6 @@ describe("Another Me before its Computer connects", () => {
   });
 });
 
-function PathProbe() {
-  const location = useLocation();
-  return <output aria-label="Current path">{location.pathname}</output>;
-}
-
-describe("Personal chat list", () => {
-  const path = "/v0/tenants/{tenantId}/me/chat-layout";
-  const tenant = {
-    id: "tenant-a",
-    name: "Northstar",
-    created_at: "2026-07-24T09:00:00Z",
-  };
-  const owner = room("first", 0, 0).created_by;
-  const latest = {
-    id: "new",
-    created_at: "2026-09-01T10:30:00Z",
-    author: owner,
-    raw_message: "A new message",
-    room_seq: 5,
-  };
-  function mount(server: TeamHubTestServer, rooms: TeamHubRoomListItem[]) {
-    const cache = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    server.on("GET", "/v0/me", () => ({ actors: [owner] }));
-    server.on("GET", "/v0/rooms/{roomId}/members", () => ({
-      items: [{ actor: owner, role: "owner" }],
-      page: { has_more: false },
-    }));
-    const client = createHttpTeamHubClient({
-      fetchRequest: server.fetch,
-      onAuthenticationRequired: vi.fn(),
-    });
-    const roomPage = () => ({ items: [...rooms], page: { has_more: false } });
-    function Sidebar() {
-      const { data } = useQuery({
-        queryKey: tenantRoomsQueryKey(tenant.id),
-        initialData: roomPage,
-        queryFn: roomPage,
-        staleTime: Infinity,
-      });
-      return (
-        <RoomSecondaryNavigation
-          onCloseMobile={vi.fn()}
-          onCreateRoom={vi.fn()}
-          tenant={tenant}
-          rooms={data.items}
-        />
-      );
-    }
-    const view = renderInDocument(
-      <QueryClientProvider client={cache}>
-        <TeamHubRuntimeProvider runtime={{ ...liveRuntime(), client }}>
-          <MemoryRouter>
-            <Sidebar />
-            <PathProbe />
-          </MemoryRouter>
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>,
-    );
-    return { cache, unmount: view.unmount };
-  }
-
-  it("finds shared sponsor sessions and their Thread by peer, and opens an eligible Agent without a chat", async () => {
-    const direct = {
-      ...deletedDirectRoom(),
-      direct_peer_active: true,
-      name: "Roadmap",
-    };
-    const peer = {
-      ...direct.direct_peer!,
-      display_name: "Code Reviewer",
-      handle: "@builder",
-    };
-    const dormant = { ...peer, id: "dormant", handle: "@idle" };
-    const hidden = { ...peer, id: "private", handle: "@hidden" };
-    const server = new TeamHubTestServer()
-      .on("GET", path, () => ({ groups: [], placements: [], revision: 0 }))
-      .on("GET", "/v0/tenants/{tenantId}/agents", ({ query }) =>
-        query.has("cursor")
-          ? {
-              items: [
-                {
-                  actor: dormant,
-                  created_by: owner,
-                  visibility_scope: "sponsor",
-                },
-                {
-                  actor: hidden,
-                  created_by: { ...owner, id: "other" },
-                  visibility_scope: "sponsor",
-                },
-              ],
-              page: { has_more: false },
-            }
-          : {
-              items: [
-                {
-                  actor: peer,
-                  created_by: { ...owner, id: "other" },
-                  visibility_scope: "sponsor",
-                },
-              ],
-              page: { has_more: true, next_cursor: "next" },
-            },
-      )
-      .on("POST", "/v0/tenants/{tenantId}/direct-rooms", () => ({
-        id: "new/direct?#",
-      }));
-    mount(server, [
-      direct,
-      { ...direct, id: "second", name: "Inbox" },
-      {
-        ...room("reply", 0, 0),
-        kind: "thread",
-        parent_room_id: direct.id,
-        root_message_id: "root",
-      },
-    ]);
-    const search = (value: string) =>
-      fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
-    search("@builder");
-    expect(
-      await screen.findByRole("link", { name: /Roadmap/ }),
-    ).toHaveAttribute("href", "/t/tenant-a/rooms/room-direct/chat");
-    expect(screen.getByRole("link", { name: /Inbox/ })).toHaveAttribute(
-      "href",
-      "/t/tenant-a/rooms/second/chat",
-    );
-    expect(screen.getByRole("link", { name: /reply/ })).toHaveAttribute(
-      "href",
-      "/t/tenant-a/rooms/room-direct/chat?thread=root",
-    );
-    search("inbox");
-    expect(screen.getByRole("link", { name: /Inbox/ })).toBeVisible();
-    await act(() => setLanguage("zh-CN"));
-    search(zhCN.starterAgent.reviewName);
-    expect(screen.getByRole("link", { name: /Inbox/ })).toBeVisible();
-    search("code reviewer");
-    const open = await screen.findByRole("button", { name: /@idle/ });
-    expect(screen.queryByText("@hidden")).toBeNull();
-    fireEvent.click(open);
-    await screen.findByText("/t/tenant-a/rooms/new%2Fdirect%3F%23/chat");
-    expect(screen.getByRole("searchbox")).toHaveValue("");
-    const requests = server.requestsTo(
-      "POST",
-      "/v0/tenants/{tenantId}/direct-rooms",
-    );
-    expect(requests).toHaveLength(1);
-    expect(await requests[0]!.clone().json()).toEqual({
-      peer_actor_id: "dormant",
-    });
-  });
-
-  it("keeps active peers searchable while the directory loads and when it fails", async () => {
-    let finish!: (response: Response) => void;
-    const pending = new Promise<Response>((resolve) => {
-      finish = resolve;
-    });
-    const server = new TeamHubTestServer()
-      .on("GET", path, () => ({ groups: [], placements: [], revision: 0 }))
-      .on("GET", "/v0/tenants/{tenantId}/agents", () => pending);
-    mount(server, [
-      { ...deletedDirectRoom(), name: "Inbox", direct_peer_active: true },
-      { ...deletedDirectRoom(), id: "revoked" },
-    ]);
-    fireEvent.change(screen.getByRole("searchbox"), {
-      target: { value: "codex" },
-    });
-    expect(screen.getByRole("link", { name: /Inbox/ })).toBeVisible();
-    expect(screen.getAllByRole("link")).toHaveLength(1);
-    finish(teamHubErrorResponse(503, "UNAVAILABLE"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Search failed");
-    expect(screen.getByRole("link", { name: /Inbox/ })).toBeVisible();
-  });
-
-  it.each(["deletion", "a rejected save"])(
-    "drops stale placements after %s and retains live Threads",
-    async (cause) => {
-      const thread = (parent_room_id: string): TeamHubRoomListItem => ({
-        ...room(parent_room_id + "-thread", 0, 0),
-        kind: "thread",
-        parent_room_id,
-        root_message_id: "root",
-      });
-      const rooms = [
-        room("kept", 0, 0),
-        thread("kept"),
-        room("gone", 0, 0),
-        thread("gone"),
-      ];
-      const layout = {
-        revision: 1,
-        groups: [
-          { group_id: "a", name: "A" },
-          { group_id: "b", name: "B" },
-        ],
-        placements: rooms.map((r) => ({ room_id: r.id })),
-      };
-      const server = new TeamHubTestServer()
-        .on("GET", path, () => layout)
-        .on("DELETE", "/v0/rooms/{roomId}", () => undefined)
-        .on("PUT", path, ({ body }) => {
-          const request =
-            body as components["schemas"]["UpdateChatLayoutRequest"];
-          if (request.placements.some((p) => p.room_id === "gone"))
-            return teamHubErrorResponse(400, "INVALID_REQUEST");
-          return { ...request, revision: 2 };
-        });
-      mount(server, rooms);
-      const reorder = () => {
-        fireEvent.click(
-          screen.getByRole("button", { name: "Group actions for B" }),
-        );
-        fireEvent.click(screen.getByRole("menuitem", { name: "Move up" }));
-      };
-      await screen.findByRole("heading", { name: "B" });
-      if (cause === "deletion") {
-        fireEvent.click(
-          screen.getByRole("button", { name: "More actions for gone" }),
-        );
-        const item = screen.getByRole("menuitem", { name: "Delete Room" });
-        await waitFor(() => expect(item).toBeEnabled());
-        fireEvent.click(item);
-        fireEvent.click(
-          await screen.findByRole("button", { name: "Delete Room" }),
-        );
-      } else {
-        rooms.splice(2);
-        reorder();
-        await screen.findByRole("alert");
-      }
-      await waitFor(() =>
-        expect(screen.queryByRole("link", { name: "gone" })).toBeNull(),
-      );
-      reorder();
-      await waitFor(() =>
-        expect(
-          screen.getAllByRole("heading", { level: 3 })[0],
-        ).toHaveTextContent("B"),
-      );
-      expect(server.requestsTo("GET", path)).toHaveLength(2);
-      expect(await server.requestsTo("PUT", path).at(-1)!.json()).toMatchObject(
-        {
-          placements: [{ room_id: "kept" }, { room_id: "kept-thread" }],
-        },
-      );
-    },
-  );
-
-  it("orders new chats by creation when an edited layout has no placements", async () => {
-    const server = new TeamHubTestServer().on("GET", path, () => ({
-      revision: 3,
-      groups: [],
-      placements: [],
-    }));
-    mount(server, [
-      { ...room("one", 0, 0), latest_message: latest },
-      { ...room("two", 0, 0), created_at: "2026-08-01T10:30:00Z" },
-    ]);
-    await screen.findByRole("button", { name: "Create group" });
-    expect(
-      screen.getAllByRole("link", { name: /^(one|two)$/ })[0],
-    ).toHaveAccessibleName("two");
-  });
-
-  it("reloads the winning snapshot after a stale group reorder without retrying the write", async () => {
-    let revision = 2;
-    const server = new TeamHubTestServer()
-      .on("GET", path, () => ({
-        revision,
-        placements: [],
-        groups:
-          revision === 2
-            ? [
-                { group_id: "a", name: "Work" },
-                { group_id: "b", name: "Home" },
-              ]
-            : [{ group_id: "a", name: "Latest" }],
-      }))
-      .on("PUT", path, () => {
-        revision++;
-        return teamHubErrorResponse(409, "CHAT_LAYOUT_CONFLICT");
-      });
-    mount(server, []);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Group actions for Home" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move up" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /changed on another device/,
-    );
-    await screen.findByRole("heading", { name: "Latest" });
-    const writes = server.requestsTo("PUT", path);
-    expect(writes).toHaveLength(1);
-    expect(await writes[0]!.json()).toEqual({
-      expected_revision: 2,
-      groups: [
-        { group_id: "b", name: "Home" },
-        { group_id: "a", name: "Work" },
-      ],
-      placements: [],
-    });
-  });
-
-  it("keeps manual order through message.created, a cold mount and removing a group while pinned", async () => {
-    const rooms = [room("one", 0, 0), room("two", 0, 0)];
-    let layout: components["schemas"]["ChatLayout"] = {
-      revision: 4,
-      groups: [{ group_id: "g", name: "Work" }],
-      placements: [
-        { room_id: "two", group_id: "g" },
-        { room_id: "one", group_id: "g" },
-      ],
-    };
-    const server = new TeamHubTestServer()
-      .on("GET", path, () => layout)
-      .on("PUT", "/v0/rooms/{roomId}/pin", ({ body }) => ({
-        room_id: "one",
-        pinned_at: (body as { pinned: boolean }).pinned
-          ? tenant.created_at
-          : undefined,
-      }))
-      .on("PUT", path, ({ body }) => {
-        const request =
-          body as components["schemas"]["UpdateChatLayoutRequest"];
-        layout = {
-          revision: request.expected_revision + 1,
-          groups: request.groups,
-          placements: request.placements,
-        };
-        return layout;
-      });
-    const links = () =>
-      screen
-        .getAllByRole("link")
-        .map((e) => e.getAttribute("aria-label"))
-        .filter((name) => name === "one" || name === "two");
-    const first = mount(server, rooms);
-    await screen.findByRole("heading", { name: "Work" });
-    expect(links()).toEqual(["two", "one"]);
-    rooms[0] = {
-      ...rooms[0]!,
-      unread_message_count: 1,
-      latest_message: latest,
-    };
-    await act(() =>
-      applyTeamHubEventSignal(first.cache, {
-        type: "room.event",
-        event: {
-          event_type: "message.created",
-          event_id: "e1",
-          occurred_at: latest.created_at,
-          room_id: "one",
-          tenant_id: tenant.id,
-          room_seq: 5,
-          payload: {
-            kind: "message.created",
-            message: {
-              ...latest,
-              attachments: [],
-              segments: [{ type: "text", content: latest.raw_message }],
-              message_kind: "conversation",
-              room_id: "one",
-              tenant_id: tenant.id,
-            },
-          },
-        },
-      }),
-    );
-    await screen.findByText("A new message");
-    expect(screen.getByLabelText("1 unread message")).toBeVisible();
-    expect(links()).toEqual(["two", "one"]);
-    first.unmount();
-    const second = mount(server, rooms);
-    await screen.findByRole("heading", { name: "Work" });
-    expect(links()).toEqual(["two", "one"]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "More actions for one" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
-    await waitFor(() => expect(links()).toEqual(["one", "two"]));
-    layout = {
-      ...layout,
-      revision: 5,
-      groups: [{ group_id: "g", name: "Focus" }],
-    };
-    await act(() =>
-      applyTeamHubEventSignal(second.cache, {
-        type: "resource.invalidated",
-        hint: { tenant_id: tenant.id, id: tenant.id, resource: "chat-layout" },
-      }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Group actions for Focus" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Remove group" }));
-    expect(
-      screen.getByText(/All chats and messages will be kept/),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Remove group" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("heading", { name: "Focus" })).toBeNull(),
-    );
-    expect(layout).toEqual({
-      revision: 6,
-      groups: [],
-      placements: [{ room_id: "two" }, { room_id: "one" }],
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "More actions for one" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
-    await waitFor(() => expect(links()).toEqual(["two", "one"]));
-  });
-});
-
 describe("Room navigation pins", () => {
   function renderPinnedNavigation(
     rooms: TeamHubRoomListItem[],
@@ -1217,23 +795,6 @@ describe("Room navigation pins", () => {
         { name: "Pinned" },
       ),
     ).toBeInTheDocument();
-  });
-
-  it("keeps pin and chat deletion but hides rename for a private Agent session", async () => {
-    renderPinnedNavigation([
-      { ...room("Side chat", 0, 0), session_kind: "side" },
-    ]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "More actions for Side chat" }),
-    );
-    const menu = await screen.findByRole("menu", {
-      name: "More actions for Side chat",
-    });
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toEqual(["Pin", "Delete Room"]);
   });
 
   it("unifies Room and Agent rows behind a single More menu with Pin, Rename, and Delete", async () => {
@@ -1678,6 +1239,10 @@ describe("Room navigation pins", () => {
         onAuthenticationRequired: () => undefined,
       }),
     };
+    function PathProbe() {
+      const location = useLocation();
+      return <output aria-label="Current path">{location.pathname}</output>;
+    }
     renderInDocument(
       <QueryClientProvider client={new QueryClient()}>
         <TeamHubRuntimeProvider runtime={runtime}>
@@ -1753,11 +1318,6 @@ describe("Room navigation pins", () => {
       tenant_id: "tenant-a",
     };
     const server = new TeamHubTestServer()
-      .on("GET", "/v0/tenants/{tenantId}/me/chat-layout", () => ({
-        groups: [],
-        placements: [],
-        revision: 0,
-      }))
       .on("GET", "/v0/me", () => ({ actors: [jenny] }))
       .on("GET", "/v0/tenants/{tenantId}/agents", () => ({
         items: [
@@ -1918,11 +1478,6 @@ describe("Room navigation pins", () => {
     };
     let patchCalls = 0;
     const server = new TeamHubTestServer()
-      .on("GET", "/v0/tenants/{tenantId}/me/chat-layout", () => ({
-        revision: 1,
-        groups: [],
-        placements: [],
-      }))
       .on("GET", "/v0/me", () => ({ actors: [jenny] }))
       .on("GET", "/v0/rooms/{roomId}/members", () => ({
         items: [{ actor: jenny, role: "owner" }],
@@ -1934,11 +1489,6 @@ describe("Room navigation pins", () => {
       })
       .allowUnhandledRoutes();
     renderPinnedNavigation([targetRoom], server);
-    await screen.findByRole("button", { name: "Create group" });
-    const row = screen
-      .getByRole("link", { name: "Focus Room" })
-      .closest("[draggable]");
-    expect(row).toHaveAttribute("draggable", "true");
 
     fireEvent.click(
       screen.getByRole("button", { name: "More actions for Focus Room" }),
@@ -1948,8 +1498,6 @@ describe("Room navigation pins", () => {
     fireEvent.click(renameItem);
 
     const input = await screen.findByLabelText("Rename Focus Room");
-    expect(row).toHaveAttribute("draggable", "false");
-    expect(fireEvent.dragStart(input)).toBe(false);
     const cancelBtn = screen.getByRole("button", { name: "Cancel rename" });
     fireEvent.change(input, { target: { value: "Should Not Save" } });
     fireEvent.blur(input, { relatedTarget: cancelBtn });

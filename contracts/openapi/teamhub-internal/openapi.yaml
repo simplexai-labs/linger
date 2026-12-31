@@ -141,8 +141,6 @@ paths:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/agentMemory
   /v0/agent-runtime/config:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/configSnapshot
-  /v0/agent-runtime/background-models:
-    $ref: ../paths/teamhub-agent-runtime-state.yaml#/backgroundModels
   /v0/agent-runtime/another-me-placements:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/anotherMePlacements
   /v0/agent-runtime/another-me/background-calls:

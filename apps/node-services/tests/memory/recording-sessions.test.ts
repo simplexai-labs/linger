@@ -25,8 +25,6 @@ import {
   writeSessionlyCheckpoint,
 } from "../../src/memory/sessionly-checkpoint.js";
 import { TrackingRevisionConflict } from "../../src/memory/tracking-items.js";
-import { BackgroundPausedError } from "../../src/runtime-model-call.js";
-import { filesystemMemoryTaskState } from "../../src/memory/task-state.js";
 import { runMemoryTask } from "../../src/memory/tasks.js";
 import {
   followMeetingInTrackingItems,
@@ -353,43 +351,6 @@ describe("independent Recording Wiki sources", () => {
       evidenceVersion: "version_1:hash:private",
     });
     expect(mocks.tracking).toHaveBeenCalledTimes(3);
-  });
-
-  it("clears a published Wiki while meeting tracking waits and resumes only tracking", async () => {
-    const generateMeetingSummary = vi.fn(async () => "Complete summary");
-    const wikiSync = vi.fn(async () => []);
-    const daily = vi.fn(async () => ({ processedSubjectCount: 0 }));
-    const replay = (resumeSteps?: ["tracking_items"]) =>
-      runMemoryTask(
-        root,
-        {
-          task: "wiki",
-          memorySubjectKey: "agent_1",
-          recordingId: "capture_1",
-          roomId: candidate().roomId,
-          date: candidate().date,
-          concurrency: 1,
-          resumeDownstream: true,
-          resumeSteps,
-        },
-        { wiki: runWikiSessionSources, wikiSync, daily, weekly: daily },
-        undefined,
-        { generateMeetingSummary },
-      );
-    mocks.tracking.mockRejectedValueOnce(new BackgroundPausedError());
-    await expect(replay()).rejects.toMatchObject({ steps: ["tracking_items"] });
-    expect(
-      await filesystemMemoryTaskState.hasWikiPending(
-        root,
-        candidate().date,
-        "agent_1",
-      ),
-    ).toBe(false);
-    await replay(["tracking_items"]);
-    expect(mocks.tracking).toHaveBeenCalledTimes(2);
-    expect(wikiSync).toHaveBeenCalledOnce();
-    expect(generateMeetingSummary).toHaveBeenCalledOnce();
-    expect(daily.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it("retries failed tracking on a durable replay without regenerating the summary or replaying a success", async () => {

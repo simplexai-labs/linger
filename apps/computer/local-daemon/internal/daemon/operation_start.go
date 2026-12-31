@@ -8,7 +8,6 @@ import (
 
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 )
 
@@ -95,11 +94,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 			prepared.cancelFrom("operation_lifecycle")
 		}
 	}
-	active := &activeOperation{
-		ownerActorID: spec.OwnerActorID, runID: spec.ExecutionRunRef,
-		usesLocalModel: spec.Provider == "pi" && localmodels.IsLocalRuntimeModel(spec.Model),
-		identity:       identity, ctx: operationCtx, cancel: cancel,
-	}
+	active := &activeOperation{identity: identity, ctx: operationCtx, cancel: cancel}
 	emitEvent := d.operationEventEmitter(command, identity, active)
 	if spec.OperationKind == "run.start" {
 		// Only run.start rewrites the per-run CLI files, after the Context

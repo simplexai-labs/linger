@@ -15,7 +15,6 @@ components:
         local-speech: a Local Computer's speech model status (id is the Computer ID).
         local-tts: a Local Computer's TTS model status (id is the Computer ID).
         The meetings hint refreshes the authenticated Human's meeting list and open reader.
-        The chat-layout hint refreshes the authenticated Human's personal chat layout.
         Only that Human receives it and the id is the Tenant ID.
         Producers add a value here when they start publishing a new resource type.
       enum:
@@ -26,7 +25,6 @@ components:
           directory,
           agents,
           another-me,
-          chat-layout,
           meetings,
           computers,
           connections,

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -171,19 +170,12 @@ func (d *WikiRefreshDispatcher) WorkRefresh(ctx context.Context, refreshID strin
 	if err != nil || !staging {
 		return err
 	}
-	if err := jobs.CheckBackgroundTask(ctx, d.pool, claimed.TenantID, claimed.OwnerActorID, "wiki"); err != nil {
-		return err
-	}
 	claimed.AttemptCount = attempt
 	// Snoozes and restarts spend no attempt; the refresh's age bounds them.
 	if attempt > d.options.MaxAttempts || jobs.ComputerOfflineWaitExpired(claimed.CreatedAt, time.Now()) {
 		return d.failRefresh(ctx, refreshID, "")
 	}
 	candidates, candidateHash, generated, errorCode, err := d.prepareCandidates(ctx, claimed)
-	var snooze *rivertype.JobSnoozeError
-	if errors.As(err, &snooze) {
-		return snooze
-	}
 	if errors.Is(err, errWikiBaseChanged) {
 		return d.service.conflictWikiRefresh(ctx, refreshID)
 	}
@@ -297,7 +289,7 @@ func (d *WikiRefreshDispatcher) loadStagingRefresh(ctx context.Context, refreshI
 		return claimedWikiRefresh{}, false, err
 	}
 	return claimedWikiRefresh{
-		ID: row.ID, OwnerActorID: row.OwnerActorID, TenantID: row.TenantID, GeneratorAgentActorID: row.GeneratorAgentActorID,
+		ID: row.ID, TenantID: row.TenantID, GeneratorAgentActorID: row.GeneratorAgentActorID,
 		OutputLanguage: row.OutputLanguage, CreatedAt: row.CreatedAt.Time,
 	}, row.Status == "staging", nil
 }

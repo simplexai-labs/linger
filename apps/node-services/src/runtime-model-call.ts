@@ -1,9 +1,3 @@
-import {
-  backgroundTask,
-  usageClass,
-  type BackgroundTask,
-  type ReadBackgroundPolicy,
-} from "./background-models.js";
 import type { ModelLease } from "./model-tasks.js";
 import { Ajv, type ValidateFunction } from "ajv";
 import { isRecord, sleep } from "@linger/service-kit";
@@ -92,7 +86,6 @@ export interface WorkspaceFile {
 
 /** Where a call or a chain runs; at most one is given. */
 export interface ModelTarget {
-  readonly taskKind?: BackgroundTask;
   /** Whose Another Me's Computer runs the call; omitted, the only one. */
   readonly owner?: ModelOwner;
   /** Runs the call where this Agent runs instead of resolving an owner. */
@@ -252,11 +245,6 @@ export interface ModelCallResult<T> {
 }
 
 export interface ModelCall {
-  checkBackground?: (
-    target: ModelTarget | { agentId: string },
-    task: BackgroundTask,
-    signal?: AbortSignal,
-  ) => Promise<void>;
   /** One JSON object matching outputSchema and passing validate, corrected
    * within the kind's attempts when it does not. */
   call(
@@ -368,13 +356,6 @@ export class ModelCallError extends Error {
   }
 }
 
-/** The durable owner must leave this work pending without spending a retry. */
-export class BackgroundPausedError extends ModelCallError {
-  constructor() {
-    super("pending", "Background task is paused or awaiting a current policy");
-  }
-}
-
 /** Whether a model call failed only because the owner's Computer is offline. */
 export function isComputerOffline(error: unknown): boolean {
   return error instanceof ModelCallError
@@ -415,10 +396,6 @@ export interface RuntimeModelGateway {
   invokeModel(
     computerId: string,
     request: {
-      readonly taskKind?: BackgroundTask;
-      readonly taskSubkind?: string;
-      readonly beforeDispatch?: () => Promise<void>;
-      readonly requireModel?: boolean;
       readonly tenantId: string;
       readonly ownerActorId: string;
       readonly agentId: string;
@@ -490,19 +467,14 @@ export interface BackgroundCallOutcome {
 
 /** One Runtime invocation's token usage passed to usage accounting. */
 export interface ModelCallUsageReport {
-  readonly agentId?: string;
-  readonly invokeId?: string;
-  readonly taskKind?: BackgroundTask;
-  readonly taskSubkind?: string;
   readonly kind: string;
   readonly runtimeType: ModelInvoke["runtime_type"];
   readonly model?: string;
   readonly outcome: ModelInvoked["outcome"];
-  readonly usage?: ModelInvoked["usage"];
+  readonly usage: NonNullable<ModelInvoked["usage"]>;
 }
 
 export interface RuntimeModelCallOptions {
-  readonly readPolicy?: ReadBackgroundPolicy;
   readonly gateway: RuntimeModelGateway;
   readonly placements: AnotherMePlacementSource;
   /** Hears each background call that completed or failed on an Another Me's
@@ -675,7 +647,6 @@ interface Call extends CallRequest {
 /** A chain starts its body after admission. Its first attempt takes that
  * place and each later attempt queues for its own. */
 interface ChainAdmission {
-  readonly policyRevision?: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
   readonly batchKey?: string;
   acquire(key: string, signal: AbortSignal): Promise<ModelLease>;
@@ -746,7 +717,6 @@ interface Entry {
 
 function targetOf(request: ModelTarget): ModelTarget {
   return {
-    ...(request.taskKind ? { taskKind: request.taskKind } : {}),
     ...(request.owner ? { owner: request.owner } : {}),
     ...(request.placement ? { placement: request.placement } : {}),
     ...(request.anotherMe ? { anotherMe: request.anotherMe } : {}),
@@ -906,22 +876,6 @@ export function createRuntimeModelCall(
         ),
       ),
     chain: (spec, body) => runModelChain(state, spec, body),
-    checkBackground: async (target, task, signal) => {
-      if (!options.readPolicy) return;
-      const subject =
-        "agentId" in target
-          ? target
-          : (target.owner ??
-            target.placement ??
-            (
-              await resolvePlacement(
-                state,
-                target,
-                signal ?? state.stopped.signal,
-              )
-            ).placement);
-      await backgroundPolicy(state, subject, task, signal);
-    },
     contextWindow: async (target, signal) => {
       let placement: ModelPlacement;
       try {
@@ -938,17 +892,7 @@ export function createRuntimeModelCall(
         });
         return undefined;
       }
-      const policy = await backgroundPolicy(
-        state,
-        placement,
-        target.taskKind,
-        signal,
-      );
-      const { offline, model } = resolveTarget(
-        options.gateway,
-        placement,
-        policy?.source === "override" ? policy.effective_model : undefined,
-      );
+      const { offline, model } = resolveTarget(options.gateway, placement);
       // Work sized for the default window could outgrow the model once the
       // Computer is back, so an offline Computer fails it now.
       if (offline)
@@ -1025,22 +969,6 @@ async function resolvePlacement(
   return { placement, key };
 }
 
-async function backgroundPolicy(
-  state: ModelCallState,
-  target: ModelOwner | { agentId: string },
-  task: BackgroundTask | undefined,
-  signal?: AbortSignal,
-) {
-  if (!task || !state.options.readPolicy) return;
-  try {
-    const policy = await state.options.readPolicy(target, task, signal);
-    if (!policy?.paused) return policy;
-  } catch {
-    signal?.throwIfAborted();
-  }
-  throw new BackgroundPausedError();
-}
-
 /** Pi stays on Pi, even when it is unavailable. Codex and Claude retain
  * their same-Computer fallback. Antigravity prefers Antigravity when the
  * Computer supports it, falling back to Claude and then Codex when ready.
@@ -1052,7 +980,6 @@ async function backgroundPolicy(
 function resolveTarget(
   gateway: RuntimeModelGateway,
   placement: ModelPlacement,
-  override?: string,
 ): {
   readonly runtimeType: ModelInvoke["runtime_type"];
   readonly offline: boolean;
@@ -1089,31 +1016,6 @@ function resolveTarget(
       gateway.supportsModelInvoke(placement.computerId, fallback)
         ? fallback
         : preferred;
-  }
-  if (override) {
-    // An override names a catalog entry on this Computer. A missing or stale
-    // entry waits for inventory or a policy change without spending a retry.
-    const candidates = new Set([
-      runtimeType,
-      "codex",
-      "claude",
-      "pi",
-      "antigravity",
-    ] as const);
-    for (const candidate of candidates) {
-      if (!gateway.supportsModelInvoke(placement.computerId, candidate))
-        continue;
-      const catalog = gateway.runtimeModels(placement.computerId, candidate);
-      const model = findRuntimeModelMatch(catalog, candidate, override);
-      if (model)
-        return {
-          runtimeType: candidate,
-          offline: false,
-          model,
-          wireModel: model.runtimeModel,
-        };
-    }
-    throw new BackgroundPausedError();
   }
   const models = gateway.runtimeModels(placement.computerId, runtimeType);
   const configured =
@@ -1223,17 +1125,7 @@ async function invokeAttempt(
   entry.placement = undefined;
   entry.fastRetry = false;
   const { placement, key } = await resolvePlacement(state, call.target, signal);
-  const task = call.target.taskKind ?? backgroundTask(call.kind);
-  const current = await backgroundPolicy(state, placement, task, signal);
-  const override =
-    current?.source === "override" ? current.effective_model : undefined;
-  const resolved = resolveTarget(state.options.gateway, placement, override);
-  if (
-    entry.chain &&
-    (entry.chain.policyRevision !== current?.revision ||
-      (override && entry.chain.runtimeType !== resolved.runtimeType))
-  )
-    throw new BackgroundPausedError();
+  const resolved = resolveTarget(state.options.gateway, placement);
   const runtimeType = entry.chain?.runtimeType ?? resolved.runtimeType;
   const runtimeModels = state.options.gateway.runtimeModels(
     placement.computerId,
@@ -1297,35 +1189,6 @@ async function invokeAttempt(
       tenantId: placement.tenantId,
       ownerActorId: placement.ownerActorId,
       agentId: placement.agentId,
-      ...(task ? { taskKind: task } : {}),
-      ...(call.schemaName ? { taskSubkind: call.schemaName } : {}),
-      ...(override && wireModel ? { requireModel: true } : {}),
-      ...(task && state.options.readPolicy
-        ? {
-            beforeDispatch: async () => {
-              const latest = await backgroundPolicy(
-                state,
-                placement,
-                task,
-                signal,
-              );
-              if (latest?.revision !== current?.revision)
-                throw new BackgroundPausedError();
-              if (override) {
-                const live = resolveTarget(
-                  state.options.gateway,
-                  placement,
-                  override,
-                );
-                if (
-                  live.runtimeType !== runtimeType ||
-                  live.wireModel !== wireModel
-                )
-                  throw new BackgroundPausedError();
-              }
-            },
-          }
-        : {}),
       runtimeType,
       ...(wireModel ? { model: wireModel } : {}),
       mode: call.mode,
@@ -1896,17 +1759,7 @@ async function runModelChain<T>(
       targetOf(spec),
       controller.signal,
     );
-    const current = await backgroundPolicy(
-      state,
-      placement,
-      spec.taskKind ?? backgroundTask(spec.kind),
-      controller.signal,
-    );
-    const resolved = resolveTarget(
-      state.options.gateway,
-      placement,
-      current?.source === "override" ? current.effective_model : undefined,
-    );
+    const resolved = resolveTarget(state.options.gateway, placement);
     const { runtimeType } = resolved;
     const policy = modelCallPolicies[spec.kind];
     const batchKey = isBackgroundModelCall(spec.kind)
@@ -1932,7 +1785,6 @@ async function runModelChain<T>(
     controller.signal.throwIfAborted();
     const admission: ChainAdmission = {
       runtimeType,
-      policyRevision: current?.revision,
       ...(batchKey ? { batchKey } : {}),
       acquire(key, signal) {
         if (!initialPlace) return acquire(key, signal);
@@ -1949,7 +1801,6 @@ async function runModelChain<T>(
         : resolved.model?.id;
     const inChain = {
       kind: spec.kind,
-      taskKind: spec.taskKind,
       placement: {
         ...placementBase,
         runtimeType,
@@ -2292,35 +2143,18 @@ export function createTeamHubModelCallUsageReporter(options: {
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   return (report) => {
-    const entry =
-      report.usage &&
-      normalizeModelInvokeUsageToRunUsage(
-        report.runtimeType,
-        report.model,
-        report.usage,
-      );
-    const attribution =
-      report.invokeId && report.agentId
-        ? {
-            invoke_id: report.invokeId,
-            agent_id: report.agentId,
-            execution_class: usageClass(report.kind),
-            task_kind:
-              report.taskKind ?? backgroundTask(report.kind) ?? report.kind,
-            task_subkind: report.taskSubkind ?? report.kind,
-            outcome: report.outcome,
-            model: report.model,
-            measurement: entry ? "measured" : "unknown",
-          }
-        : undefined;
-    if (!attribution && (!entry || !hasNonZeroUsageCounts(entry))) return;
+    const entry = normalizeModelInvokeUsageToRunUsage(
+      report.runtimeType,
+      report.model,
+      report.usage,
+    );
+    if (!hasNonZeroUsageCounts(entry)) return;
     reportStandaloneUsageTotals({
       client,
       logger: options.logger,
       failureEvent: "model_call.usage_report_failed",
       runtimeType: report.runtimeType,
       entry,
-      attribution,
       logFields: { kind: report.kind, outcome: report.outcome },
     });
   };

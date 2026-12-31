@@ -45,7 +45,6 @@ import (
 	artifactstore "github.com/simplexai-labs/linger/apps/teamhub/internal/artifact"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/configuration"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/documenttext"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/externalsource"
@@ -99,7 +98,6 @@ const skillPackageProbeRetryMax = 10 * time.Minute
 // App aggregates the Human API, PostgreSQL, Artifact Storage, the SSE Broker, and the optional Room Agent worker.
 // Callers must call Close before the process exits, so long-lived connections and background workers stop before the connection pool closes.
 type App struct {
-	configuration                   *configuration.Service
 	draining                        atomic.Bool
 	closeOnce                       sync.Once
 	closeDone                       chan struct{}
@@ -560,8 +558,7 @@ func newApp(cfg config.Config, deps Deps, pool *pgxpool.Pool, signingKey []byte,
 	}
 	workerContext, stopWorkers := context.WithCancel(context.Background())
 	return &App{
-		configuration: configuration.New(pool, cfg.ArtifactStorageRoot),
-		cfg:           cfg, pool: pool, queries: store.New(pool), logger: slog.Default(),
+		cfg: cfg, pool: pool, queries: store.New(pool), logger: slog.Default(),
 		broker: broker, streamsDone: streamsDone, stopStreams: stopStreams,
 		workerContext: workerContext, stopWorkers: stopWorkers,
 		artifacts: core.artifacts, documentPreviews: document.NewPreviewService(pool, core.artifacts, cfg.DocumentPreviewPublicOrigin, signingKey, previewLinkTTL(cfg)), signingKey: signingKey, agentManagement: deps.AgentManagement,

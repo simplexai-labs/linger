@@ -30,7 +30,7 @@ func TestPocketNoteTrackingRefreshesTodayAndRunsAgainAfterAChange(t *testing.T) 
 	changed := time.Date(2026, 11, 6, 14, 50, 0, 0, time.UTC)
 	refresher := &fakeRefresher{}
 	worker := &pocketNoteTrackingWorker{
-		refresh:   refresher.RefreshPocketNoteTracking,
+		refresher: refresher,
 		changedAt: func(context.Context, PocketNoteTrackingArgs) (time.Time, error) { return changed, nil },
 		now:       func() time.Time { return now },
 	}
@@ -57,7 +57,7 @@ func TestPocketNoteTrackingRefreshesTodayAndRunsAgainAfterAChange(t *testing.T) 
 func TestPocketNoteTrackingLeavesClosedDaysToTheDaily(t *testing.T) {
 	refresher := &fakeRefresher{}
 	worker := &pocketNoteTrackingWorker{
-		refresh: refresher.RefreshPocketNoteTracking,
+		refresher: refresher,
 		changedAt: func(context.Context, PocketNoteTrackingArgs) (time.Time, error) {
 			t.Fatal("a closed day is not read")
 			return time.Time{}, nil

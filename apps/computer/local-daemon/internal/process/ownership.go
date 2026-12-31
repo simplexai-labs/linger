@@ -13,8 +13,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/resources"
 )
 
 type ownership struct {
@@ -153,9 +151,6 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pipeBudget time.Duration, opti
 		return err
 	}
 	defer Release(cmd)
-	if ctx.Value(sharedServiceKey{}) != nil {
-		defer resources.Host.Observe(cmd.Process.Pid, resources.Tools).Release()
-	}
 	finished := make(chan error, 1)
 	go func() { finished <- cmd.Wait() }()
 	var result error
@@ -188,12 +183,4 @@ func CombinedOutput(ctx context.Context, cmd *exec.Cmd, pipeBudget time.Duration
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := Run(ctx, cmd, pipeBudget)
 	return output.Bytes(), err
-}
-
-type sharedServiceKey struct{}
-
-// WithSharedService marks a pooled tool launch whose children must never be
-// charged to an individual request.
-func WithSharedService(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sharedServiceKey{}, true)
 }

@@ -12,9 +12,6 @@ func (a *App) agentAPIRoutes() []contractRoute {
 	return []contractRoute{
 		route(http.MethodPost, "/api/agent/v1/account-profile/query", nil, a.getAgentAccountProfile),
 		route(http.MethodPost, "/api/agent/v1/account-profile/updates", nil, a.updateAgentAccountProfile),
-		route(http.MethodPost, "/api/agent/v1/agents/batch-model-switch/preview", nil, a.agentModelSwitchPreview),
-		route(http.MethodPost, "/api/agent/v1/agents/batch-model-switch/apply", nil, a.agentModelSwitchApply),
-		route(http.MethodPost, "/api/agent/v1/agents/batch-model-switch/get", nil, a.agentModelSwitchGet),
 		route(http.MethodPost, "/api/agent/v1/agents", nil, a.createAgent),
 		route(http.MethodPost, "/api/agent/v1/agents/get", nil, a.getAgent),
 		route(http.MethodPost, "/api/agent/v1/agents/updates", nil, a.updateAgent),

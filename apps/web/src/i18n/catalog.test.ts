@@ -87,12 +87,6 @@ describe("message catalogs", () => {
       );
     });
 
-    it("does not require an Agent name for batch model approval", () => {
-      const heading = translated.get("cardPrompts.agentModelSwitch");
-      expect(heading).toBeTruthy();
-      expect(names(heading!, placeholder)).toEqual([]);
-    });
-
     it("keeps the placeholders and tags of each message", () => {
       const different = [...translated]
         .filter(([id]) => source.has(id))

@@ -21,7 +21,6 @@ type AgentChange = AgentChangeView["changes"][number];
 
 const fieldNames: Record<string, Message<string>> = {
   description: cardsMessages.agentFieldDescription,
-  models: cardsMessages.agentFieldModels,
   name: cardsMessages.agentFieldName,
   prompt: cardsMessages.agentFieldInstructions,
 };

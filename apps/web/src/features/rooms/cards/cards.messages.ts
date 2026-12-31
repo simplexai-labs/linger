@@ -93,7 +93,6 @@ export const cardsMessages = defineMessages("cards", {
   resultUnknownWithOutcome: "Result unknown: {outcome}",
   deniedWithReason: "{denied} · “{reason}”",
   agentFieldDescription: "description",
-  agentFieldModels: "Agent models",
   agentFieldName: "name",
   agentFieldInstructions: "instructions",
   agentDetails: "Agent details",

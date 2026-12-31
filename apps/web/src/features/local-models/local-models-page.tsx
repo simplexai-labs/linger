@@ -76,7 +76,6 @@ import {
 } from "./local-model-agents";
 import { AdvancedDialog } from "./local-model-details";
 import { matchStaticMetricsForModel } from "./local-model-performance";
-import { ModelSwitch } from "./model-switch";
 import { ModelRow } from "./local-model-row";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
@@ -787,19 +786,7 @@ function ComputerModels({
           {null}
         </ModalDialog>
       ) : null}
-      <SettingsPageHeader
-        actions={
-          computerPicker || computer ? (
-            <>
-              {computerPicker}
-              {computer ? (
-                <ModelSwitch computer={computer} tenantId={tenantId} />
-              ) : null}
-            </>
-          ) : null
-        }
-        title={t(m.title)}
-      />
+      <SettingsPageHeader actions={computerPicker ?? null} title={t(m.title)} />
 
       <SettingsPageBody
         tabs={

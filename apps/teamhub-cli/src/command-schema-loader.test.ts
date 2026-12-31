@@ -4,9 +4,6 @@ import { loadAgentCommandSchema } from "./command-schema-loader.js";
 
 // CLI commands without their own --schema load these business schemas.
 const loadable = [
-  "preview_model_switch",
-  "apply_model_switch",
-  "get_model_switch",
   "add_room_member",
   "add_tracking_item",
   "check_task",

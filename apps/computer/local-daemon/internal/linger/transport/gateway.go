@@ -197,7 +197,6 @@ var agentShapes = map[string]func() wire.Shape{
 	"CapabilityLocalTtsStreamExecute":     func() wire.Shape { return &wire.CapabilityLocalTtsStreamExecute{} },
 	"CapabilityModelSource":               func() wire.Shape { return &wire.CapabilityModelSource{} },
 	"CapabilityDownloadSource":            func() wire.Shape { return &wire.CapabilityDownloadSource{} },
-	"CapabilityProcessResources":          func() wire.Shape { return &wire.CapabilityProcessResources{} },
 	"CapabilityLocalModelsStaticMetrics":  func() wire.Shape { return &wire.CapabilityLocalModelsStaticMetrics{} },
 	"CapabilityLocalModelsImport":         func() wire.Shape { return &wire.CapabilityLocalModelsImport{} },
 	"CapabilityRuntimeSetup":              func() wire.Shape { return &wire.CapabilityRuntimeSetup{} },
@@ -344,7 +343,7 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		protocol.CommandCapabilityLocalTtsStream,
 		protocol.CommandCapabilityLocalModelsCustom,
 		protocol.CommandCapabilityModelSource,
-		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityProcessResources, protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsImport, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin:
+		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsImport, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin:
 		// Their handlers decode the generated shape from the frame itself.
 		command.Payload = append(json.RawMessage(nil), encoded...)
 	}
@@ -538,7 +537,6 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityLocalModelsCustomSucceeded || event.Type == protocol.EventCapabilityLocalModelsCustomFailed ||
 		event.Type == protocol.EventCapabilityModelSourceSucceeded || event.Type == protocol.EventCapabilityModelSourceFailed ||
 		event.Type == protocol.EventCapabilityDownloadSourceSucceeded || event.Type == protocol.EventCapabilityDownloadSourceFailed ||
-		event.Type == protocol.EventCapabilityProcessResourcesSucceeded || event.Type == protocol.EventCapabilityProcessResourcesFailed ||
 		event.Type == protocol.EventCapabilityLocalModelsStaticMetricsSucceeded || event.Type == protocol.EventCapabilityLocalModelsStaticMetricsFailed ||
 		event.Type == protocol.EventCapabilityLocalModelsImportSucceeded || event.Type == protocol.EventCapabilityLocalModelsImportFailed ||
 		event.Type == protocol.EventCapabilityRuntimeSetupSucceeded || event.Type == protocol.EventCapabilityRuntimeSetupFailed ||

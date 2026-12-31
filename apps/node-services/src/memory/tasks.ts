@@ -1,4 +1,3 @@
-import { checkMemoryTask } from "./llm.js";
 import path from "node:path";
 import type { GenerateMeetingSummary } from "../meeting-summary.js";
 import { loadAnotherMeSubjects } from "./collector.js";
@@ -15,12 +14,7 @@ import {
   recordWikiRefresh,
   type MemorySubjectFailure,
 } from "./run-telemetry.js";
-import {
-  PausedSessionSteps,
-  type SessionStep,
-  type MemoryScheduledTask,
-} from "./scheduler.js";
-import { BackgroundPausedError } from "../runtime-model-call.js";
+import type { MemoryScheduledTask } from "./scheduler.js";
 import {
   followMeetingInTrackingItems,
   runWikiSessionSources,
@@ -45,9 +39,6 @@ const taskSteps = {
 };
 
 export interface MemoryTaskRuntime {
-  deferFollowUp?: (
-    input: Extract<MemoryScheduledTask, { task: "wiki" | "daily" }>,
-  ) => Promise<void>;
   listSubjects?: () => Promise<string[]>;
   generateMeetingSummary?: GenerateMeetingSummary;
   onMeetingReady?: (subject: string, captureId: string) => void;
@@ -113,27 +104,6 @@ export async function runMemoryTask(
 
   const rootArgs = ["--memory-root", memoryRoot];
   const scopeArgs = ["--memory-subject-key", input.memorySubjectKey];
-  const subject = input.memorySubjectKey;
-  const runDaily = async (date: string) => {
-    const args = ["run", "--date", date, ...rootArgs, ...scopeArgs];
-    if (input.task === "daily" && input.followUp) {
-      await steps.daily(args, input.followUp);
-      return;
-    }
-    await checkMemoryTask(subject, "memory_daily_weekly");
-    const result = await steps.daily(args);
-    for (const followUp of result.pausedFollowUps ?? []) {
-      await runtime.deferFollowUp?.({
-        task: "daily",
-        date,
-        concurrency: 1,
-        memorySubjectKey: subject,
-        followUp,
-      });
-    }
-    if (result.processedSubjectCount > 0)
-      await runtime.indexPeriodReports?.(subject, "daily");
-  };
   switch (input.task) {
     case "wiki": {
       // The marker survives a crash between staging Session sources and
@@ -156,6 +126,7 @@ export async function runMemoryTask(
         ...(input.roomId ? ["--room-id", input.roomId] : []),
         ...(input.recordingId ? ["--recording-id", input.recordingId] : []),
       ];
+      const subject = input.memorySubjectKey;
       // The trigger retains its durable claim until both follow-ups settle.
       // Only local writes need the subject lane. Never hold it while waiting
       // for an older publication, indexing, or reconciling personal items.
@@ -165,8 +136,6 @@ export async function runMemoryTask(
           : work();
       const meetings: StagedMeeting[] = [];
       const result = await serialized(async () => {
-        if (input.resumeSteps && !input.resumeSteps.includes("tracking_items"))
-          return { updatedSessionCount: 0 };
         const staged = await steps.wiki(
           args,
           runtime.generateMeetingSummary,
@@ -183,24 +152,15 @@ export async function runMemoryTask(
       )
         runtime.onMeetingReady?.(subject, input.recordingId);
       if (input.recordingId && input.stageOnly) return;
-      if (
-        runtime.nightly ||
-        input.resumeSteps ||
-        wikiPending ||
-        result.updatedSessionCount > 0
-      ) {
+      if (runtime.nightly || wikiPending || result.updatedSessionCount > 0) {
         // Raw is staged and indexed on every run; only a meeting and the run
         // that closes a day ask for a Wiki refresh. The Wiki reads Sessions
         // from the index, so the sync indexes before it asks. No refresh is
         // awaited: the Daily reads the raw conversations, not the Wiki.
         const closesDay =
-          runtime.nightly ||
-          (!input.recordingId && input.resumeSteps?.includes("wiki")) ||
-          (runtime.rebuild && input.date < localDate());
-        const sync = async () => {
-          if (closesDay || input.recordingId)
-            await checkMemoryTask(subject, "wiki");
-          return runWikiSyncStep(steps, runtime, [
+          runtime.nightly || (runtime.rebuild && input.date < localDate());
+        const sync = () =>
+          runWikiSyncStep(steps, runtime, [
             "--date",
             input.date,
             ...rootArgs,
@@ -211,57 +171,47 @@ export async function runMemoryTask(
                 ? []
                 : ["--index-only"]),
           ]);
-        };
-        const paused = new Set<SessionStep>();
-        const runStep = async (step: SessionStep, run: () => Promise<void>) => {
-          if (input.resumeSteps && !input.resumeSteps.includes(step)) return;
-          try {
-            await run();
-          } catch (error) {
-            if (!(error instanceof BackgroundPausedError)) throw error;
-            paused.add(step);
-          }
-        };
         const settled = await Promise.allSettled([
-          runStep("wiki", () =>
-            input.recordingId
-              ? recordingWikiLane(path.join(memoryRoot, subject), sync)
-              : sync(),
-          ),
+          input.recordingId
+            ? recordingWikiLane(path.join(memoryRoot, subject), sync)
+            : sync(),
           ...meetings.map((meeting) =>
-            runStep("tracking_items", () =>
-              followMeetingInTrackingItems(memoryRoot, input.date, meeting),
-            ),
+            followMeetingInTrackingItems(memoryRoot, input.date, meeting),
           ),
         ]);
         for (const outcome of settled)
           if (outcome.status === "rejected") throw outcome.reason;
         await serialized(async () => {
+          // A Session that arrives for a closed date brings that date's Daily
+          // up to date. Calendar hourly work does not re-run Daily here.
           if (
             input.date < localDate() &&
             (input.roomId || input.recordingId || input.resumeDownstream)
           ) {
-            await runStep("daily", () => runDaily(input.date));
+            const daily = await steps.daily([
+              "run",
+              "--date",
+              input.date,
+              ...rootArgs,
+              ...scopeArgs,
+            ]);
+            if (daily.processedSubjectCount > 0) {
+              await runtime.indexPeriodReports?.(subject, "daily");
+            }
           }
-          if (
-            !paused.has("wiki") &&
-            (!input.resumeSteps || input.resumeSteps.includes("wiki"))
-          )
-            await taskState.clearWikiPending(memoryRoot, input.date, subject);
+          await taskState.clearWikiPending(memoryRoot, input.date, subject);
         });
-        // Midnight staging supplies the Daily's evidence independently of publication.
-        if (paused.has("wiki") && runtime.nightly && runtime.deferFollowUp) {
-          await runtime.deferFollowUp({ ...input, resumeSteps: ["wiki"] });
-          paused.delete("wiki");
-        }
-        if (paused.size) throw new PausedSessionSteps([...paused]);
       }
       return;
     }
-    case "daily":
-      return runDaily(input.date);
+    case "daily": {
+      const args = ["run", "--date", input.date, ...rootArgs, ...scopeArgs];
+      const result = await steps.daily(args);
+      if (result.processedSubjectCount === 0) return;
+      await runtime.indexPeriodReports?.(input.memorySubjectKey, "daily");
+      return;
+    }
     case "weekly": {
-      await checkMemoryTask(input.memorySubjectKey, "memory_daily_weekly");
       const result = await steps.weekly([
         "run",
         "--week-start",

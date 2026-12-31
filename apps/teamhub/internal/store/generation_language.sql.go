@@ -31,14 +31,12 @@ func (q *Queries) GetProfileOutputLanguage(ctx context.Context, arg GetProfileOu
 }
 
 const getWikiRefreshForDispatch = `-- name: GetWikiRefreshForDispatch :one
-SELECT r.id, r.tenant_id, r.generator_agent_actor_id, r.status, greatest(r.created_at, p.updated_at)::timestamptz AS created_at, w.owner_actor_id,
+SELECT r.id, r.tenant_id, r.generator_agent_actor_id, r.status, r.created_at,
        coalesce(a.generation_language, '')::text AS output_language
 FROM document_wiki_refreshes r
 JOIN personal_wikis w ON w.id = r.wiki_id AND w.tenant_id = r.tenant_id
 JOIN actors h ON h.id = w.owner_actor_id AND h.tenant_id = r.tenant_id
 LEFT JOIN accounts a ON a.id = h.account_id
-LEFT JOIN background_model_policies p ON p.tenant_id=r.tenant_id
-  AND p.owner_actor_id=w.owner_actor_id AND p.task_kind='wiki'
 WHERE r.id = $1
 `
 
@@ -48,7 +46,6 @@ type GetWikiRefreshForDispatchRow struct {
 	GeneratorAgentActorID string             `json:"generator_agent_actor_id"`
 	Status                string             `json:"status"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
-	OwnerActorID          string             `json:"owner_actor_id"`
 	OutputLanguage        string             `json:"output_language"`
 }
 
@@ -61,7 +58,6 @@ func (q *Queries) GetWikiRefreshForDispatch(ctx context.Context, id string) (Get
 		&i.GeneratorAgentActorID,
 		&i.Status,
 		&i.CreatedAt,
-		&i.OwnerActorID,
 		&i.OutputLanguage,
 	)
 	return i, err

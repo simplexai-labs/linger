@@ -109,9 +109,6 @@ func (s *Service) claim(ctx context.Context, generationID string, attempt int) (
 	if err != nil {
 		return claimedGeneration{}, false, err
 	}
-	if err := jobs.CheckBackgroundTask(ctx, tx, claimed.TenantID, claimed.ActorID, "personal_profile"); err != nil {
-		return claimedGeneration{}, false, err
-	}
 	if _, err = tx.Exec(ctx, `UPDATE personal_profile_generations SET status='running',started_at=coalesce(started_at,now()),updated_at=now() WHERE id=$1`, claimed.ID); err != nil {
 		return claimedGeneration{}, false, err
 	}
@@ -217,9 +214,6 @@ func (s *Service) executeClaimedSources(ctx context.Context, claimed claimedGene
 	if err != nil {
 		return err
 	}
-	if err := jobs.CheckBackgroundTask(ctx, s.pool, claimed.TenantID, claimed.ActorID, "personal_profile"); err != nil {
-		return err
-	}
 	result, genErr := s.generator.Generate(ctx, GenerationRequest{
 		OutputLanguage: language, BaselineLanguage: claimed.BaselineLanguage,
 		TenantID: claimed.TenantID, OwnerActorID: claimed.ActorID, SubjectDisplayName: claimed.SubjectDisplayName,
@@ -234,9 +228,6 @@ func (s *Service) executeClaimedSources(ctx context.Context, claimed claimedGene
 	// The call runs on in the Agent Service; the next attempt joins it or
 	// receives its result.
 	if errors.Is(genErr, roomagent.ErrModelCallPending) {
-		if err := jobs.CheckBackgroundTask(ctx, s.pool, claimed.TenantID, claimed.ActorID, "personal_profile"); err != nil {
-			return err
-		}
 		if jobs.ComputerOfflineWaitExpired(claimed.StartedAt, claimed.ClaimedAt) {
 			return s.finishFailed(ctx, claimed.ID, "MODEL_CALL_PENDING_TIMEOUT")
 		}

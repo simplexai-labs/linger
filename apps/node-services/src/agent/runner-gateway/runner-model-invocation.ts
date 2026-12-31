@@ -1,4 +1,3 @@
-import type { BackgroundTask } from "../../background-models.js";
 import { isBackgroundModelCall, type ModelLease } from "../../model-tasks.js";
 import { modelInvokeInputIncludesCached } from "../../usage-totals.js";
 import type {
@@ -48,10 +47,6 @@ const MODEL_INVOKE_REPLY_GRACE_MS = 30_000;
 export const MODEL_INVOKE_LOCAL_LOAD_GRACE_MS = 120_000;
 
 export interface RunnerModelInvokeRequest {
-  readonly taskKind?: BackgroundTask;
-  readonly taskSubkind?: string;
-  readonly beforeDispatch?: () => Promise<void>;
-  readonly requireModel?: boolean;
   readonly tenantId: string;
   readonly ownerActorId: string;
   /** The owner's Agent on this Computer; the Daemon refuses it when locally stopped. */
@@ -112,9 +107,6 @@ export class RunnerModelInvokeYieldedError extends RunnerGatewayError {
 }
 
 interface InFlightCall {
-  readonly agentId: string;
-  readonly taskKind?: BackgroundTask;
-  readonly taskSubkind?: string;
   readonly runnerId: string;
   readonly connectionEpoch: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
@@ -233,7 +225,6 @@ export class RunnerModelInvocation {
       (await this.owners.queue().acquire(endpoint, queueWork, request.signal));
     let sent = false;
     try {
-      if (request.beforeDispatch) await request.beforeDispatch();
       request.signal.throwIfAborted();
       const connections = this.owners.connections();
       const connection = connections.getConnection(computerId);
@@ -316,21 +307,19 @@ export class RunnerModelInvocation {
       invoke_id: _invokeId,
       ...outcome
     } = envelope;
-    try {
-      const model = envelope.model?.trim() || call.requestedModel?.trim();
-      this.context.options.onModelInvokeUsage?.({
-        kind: call.kind,
-        invokeId: envelope.invoke_id,
-        agentId: call.agentId,
-        taskKind: call.taskKind,
-        taskSubkind: call.taskSubkind,
-        runtimeType: call.runtimeType,
-        ...(model ? { model } : {}),
-        outcome: envelope.outcome,
-        usage: envelope.usage,
-      });
-    } catch {
-      // Usage reporting is fire-and-forget and never alters invocation outcomes.
+    if (envelope.usage) {
+      try {
+        const model = envelope.model?.trim() || call.requestedModel?.trim();
+        this.context.options.onModelInvokeUsage?.({
+          kind: call.kind,
+          runtimeType: call.runtimeType,
+          ...(model ? { model } : {}),
+          outcome: envelope.outcome,
+          usage: envelope.usage,
+        });
+      } catch {
+        // Usage reporting is fire-and-forget and never alters invocation outcomes.
+      }
     }
     this.#finish(envelope.invoke_id, { outcome });
   }
@@ -412,10 +401,6 @@ export class RunnerModelInvocation {
     const includeModel =
       request.model !== undefined &&
       connections.supportsModelInvokeModel(computerId, connectionEpoch);
-    if (request.requireModel && !includeModel)
-      throw new RunnerModelInvokeUnavailableError(
-        "The Computer cannot select an explicit model",
-      );
     const includeWakeLocalModel = connections.supportsModelInvokeWakeLocalModel(
       computerId,
       connectionEpoch,
@@ -568,9 +553,6 @@ export class RunnerModelInvocation {
       const { kind, priority } = request.queue;
       const requestedModel = command.model ?? request.model;
       this.#inFlight.set(command.invoke_id, {
-        agentId: command.agent_id,
-        taskKind: request.taskKind,
-        taskSubkind: request.taskSubkind,
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,

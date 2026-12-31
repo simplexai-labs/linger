@@ -1,6 +1,3 @@
-import type { ReadBackgroundPolicy } from "../../background-models.js";
-import type { ModelCallUsageReport } from "../../runtime-model-call.js";
-import type { SessionCompactUsageReport } from "../../usage-totals.js";
 import type {
   AgentCliCredentialFailed,
   AgentCliCredentialPut,
@@ -17,9 +14,15 @@ import type {
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
   LocalTtsSnapshot,
+  ModelInvoke,
+  ModelInvoked,
+  RunTokenCounts,
   RunnerCapability,
   PluginInventory,
   RunnerHello,
+  SessionCompact,
+  SessionCompacted,
+  SessionCompactedUsageEntry,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { randomUUID } from "node:crypto";
 import type {
@@ -174,14 +177,26 @@ export interface RunnerRunOperationRecord {
   readonly runtimeType: LocalRuntimeType;
   /** The Runtime turn the Operation started, once the Daemon reported it. */
   readonly turnId?: string;
-  readonly outcome?: string;
   readonly usage?: readonly Record<string, unknown>[];
 }
 
-export type RunnerModelInvokeUsageEvent = ModelCallUsageReport;
-export type RunnerSessionCompactUsageEvent = SessionCompactUsageReport;
+export interface RunnerModelInvokeUsageEvent {
+  readonly kind: string;
+  readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly model?: string;
+  readonly outcome: ModelInvoked["outcome"];
+  readonly usage: NonNullable<ModelInvoked["usage"]>;
+}
+
+export interface RunnerSessionCompactUsageEvent {
+  readonly runtimeType: SessionCompact["runtime_type"];
+  readonly outcome: SessionCompacted["outcome"];
+  readonly model?: string;
+  readonly usage?: RunTokenCounts;
+  readonly usageEntries?: readonly SessionCompactedUsageEntry[];
+}
+
 export interface RunnerGatewayOptions {
-  readonly readPolicy?: ReadBackgroundPolicy;
   /**
    * Refuses Computers until openConnections: a new process opens its epoch
    * first, and the epoch records every Computer offline.

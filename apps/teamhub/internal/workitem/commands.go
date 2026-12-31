@@ -41,7 +41,7 @@ func (s *Service) UpdateForHuman(ctx context.Context, accountID, workItemID, key
 	}
 	operation := "update:" + workItemID
 	hash := requestHash(normalized)
-	command, err := s.beginItemCommand(ctx, accountID, workItemID, normalized.ParentWorkItemID != nil)
+	command, err := s.beginHumanItemCommand(ctx, accountID, workItemID)
 	if err != nil {
 		return Result[Item]{}, err
 	}
@@ -105,12 +105,8 @@ func (s *Service) UpdateForHuman(ctx context.Context, accountID, workItemID, key
 			}
 		}
 	}
-	if err := setLinks(ctx, command.queries, command.item, command.actor.ID, normalized.ParentWorkItemID, normalized.SessionRoomIDs); err != nil {
-		return Result[Item]{}, err
-	}
 	record, err := command.queries.UpdateWorkItemMetadata(ctx, store.UpdateWorkItemMetadataParams{
-		ProgressDelta: progressDelta(normalized.Progress),
-		Title:         title, Description: description, Priority: priority,
+		Title: title, Description: description, Priority: priority,
 		UpdatedByActorID: command.actor.ID, ID: workItemID, TenantID: command.item.TenantID,
 	})
 	if err != nil {
@@ -262,21 +258,11 @@ func (s *Service) SetArchivedForHuman(ctx context.Context, accountID, workItemID
 }
 
 func (s *Service) beginHumanItemCommand(ctx context.Context, accountID, workItemID string) (humanItemCommand, error) {
-	return s.beginItemCommand(ctx, accountID, workItemID, false)
-}
-
-func (s *Service) beginItemCommand(ctx context.Context, accountID, workItemID string, hierarchy bool) (humanItemCommand, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return humanItemCommand{}, err
 	}
 	queries := store.New(tx)
-	if hierarchy {
-		if err := queries.LockWorkItemHierarchy(ctx, store.LockWorkItemHierarchyParams{ItemID: workItemID, AccountID: accountID}); err != nil {
-			_ = tx.Rollback(ctx)
-			return humanItemCommand{}, err
-		}
-	}
 	item, err := queries.GetWorkItemForHumanForUpdate(ctx, store.GetWorkItemForHumanForUpdateParams{ID: workItemID, AccountID: accountID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = tx.Rollback(ctx)
@@ -295,7 +281,7 @@ func (s *Service) beginItemCommand(ctx context.Context, accountID, workItemID st
 }
 
 func itemCommandResult(ctx context.Context, queries *store.Queries, record store.WorkItem, actorID string) (Result[Item], error) {
-	items, err := humanItems(ctx, queries, []store.WorkItem{record}, actorID)
+	items, err := loadItems(ctx, queries, []store.WorkItem{record})
 	if err != nil {
 		return Result[Item]{}, err
 	}
@@ -306,10 +292,7 @@ func itemCommandResult(ctx context.Context, queries *store.Queries, record store
 }
 
 func normalizeUpdate(input UpdateInput) (UpdateInput, error) {
-	if input.Progress != "" && progressDelta(input.Progress) == 0 {
-		return UpdateInput{}, ErrInvalid
-	}
-	if input.ExpectedVersion < 1 || input.ParentWorkItemID == nil && input.SessionRoomIDs == nil && input.Progress == "" && input.Title == nil && input.Description == nil && input.ReferencedActorIDs == nil && input.Priority == nil {
+	if input.ExpectedVersion < 1 || input.Title == nil && input.Description == nil && input.ReferencedActorIDs == nil && input.Priority == nil {
 		return UpdateInput{}, ErrInvalid
 	}
 	if input.Title != nil {

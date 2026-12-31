@@ -9,13 +9,6 @@ WebSocket on the host's shared listener. Host rules live in
 
 ## Active Execution Context V0 Authority
 
-Side and Fork chats use their own Room Meta Contexts. A fresh Fork session
-loads the frozen quotes once without reading or resuming the origin. A failed
-start before native session materialization leaves the next input eligible
-to carry the snapshot. An explicit Steer can reach only its
-target Run. A recovered assignment has an uncertain outcome and must never
-be injected again automatically.
-
 Ordinary Room execution uses Local Run plus live-latest reads, without
 Invocation admission or exact Document input staging. Preserve the current
 orchestration and Human notification prompts. Dedicated delegated actions remain
@@ -307,11 +300,6 @@ request. The Live route must not retry it again, with or without tools.
   permanent teardowns also abort unused preparation activations stickily, while
   `suspendContext` uses non-sticky `abortUnusedPreparationActivation` so a later
   `resumeContext` on the same executor succeeds.
-- `codex_quota_recovery` negotiates structured subscription pauses. The
-  executor preserves provider timing and tool safety, omits raw detail, and
-  retries only the terminal write with a legacy classification on HTTP 400.
-  A `recovery-run-` continuation requires an existing session and must not
-  take the fresh-session recovery path.
 - `local_model_unavailable`, `model_gateway_unavailable`,
   `byok_authentication_failed`, and `runtime_failure_detail` in
   `runner.welcome`'s `service_features` go to every Computer that receives the

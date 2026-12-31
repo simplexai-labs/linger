@@ -104,10 +104,6 @@ JOIN external_connections c ON c.id=d.connection_id AND c.status='active'
   AND (sqlc.narg(connection_id)::text IS NULL OR c.id=sqlc.narg(connection_id)::text)
 WHERE registration.agent_type='anotherme' AND registration.status='active'
   AND NOT EXISTS (
-    SELECT 1 FROM configuration_imports i WHERE i.owner_id=registration.represented_human_actor_id
-      AND i.listener_provider=c.provider AND i.import_locked
-  )
-  AND NOT EXISTS (
     SELECT 1 FROM room_reminders r
     WHERE r.template_agent_actor_id=registration.actor_id
       AND r.template_routine_key=sqlc.arg(routine_key_prefix)::text || c.id

@@ -378,33 +378,6 @@ paths:
           $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
       security:
         - agentManagementBearer: []
-  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/processes:
-    parameters:
-      - $ref: "#/components/parameters/TenantId"
-      - $ref: "#/components/parameters/OwnerActorId"
-      - $ref: "#/components/parameters/ComputerId"
-    get:
-      operationId: readLocalComputerProcesses
-      summary: Read a process resource snapshot from one owned Computer.
-      responses:
-        "200":
-          description: Process metrics and active run references.
-          content:
-            application/json:
-              schema:
-                $ref: ../components/process-resources.yaml#/components/schemas/ComputerProcessSnapshot
-        "400":
-          $ref: ../components/common.yaml#/components/responses/BadRequest
-        "401":
-          $ref: ../components/common.yaml#/components/responses/Unauthenticated
-        "404":
-          $ref: ../components/common.yaml#/components/responses/NotFound
-        "502":
-          $ref: ../components/common.yaml#/components/responses/BadGateway
-        "503":
-          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
-      security:
-        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics:
     parameters:
       - $ref: "#/components/parameters/TenantId"
@@ -4309,7 +4282,6 @@ components:
         Candidate generation encountered a retryable infrastructure or provider
         failure. The code WIKI_COMPUTER_OFFLINE means the Wiki owner's Computer
         is offline; TeamHub waits for it without spending a refresh attempt.
-        WIKI_TASK_PAUSED defers dispatch without consuming a retry.
         The code WIKI_SERVICE_STOPPING means LLM Wiki stopped the generation
         because its process is restarting; TeamHub runs it again shortly,
         also without spending an attempt. The code WIKI_RUNTIME_UNAVAILABLE

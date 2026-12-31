@@ -29,14 +29,7 @@ import {
 import { RoutineTimeField } from "./routine-time-field";
 import { routinesMessages as m } from "./routines.messages";
 
-type When =
-  | "tomorrow"
-  | "date"
-  | "daily"
-  | "weekdays"
-  | "weekly"
-  | "hours"
-  | "minutes";
+type When = "tomorrow" | "date" | "daily" | "weekdays" | "weekly" | "hours";
 
 const WHENS: [When, Message<string>][] = [
   ["tomorrow", m.whenTomorrow],
@@ -45,7 +38,6 @@ const WHENS: [When, Message<string>][] = [
   ["weekdays", m.whenWeekdays],
   ["weekly", m.whenWeekly],
   ["hours", m.whenHours],
-  ["minutes", m.whenMinutes],
 ];
 const MON_FRI = WEEKDAYS.slice(0, 5);
 const QUICK_HOURS = [8, 9, 12, 18];
@@ -61,7 +53,6 @@ function localDay(offset = 0) {
 function whenOf(draft: RoutineDraft, pickDate: boolean): When {
   if (draft.kind === "once") return pickDate ? "date" : "tomorrow";
   if (draft.kind === "every_n_hours") return "hours";
-  if (draft.kind === "every_n_minutes") return "minutes";
   if (draft.kind === "daily") return "daily";
   return draft.weekdays.length === 5 &&
     MON_FRI.every((day) => draft.weekdays.includes(day))
@@ -83,7 +74,7 @@ function routineName(draft: RoutineDraft) {
 }
 
 /** Deletes a scheduled Routine at its current revision. */
-function deleteRoomRoutine(
+export function deleteRoomRoutine(
   client: TeamHubClient,
   routine: Pick<TeamHubScheduledRoutine, "id" | "revision">,
 ) {
@@ -364,7 +355,6 @@ function WhenEditor({
         kind: "once",
         runAt: `${next === "tomorrow" ? localDay(1) : day}T${draft.time}`,
       });
-    else if (next === "minutes") update({ kind: "every_n_minutes" });
     else if (next === "daily") update({ kind: "daily" });
     else if (next === "weekdays")
       update({ kind: "weekly", weekdays: [...MON_FRI] });
@@ -424,23 +414,7 @@ function WhenEditor({
           ))}
         </fieldset>
       ) : null}
-      {draft.kind === "every_n_minutes" ? (
-        <label className="flex items-center gap-3 text-sm">
-          {t(m.intervalMinutes)}
-          <input
-            className="ui-field-control h-9 w-28"
-            type="number"
-            min={10}
-            max={10080}
-            step={10}
-            required
-            value={draft.intervalMinutes || ""}
-            onChange={(event) =>
-              update({ intervalMinutes: Number(event.target.value) })
-            }
-          />
-        </label>
-      ) : draft.kind === "every_n_hours" ? (
+      {draft.kind === "every_n_hours" ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-xs text-muted-foreground">
             {t(m.every)}

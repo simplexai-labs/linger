@@ -110,15 +110,15 @@ func SweepInstallListener(ctx context.Context, pool *pgxpool.Pool, row store.Lis
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
-	if IsListenerAlreadyInstalled(err) {
+	if isListenerAlreadyInstalled(err) {
 		return nil
 	}
 	return err
 }
 
-// IsListenerAlreadyInstalled reports a conflict on the Routine template origin:
+// isListenerAlreadyInstalled reports a conflict on the Routine template origin:
 // another transaction installed the same listener first.
-func IsListenerAlreadyInstalled(err error) bool {
+func isListenerAlreadyInstalled(err error) bool {
 	var postgresError *pgconn.PgError
 	return errors.As(err, &postgresError) && postgresError.Code == "23505" && postgresError.ConstraintName == "room_reminders_template_origin_unique"
 }
@@ -131,15 +131,12 @@ func InstallListenerTx(ctx context.Context, tx pgx.Tx, queries *store.Queries, t
 	if !ok {
 		return nil
 	}
-	// A sweep may have selected this connection before the import committed.
-	if err := queries.AcquireAdvisoryTransactionLock(ctx, "configuration:"+humanID); err != nil {
-		return err
+	specs := make([]reminder.ListenerSpec, len(app.specs))
+	for i, spec := range app.specs {
+		spec.Account, spec.PollIntervalSeconds = connectionID, listenerPollSeconds
+		specs[i] = spec
 	}
-	locked, err := queries.HasLockedListener(ctx, store.HasLockedListenerParams{OwnerID: humanID, ListenerProvider: pgtype.Text{String: provider, Valid: true}})
-	if err != nil || locked {
-		return err
-	}
-	trigger, err := ListenerTrigger(provider, connectionID)
+	trigger, err := json.Marshal(specs)
 	if err != nil {
 		return err
 	}
@@ -285,18 +282,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-// ListenerTrigger binds the built-in provider declaration to a local connection.
-func ListenerTrigger(provider, connectionID string) (json.RawMessage, error) {
-	app, ok := listenerApps[provider]
-	if !ok {
-		return nil, reminder.ErrInvalid
-	}
-	specs := make([]reminder.ListenerSpec, len(app.specs))
-	for i, spec := range app.specs {
-		spec.Account, spec.PollIntervalSeconds = connectionID, listenerPollSeconds
-		specs[i] = spec
-	}
-	return json.Marshal(specs)
 }

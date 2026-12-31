@@ -35,7 +35,6 @@ import {
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_SELF_HOSTED_COMPUTER_VERSION,
-  FIRST_PROCESS_RESOURCES_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION,
@@ -560,12 +559,6 @@ export class RunnerConnections {
               "local_models",
               ...(isComputerVersionAtLeast(
                 connection.hello.daemon_version,
-                FIRST_PROCESS_RESOURCES_COMPUTER_VERSION,
-              )
-                ? (["process_resources"] as const)
-                : []),
-              ...(isComputerVersionAtLeast(
-                connection.hello.daemon_version,
                 FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
               )
                 ? (["byok_endpoint"] as const)
@@ -619,7 +612,6 @@ export class RunnerConnections {
               "local_model_unavailable",
               "model_gateway_unavailable",
               "byok_authentication_failed",
-              "codex_quota_recovery",
               "local_models_external_holders",
               "local_models_storage",
               "runtime_failure_detail",

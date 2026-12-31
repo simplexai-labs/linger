@@ -134,29 +134,19 @@ func (l *runStatusLog) publishWithTaskOrigins(ctx context.Context, queries *stor
 		}
 		l.run.Replied = run.Replied
 	}
-	status := RoomRunStatus(RoomRunStatusFields{
-		RunID: run.RunID, RoomID: run.StatusRoomID, RunStatus: run.Status, Replied: run.Replied,
-		AgentActorID: run.AgentActorID, AgentKind: run.AgentKind, AgentDisplayName: run.AgentDisplayName,
-		EventOrdinal: run.EventOrdinal, StopReason: run.StopReason,
-		VisibilityKind: run.VisibilityKind, QueueAhead: OptionalQueueAhead(run.QueueAhead), VisibilityTitle: run.VisibilityTitle,
-		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
-	})
-	if run.Status == "running" && !run.TaskID.Valid {
-		capabilities, err := RoomSteering(ctx, queries, run.StatusRoomID)
-		if err != nil {
-			return err
-		}
-		if capability, ok := capabilities[run.RunID]; ok {
-			status.Steering = &capability
-		}
-	}
 	_, err = roomevent.Append(ctx, queries, roomevent.Input{
 		TenantID: run.TenantID, RoomID: run.StatusRoomID, EventType: "agent_run.status_changed",
 		ActorID: run.AgentActorID, ResourceID: run.RunID,
 		Payload: struct {
 			Kind string                `json:"kind"`
 			Run  httpapi.RoomRunStatus `json:"run"`
-		}{Kind: "agent_run.status_changed", Run: status},
+		}{Kind: "agent_run.status_changed", Run: RoomRunStatus(RoomRunStatusFields{
+			RunID: run.RunID, RoomID: run.StatusRoomID, RunStatus: run.Status, Replied: run.Replied,
+			AgentActorID: run.AgentActorID, AgentKind: run.AgentKind, AgentDisplayName: run.AgentDisplayName,
+			EventOrdinal: run.EventOrdinal, StopReason: run.StopReason,
+			VisibilityKind: run.VisibilityKind, QueueAhead: OptionalQueueAhead(run.QueueAhead), VisibilityTitle: run.VisibilityTitle,
+			CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+		})},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

@@ -73,9 +73,6 @@ func (s *Service) runGeneration(ctx context.Context, generationID string, attemp
 	if err != nil || !ok {
 		return err
 	}
-	if err := jobs.CheckBackgroundTask(ctx, s.pool, generation.TenantID, generation.OwnerActorID, "personal_insight"); err != nil {
-		return err
-	}
 	evidence, err := buildEvidence(generation.ID, generation.OwnerActorID, generation.documents)
 	if err != nil {
 		return s.finishFailure(ctx, generation, "INVALID_EVIDENCE", attempt)
@@ -86,9 +83,6 @@ func (s *Service) runGeneration(ctx context.Context, generationID string, attemp
 	if s.generator == nil {
 		return s.finishFailure(ctx, generation, "GENERATOR_UNAVAILABLE", attempt)
 	}
-	if err := jobs.CheckBackgroundTask(ctx, s.pool, generation.TenantID, generation.OwnerActorID, "personal_insight"); err != nil {
-		return err
-	}
 	result, err := s.generator.GenerateEvidence(ctx, generation.TenantID, generation.OwnerActorID, evidence)
 	if errors.Is(err, roomagent.ErrModelCallComputerOffline) {
 		return s.waitForModel(ctx, generation, queuedAt, "COMPUTER_OFFLINE")
@@ -96,9 +90,6 @@ func (s *Service) runGeneration(ctx context.Context, generationID string, attemp
 	// The call runs on in the Agent Service; the next attempt joins it or
 	// receives its result.
 	if errors.Is(err, roomagent.ErrModelCallPending) {
-		if err := jobs.CheckBackgroundTask(ctx, s.pool, generation.TenantID, generation.OwnerActorID, "personal_insight"); err != nil {
-			return err
-		}
 		return s.waitForModel(ctx, generation, queuedAt, "MODEL_CALL_PENDING")
 	}
 	if err != nil {

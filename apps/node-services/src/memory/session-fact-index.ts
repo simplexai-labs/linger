@@ -21,11 +21,7 @@ import {
   type FactBatchWindow,
   type FactWindow,
 } from "./session-fact-extraction.js";
-import {
-  isComputerOffline,
-  ModelCallError,
-  BackgroundPausedError,
-} from "../runtime-model-call.js";
+import { isComputerOffline, ModelCallError } from "../runtime-model-call.js";
 import { memoryDatabase } from "./database.js";
 import { localDateWindow } from "./date.js";
 import { memoryLogger } from "./run-telemetry.js";
@@ -469,7 +465,6 @@ export class SessionFactIndex {
           { tenantId, ownerActorId },
         );
       } catch (error) {
-        if (error instanceof BackgroundPausedError) return;
         // Not recorded as done, so the next sync retries the windows.
         result.failed += batch.length;
         offline ||= isComputerOffline(error);

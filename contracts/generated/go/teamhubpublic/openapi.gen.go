@@ -38,7 +38,6 @@ func (e ActorKind) Valid() bool {
 // Defines values for AgentChangeConfirmationChangeField.
 const (
 	AgentChangeConfirmationFieldDescription AgentChangeConfirmationChangeField = "description"
-	AgentChangeConfirmationFieldModels      AgentChangeConfirmationChangeField = "models"
 	AgentChangeConfirmationFieldName        AgentChangeConfirmationChangeField = "name"
 	AgentChangeConfirmationFieldPrompt      AgentChangeConfirmationChangeField = "prompt"
 )
@@ -47,8 +46,6 @@ const (
 func (e AgentChangeConfirmationChangeField) Valid() bool {
 	switch e {
 	case AgentChangeConfirmationFieldDescription:
-		return true
-	case AgentChangeConfirmationFieldModels:
 		return true
 	case AgentChangeConfirmationFieldName:
 		return true
@@ -71,24 +68,6 @@ func (e AgentChangeDecisionViewAction) Valid() bool {
 	case AgentChangeConfirmationActionCreate:
 		return true
 	case AgentChangeConfirmationActionUpdate:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for AgentChatKind.
-const (
-	Fork AgentChatKind = "fork"
-	Side AgentChatKind = "side"
-)
-
-// Valid indicates whether the value is a known member of the AgentChatKind enum.
-func (e AgentChatKind) Valid() bool {
-	switch e {
-	case Fork:
-		return true
-	case Side:
 		return true
 	default:
 		return false
@@ -229,7 +208,6 @@ const (
 	AgentRuntimeExecutionFailureCodeModelUnavailable         AgentRuntimeExecutionFailureCode = "model_unavailable"
 	AgentRuntimeExecutionFailureCodeNetworkError             AgentRuntimeExecutionFailureCode = "network_error"
 	AgentRuntimeExecutionFailureCodeProtocolIncompatible     AgentRuntimeExecutionFailureCode = "protocol_incompatible"
-	AgentRuntimeExecutionFailureCodeQuotaExhausted           AgentRuntimeExecutionFailureCode = "quota_exhausted"
 	AgentRuntimeExecutionFailureCodeRateLimited              AgentRuntimeExecutionFailureCode = "rate_limited"
 	AgentRuntimeExecutionFailureCodeReplyNotSent             AgentRuntimeExecutionFailureCode = "reply_not_sent"
 	AgentRuntimeExecutionFailureCodeReplyUndelivered         AgentRuntimeExecutionFailureCode = "reply_undelivered"
@@ -237,7 +215,6 @@ const (
 	AgentRuntimeExecutionFailureCodeSessionNotFound          AgentRuntimeExecutionFailureCode = "session_not_found"
 	AgentRuntimeExecutionFailureCodeTimeout                  AgentRuntimeExecutionFailureCode = "timeout"
 	AgentRuntimeExecutionFailureCodeUnclassified             AgentRuntimeExecutionFailureCode = "unclassified"
-	AgentRuntimeExecutionFailureCodeUnknown                  AgentRuntimeExecutionFailureCode = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the AgentRuntimeExecutionFailureCode enum.
@@ -273,8 +250,6 @@ func (e AgentRuntimeExecutionFailureCode) Valid() bool {
 		return true
 	case AgentRuntimeExecutionFailureCodeProtocolIncompatible:
 		return true
-	case AgentRuntimeExecutionFailureCodeQuotaExhausted:
-		return true
 	case AgentRuntimeExecutionFailureCodeRateLimited:
 		return true
 	case AgentRuntimeExecutionFailureCodeReplyNotSent:
@@ -288,8 +263,6 @@ func (e AgentRuntimeExecutionFailureCode) Valid() bool {
 	case AgentRuntimeExecutionFailureCodeTimeout:
 		return true
 	case AgentRuntimeExecutionFailureCodeUnclassified:
-		return true
-	case AgentRuntimeExecutionFailureCodeUnknown:
 		return true
 	default:
 		return false
@@ -515,159 +488,6 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	case NoReadyRuntimeWithModels:
 		return true
 	case NoWritableWorkspaceGrant:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for AutomationAction.
-const (
-	Deliver       AutomationAction = "deliver"
-	EvaluateEvent AutomationAction = "evaluate_event"
-	Poll          AutomationAction = "poll"
-)
-
-// Valid indicates whether the value is a known member of the AutomationAction enum.
-func (e AutomationAction) Valid() bool {
-	switch e {
-	case Deliver:
-		return true
-	case EvaluateEvent:
-		return true
-	case Poll:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for AutomationConnectionHealth.
-const (
-	AutomationConnectionHealthConnected    AutomationConnectionHealth = "connected"
-	AutomationConnectionHealthDegraded     AutomationConnectionHealth = "degraded"
-	AutomationConnectionHealthDisconnected AutomationConnectionHealth = "disconnected"
-)
-
-// Valid indicates whether the value is a known member of the AutomationConnectionHealth enum.
-func (e AutomationConnectionHealth) Valid() bool {
-	switch e {
-	case AutomationConnectionHealthConnected:
-		return true
-	case AutomationConnectionHealthDegraded:
-		return true
-	case AutomationConnectionHealthDisconnected:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for AutomationLastOutcome.
-const (
-	AutomationLastOutcomeFailed    AutomationLastOutcome = "failed"
-	AutomationLastOutcomeNever     AutomationLastOutcome = "never"
-	AutomationLastOutcomeSkipped   AutomationLastOutcome = "skipped"
-	AutomationLastOutcomeSucceeded AutomationLastOutcome = "succeeded"
-)
-
-// Valid indicates whether the value is a known member of the AutomationLastOutcome enum.
-func (e AutomationLastOutcome) Valid() bool {
-	switch e {
-	case AutomationLastOutcomeFailed:
-		return true
-	case AutomationLastOutcomeNever:
-		return true
-	case AutomationLastOutcomeSkipped:
-		return true
-	case AutomationLastOutcomeSucceeded:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for AutomationTier.
-const (
-	P0 AutomationTier = "P0"
-	P1 AutomationTier = "P1"
-	P2 AutomationTier = "P2"
-)
-
-// Valid indicates whether the value is a known member of the AutomationTier enum.
-func (e AutomationTier) Valid() bool {
-	switch e {
-	case P0:
-		return true
-	case P1:
-		return true
-	case P2:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for BackgroundModelSource.
-const (
-	BackgroundModelSourceAgentBinding        BackgroundModelSource = "agent_binding"
-	BackgroundModelSourceAnotherMe           BackgroundModelSource = "another_me"
-	BackgroundModelSourceNativeSessionLocked BackgroundModelSource = "native_session_locked"
-	BackgroundModelSourceOverride            BackgroundModelSource = "override"
-)
-
-// Valid indicates whether the value is a known member of the BackgroundModelSource enum.
-func (e BackgroundModelSource) Valid() bool {
-	switch e {
-	case BackgroundModelSourceAgentBinding:
-		return true
-	case BackgroundModelSourceAnotherMe:
-		return true
-	case BackgroundModelSourceNativeSessionLocked:
-		return true
-	case BackgroundModelSourceOverride:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for BackgroundTaskKind.
-const (
-	BackgroundTaskKindAgentMemory           BackgroundTaskKind = "agent_memory"
-	BackgroundTaskKindContextCompaction     BackgroundTaskKind = "context_compaction"
-	BackgroundTaskKindMemoryDailyWeekly     BackgroundTaskKind = "memory_daily_weekly"
-	BackgroundTaskKindPersonalInsight       BackgroundTaskKind = "personal_insight"
-	BackgroundTaskKindPersonalProfile       BackgroundTaskKind = "personal_profile"
-	BackgroundTaskKindProactiveDreaming     BackgroundTaskKind = "proactive_dreaming"
-	BackgroundTaskKindSessionFactExtraction BackgroundTaskKind = "session_fact_extraction"
-	BackgroundTaskKindTrackingItems         BackgroundTaskKind = "tracking_items"
-	BackgroundTaskKindVoiceLiveSummary      BackgroundTaskKind = "voice_live_summary"
-	BackgroundTaskKindWiki                  BackgroundTaskKind = "wiki"
-)
-
-// Valid indicates whether the value is a known member of the BackgroundTaskKind enum.
-func (e BackgroundTaskKind) Valid() bool {
-	switch e {
-	case BackgroundTaskKindAgentMemory:
-		return true
-	case BackgroundTaskKindContextCompaction:
-		return true
-	case BackgroundTaskKindMemoryDailyWeekly:
-		return true
-	case BackgroundTaskKindPersonalInsight:
-		return true
-	case BackgroundTaskKindPersonalProfile:
-		return true
-	case BackgroundTaskKindProactiveDreaming:
-		return true
-	case BackgroundTaskKindSessionFactExtraction:
-		return true
-	case BackgroundTaskKindTrackingItems:
-		return true
-	case BackgroundTaskKindVoiceLiveSummary:
-		return true
-	case BackgroundTaskKindWiki:
 		return true
 	default:
 		return false
@@ -1028,54 +848,6 @@ func (e CaptureSessionChangedPayloadStatus) Valid() bool {
 	}
 }
 
-// Defines values for CodexRecoveryAccountSwitch.
-const (
-	CodexRecoveryAccountSwitchUnsupported CodexRecoveryAccountSwitch = "unsupported"
-)
-
-// Valid indicates whether the value is a known member of the CodexRecoveryAccountSwitch enum.
-func (e CodexRecoveryAccountSwitch) Valid() bool {
-	switch e {
-	case CodexRecoveryAccountSwitchUnsupported:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for CodexRecoveryRecoveryGuidance.
-const (
-	CheckCodexLogin CodexRecoveryRecoveryGuidance = "check_codex_login"
-)
-
-// Valid indicates whether the value is a known member of the CodexRecoveryRecoveryGuidance enum.
-func (e CodexRecoveryRecoveryGuidance) Valid() bool {
-	switch e {
-	case CheckCodexLogin:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for CodexRecoverySafety.
-const (
-	ExecutionOutcomeUnknown CodexRecoverySafety = "execution_outcome_unknown"
-	ReviewRequired          CodexRecoverySafety = "review_required"
-)
-
-// Valid indicates whether the value is a known member of the CodexRecoverySafety enum.
-func (e CodexRecoverySafety) Valid() bool {
-	switch e {
-	case ExecutionOutcomeUnknown:
-		return true
-	case ReviewRequired:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ComputerPermissionActionAction.
 const (
 	ComputerPermissionActionOpenSettings ComputerPermissionActionAction = "open_settings"
@@ -1208,54 +980,6 @@ func (e ComputerPermissionSubject) Valid() bool {
 	case ComputerPermissionSubjectComputerUse:
 		return true
 	case ComputerPermissionSubjectLinger:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ComputerProcessCategory.
-const (
-	ComputerProcessCategoryAttributed ComputerProcessCategory = "attributed"
-	ComputerProcessCategoryExternal   ComputerProcessCategory = "external"
-	ComputerProcessCategoryShared     ComputerProcessCategory = "shared"
-	ComputerProcessCategoryUnknown    ComputerProcessCategory = "unknown"
-)
-
-// Valid indicates whether the value is a known member of the ComputerProcessCategory enum.
-func (e ComputerProcessCategory) Valid() bool {
-	switch e {
-	case ComputerProcessCategoryAttributed:
-		return true
-	case ComputerProcessCategoryExternal:
-		return true
-	case ComputerProcessCategoryShared:
-		return true
-	case ComputerProcessCategoryUnknown:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ComputerProcessReason.
-const (
-	FirstSample       ComputerProcessReason = "first_sample"
-	GenerationChanged ComputerProcessReason = "generation_changed"
-	PartialFailure    ComputerProcessReason = "partial_failure"
-	PermissionDenied  ComputerProcessReason = "permission_denied"
-)
-
-// Valid indicates whether the value is a known member of the ComputerProcessReason enum.
-func (e ComputerProcessReason) Valid() bool {
-	switch e {
-	case FirstSample:
-		return true
-	case GenerationChanged:
-		return true
-	case PartialFailure:
-		return true
-	case PermissionDenied:
 		return true
 	default:
 		return false
@@ -2293,19 +2017,19 @@ func (e ExternalConnectionStatus) Valid() bool {
 
 // Defines values for ExternalConnectionWritePolicy.
 const (
-	ExternalConnectionWritePolicyAlwaysAllow ExternalConnectionWritePolicy = "always_allow"
-	ExternalConnectionWritePolicyAlwaysAsk   ExternalConnectionWritePolicy = "always_ask"
-	ExternalConnectionWritePolicyAuto        ExternalConnectionWritePolicy = "auto"
+	AlwaysAllow ExternalConnectionWritePolicy = "always_allow"
+	AlwaysAsk   ExternalConnectionWritePolicy = "always_ask"
+	Auto        ExternalConnectionWritePolicy = "auto"
 )
 
 // Valid indicates whether the value is a known member of the ExternalConnectionWritePolicy enum.
 func (e ExternalConnectionWritePolicy) Valid() bool {
 	switch e {
-	case ExternalConnectionWritePolicyAlwaysAllow:
+	case AlwaysAllow:
 		return true
-	case ExternalConnectionWritePolicyAlwaysAsk:
+	case AlwaysAsk:
 		return true
-	case ExternalConnectionWritePolicyAuto:
+	case Auto:
 		return true
 	default:
 		return false
@@ -2630,30 +2354,6 @@ func (e LiveViewportSource) Valid() bool {
 	case LiveViewportSourceDesktopWindow:
 		return true
 	case LiveViewportSourceUserChrome:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LiveWorkCategory.
-const (
-	LiveWorkCategoryFailed  LiveWorkCategory = "failed"
-	LiveWorkCategoryQueued  LiveWorkCategory = "queued"
-	LiveWorkCategoryRunning LiveWorkCategory = "running"
-	LiveWorkCategoryWaiting LiveWorkCategory = "waiting"
-)
-
-// Valid indicates whether the value is a known member of the LiveWorkCategory enum.
-func (e LiveWorkCategory) Valid() bool {
-	switch e {
-	case LiveWorkCategoryFailed:
-		return true
-	case LiveWorkCategoryQueued:
-		return true
-	case LiveWorkCategoryRunning:
-		return true
-	case LiveWorkCategoryWaiting:
 		return true
 	default:
 		return false
@@ -5531,69 +5231,6 @@ func (e MessageActivityRedactedFieldReason) Valid() bool {
 	}
 }
 
-// Defines values for MessageCreateRequestDeliveryMode.
-const (
-	MessageCreateRequestDeliveryModeAuto  MessageCreateRequestDeliveryMode = "auto"
-	MessageCreateRequestDeliveryModeQueue MessageCreateRequestDeliveryMode = "queue"
-	MessageCreateRequestDeliveryModeSteer MessageCreateRequestDeliveryMode = "steer"
-)
-
-// Valid indicates whether the value is a known member of the MessageCreateRequestDeliveryMode enum.
-func (e MessageCreateRequestDeliveryMode) Valid() bool {
-	switch e {
-	case MessageCreateRequestDeliveryModeAuto:
-		return true
-	case MessageCreateRequestDeliveryModeQueue:
-		return true
-	case MessageCreateRequestDeliveryModeSteer:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for MessageDeliveryMode.
-const (
-	Queue MessageDeliveryMode = "queue"
-	Steer MessageDeliveryMode = "steer"
-)
-
-// Valid indicates whether the value is a known member of the MessageDeliveryMode enum.
-func (e MessageDeliveryMode) Valid() bool {
-	switch e {
-	case Queue:
-		return true
-	case Steer:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for MessageDeliveryStatus.
-const (
-	MessageDeliveryStatusApplied   MessageDeliveryStatus = "applied"
-	MessageDeliveryStatusQueued    MessageDeliveryStatus = "queued"
-	MessageDeliveryStatusSteering  MessageDeliveryStatus = "steering"
-	MessageDeliveryStatusUncertain MessageDeliveryStatus = "uncertain"
-)
-
-// Valid indicates whether the value is a known member of the MessageDeliveryStatus enum.
-func (e MessageDeliveryStatus) Valid() bool {
-	switch e {
-	case MessageDeliveryStatusApplied:
-		return true
-	case MessageDeliveryStatusQueued:
-		return true
-	case MessageDeliveryStatusSteering:
-		return true
-	case MessageDeliveryStatusUncertain:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for MessageForwardTargetKind.
 const (
 	MessageForwardTargetKindAgent MessageForwardTargetKind = "agent"
@@ -5750,90 +5387,6 @@ func (e ModelSourceRuntime) Valid() bool {
 	case ModelSourceRuntimeCodex:
 		return true
 	case ModelSourceRuntimePi:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ModelSwitchItemReason.
-const (
-	SwitchActiveWork           ModelSwitchItemReason = "active_work"
-	SwitchAlreadySet           ModelSwitchItemReason = "already_set"
-	SwitchEligible             ModelSwitchItemReason = "eligible"
-	SwitchMissing              ModelSwitchItemReason = "inaccessible"
-	SwitchModelUnavailable     ModelSwitchItemReason = "model_unavailable"
-	SwitchPlacementUnavailable ModelSwitchItemReason = "placement_unavailable"
-	SwitchRevisionMismatch     ModelSwitchItemReason = "revision_mismatch"
-	SwitchSponsorRequired      ModelSwitchItemReason = "sponsor_required"
-	SwitchTransientFailure     ModelSwitchItemReason = "transient_failure"
-	SwitchUnsupportedEffort    ModelSwitchItemReason = "unsupported_effort"
-	SwitchUpdated              ModelSwitchItemReason = "updated"
-)
-
-// Valid indicates whether the value is a known member of the ModelSwitchItemReason enum.
-func (e ModelSwitchItemReason) Valid() bool {
-	switch e {
-	case SwitchActiveWork:
-		return true
-	case SwitchAlreadySet:
-		return true
-	case SwitchEligible:
-		return true
-	case SwitchMissing:
-		return true
-	case SwitchModelUnavailable:
-		return true
-	case SwitchPlacementUnavailable:
-		return true
-	case SwitchRevisionMismatch:
-		return true
-	case SwitchSponsorRequired:
-		return true
-	case SwitchTransientFailure:
-		return true
-	case SwitchUnsupportedEffort:
-		return true
-	case SwitchUpdated:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ModelSwitchItemStatus.
-const (
-	SwitchApplied      ModelSwitchItemStatus = "applied"
-	SwitchBusy         ModelSwitchItemStatus = "busy"
-	SwitchConflict     ModelSwitchItemStatus = "conflict"
-	SwitchFailed       ModelSwitchItemStatus = "failed"
-	SwitchInaccessible ModelSwitchItemStatus = "not_found_or_inaccessible"
-	SwitchIncompatible ModelSwitchItemStatus = "incompatible"
-	SwitchReady        ModelSwitchItemStatus = "ready"
-	SwitchUnauthorized ModelSwitchItemStatus = "unauthorized"
-	SwitchUnchanged    ModelSwitchItemStatus = "unchanged"
-)
-
-// Valid indicates whether the value is a known member of the ModelSwitchItemStatus enum.
-func (e ModelSwitchItemStatus) Valid() bool {
-	switch e {
-	case SwitchApplied:
-		return true
-	case SwitchBusy:
-		return true
-	case SwitchConflict:
-		return true
-	case SwitchFailed:
-		return true
-	case SwitchInaccessible:
-		return true
-	case SwitchIncompatible:
-		return true
-	case SwitchReady:
-		return true
-	case SwitchUnauthorized:
-		return true
-	case SwitchUnchanged:
 		return true
 	default:
 		return false
@@ -6617,60 +6170,6 @@ func (e RoomRunCancelResultStatus) Valid() bool {
 	}
 }
 
-// Defines values for RoomRunRecoveryReason.
-const (
-	QuotaExhausted RoomRunRecoveryReason = "quota_exhausted"
-)
-
-// Valid indicates whether the value is a known member of the RoomRunRecoveryReason enum.
-func (e RoomRunRecoveryReason) Valid() bool {
-	switch e {
-	case QuotaExhausted:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomRunRecoveryState.
-const (
-	RoomRunRecoveryStatePaused  RoomRunRecoveryState = "paused"
-	RoomRunRecoveryStateResumed RoomRunRecoveryState = "resumed"
-	RoomRunRecoveryStateStopped RoomRunRecoveryState = "stopped"
-)
-
-// Valid indicates whether the value is a known member of the RoomRunRecoveryState enum.
-func (e RoomRunRecoveryState) Valid() bool {
-	switch e {
-	case RoomRunRecoveryStatePaused:
-		return true
-	case RoomRunRecoveryStateResumed:
-		return true
-	case RoomRunRecoveryStateStopped:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomRunRecoveryActionAction.
-const (
-	Resume RoomRunRecoveryActionAction = "resume"
-	Stop   RoomRunRecoveryActionAction = "stop"
-)
-
-// Valid indicates whether the value is a known member of the RoomRunRecoveryActionAction enum.
-func (e RoomRunRecoveryActionAction) Valid() bool {
-	switch e {
-	case Resume:
-		return true
-	case Stop:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for RoomRunRedeliverResultStatus.
 const (
 	NothingToRedeliver RoomRunRedeliverResultStatus = "nothing_to_redeliver"
@@ -7253,33 +6752,6 @@ func (e TenantAgentAvailabilityStatus) Valid() bool {
 	}
 }
 
-// Defines values for TurnSteeringMode.
-const (
-	BackgroundWake   TurnSteeringMode = "background_wake"
-	Immediate        TurnSteeringMode = "immediate"
-	NextToolBoundary TurnSteeringMode = "next_tool_boundary"
-	ToolBoundary     TurnSteeringMode = "tool_boundary"
-	Unavailable      TurnSteeringMode = "unavailable"
-)
-
-// Valid indicates whether the value is a known member of the TurnSteeringMode enum.
-func (e TurnSteeringMode) Valid() bool {
-	switch e {
-	case BackgroundWake:
-		return true
-	case Immediate:
-		return true
-	case NextToolBoundary:
-		return true
-	case ToolBoundary:
-		return true
-	case Unavailable:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for UnifiedDocumentFromBindingKind.
 const (
 	UnifiedDocumentFromBindingKindRoom       UnifiedDocumentFromBindingKind = "room"
@@ -7306,16 +6778,16 @@ func (e UnifiedDocumentFromBindingKind) Valid() bool {
 
 // Defines values for UnifiedDocumentStatus.
 const (
-	Active  UnifiedDocumentStatus = "active"
-	Trashed UnifiedDocumentStatus = "trashed"
+	UnifiedDocumentStatusActive  UnifiedDocumentStatus = "active"
+	UnifiedDocumentStatusTrashed UnifiedDocumentStatus = "trashed"
 )
 
 // Valid indicates whether the value is a known member of the UnifiedDocumentStatus enum.
 func (e UnifiedDocumentStatus) Valid() bool {
 	switch e {
-	case Active:
+	case UnifiedDocumentStatusActive:
 		return true
-	case Trashed:
+	case UnifiedDocumentStatusTrashed:
 		return true
 	default:
 		return false
@@ -7337,48 +6809,6 @@ func (e UrlPreviewFramingFraming) Valid() bool {
 	case UrlPreviewFramingFramingRefused:
 		return true
 	case UrlPreviewFramingFramingUnknown:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for UsageClass.
-const (
-	UsageBackground   UsageClass = "background"
-	UsageForeground   UsageClass = "foreground"
-	UsageUnclassified UsageClass = "unclassified"
-)
-
-// Valid indicates whether the value is a known member of the UsageClass enum.
-func (e UsageClass) Valid() bool {
-	switch e {
-	case UsageBackground:
-		return true
-	case UsageForeground:
-		return true
-	case UsageUnclassified:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for UsageEventMeasurement.
-const (
-	Estimated UsageEventMeasurement = "estimated"
-	Measured  UsageEventMeasurement = "measured"
-	Unknown   UsageEventMeasurement = "unknown"
-)
-
-// Valid indicates whether the value is a known member of the UsageEventMeasurement enum.
-func (e UsageEventMeasurement) Valid() bool {
-	switch e {
-	case Estimated:
-		return true
-	case Measured:
-		return true
-	case Unknown:
 		return true
 	default:
 		return false
@@ -8248,22 +7678,22 @@ func (e WorkItemPriority) Valid() bool {
 
 // Defines values for WorkItemResolution.
 const (
-	Completed  WorkItemResolution = "completed"
-	Duplicate  WorkItemResolution = "duplicate"
-	Failed     WorkItemResolution = "failed"
-	NotPlanned WorkItemResolution = "not_planned"
+	WorkItemResolutionCompleted  WorkItemResolution = "completed"
+	WorkItemResolutionDuplicate  WorkItemResolution = "duplicate"
+	WorkItemResolutionFailed     WorkItemResolution = "failed"
+	WorkItemResolutionNotPlanned WorkItemResolution = "not_planned"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemResolution enum.
 func (e WorkItemResolution) Valid() bool {
 	switch e {
-	case Completed:
+	case WorkItemResolutionCompleted:
 		return true
-	case Duplicate:
+	case WorkItemResolutionDuplicate:
 		return true
-	case Failed:
+	case WorkItemResolutionFailed:
 		return true
-	case NotPlanned:
+	case WorkItemResolutionNotPlanned:
 		return true
 	default:
 		return false
@@ -8333,45 +7763,27 @@ func (e WorkItemTaskExecutionSummaryDesiredControl) Valid() bool {
 	}
 }
 
-// Defines values for WorkItemUpdateRequestProgress.
-const (
-	DeliverableAccepted WorkItemUpdateRequestProgress = "deliverable_accepted"
-	Submitted           WorkItemUpdateRequestProgress = "submitted"
-)
-
-// Valid indicates whether the value is a known member of the WorkItemUpdateRequestProgress enum.
-func (e WorkItemUpdateRequestProgress) Valid() bool {
-	switch e {
-	case DeliverableAccepted:
-		return true
-	case Submitted:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ListLibraryDocumentsParamsView.
 const (
-	Owned     ListLibraryDocumentsParamsView = "owned"
-	Recent    ListLibraryDocumentsParamsView = "recent"
-	Shareable ListLibraryDocumentsParamsView = "shareable"
-	Shared    ListLibraryDocumentsParamsView = "shared"
-	Unfiled   ListLibraryDocumentsParamsView = "unfiled"
+	ListLibraryDocumentsParamsViewOwned     ListLibraryDocumentsParamsView = "owned"
+	ListLibraryDocumentsParamsViewRecent    ListLibraryDocumentsParamsView = "recent"
+	ListLibraryDocumentsParamsViewShareable ListLibraryDocumentsParamsView = "shareable"
+	ListLibraryDocumentsParamsViewShared    ListLibraryDocumentsParamsView = "shared"
+	ListLibraryDocumentsParamsViewUnfiled   ListLibraryDocumentsParamsView = "unfiled"
 )
 
 // Valid indicates whether the value is a known member of the ListLibraryDocumentsParamsView enum.
 func (e ListLibraryDocumentsParamsView) Valid() bool {
 	switch e {
-	case Owned:
+	case ListLibraryDocumentsParamsViewOwned:
 		return true
-	case Recent:
+	case ListLibraryDocumentsParamsViewRecent:
 		return true
-	case Shareable:
+	case ListLibraryDocumentsParamsViewShareable:
 		return true
-	case Shared:
+	case ListLibraryDocumentsParamsViewShared:
 		return true
-	case Unfiled:
+	case ListLibraryDocumentsParamsViewUnfiled:
 		return true
 	default:
 		return false
@@ -8529,7 +7941,7 @@ type AgentChangeConfirmationChange struct {
 // AgentChangeConfirmationChangeField defines model for AgentChangeConfirmationChange.Field.
 type AgentChangeConfirmationChangeField string
 
-// AgentChangeDecisionView The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it.
+// AgentChangeDecisionView The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it.
 type AgentChangeDecisionView struct {
 	Action AgentChangeDecisionViewAction `json:"action"`
 
@@ -8543,47 +7955,6 @@ type AgentChangeDecisionView struct {
 
 // AgentChangeDecisionViewAction defines model for AgentChangeDecisionView.Action.
 type AgentChangeDecisionViewAction string
-
-// AgentChatCreateRequest defines model for AgentChatCreateRequest.
-type AgentChatCreateRequest struct {
-	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId Id            `json:"agent_actor_id"`
-	Kind         AgentChatKind `json:"kind"`
-
-	// OriginMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginMessageId *Id `json:"origin_message_id,omitempty"`
-
-	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId *Id     `json:"origin_room_id,omitempty"`
-	Title        *string `json:"title,omitempty"`
-}
-
-// AgentChatKind defines model for AgentChatKind.
-type AgentChatKind string
-
-// AgentChatOrigin defines model for AgentChatOrigin.
-type AgentChatOrigin struct {
-	// MessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	MessageId Id `json:"message_id"`
-
-	// Messages Frozen display text only. Use the authorized Message read to jump to the source.
-	Messages []AgentChatQuote `json:"messages"`
-
-	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RoomId Id `json:"room_id"`
-
-	// SnapshotId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	SnapshotId Id `json:"snapshot_id"`
-}
-
-// AgentChatQuote defines model for AgentChatQuote.
-type AgentChatQuote struct {
-	Author string `json:"author"`
-
-	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	Id   Id     `json:"id"`
-	Text string `json:"text"`
-}
 
 // AgentCreatedNotice The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room.
 type AgentCreatedNotice struct {
@@ -8698,13 +8069,12 @@ type AgentRuntimeConfig struct {
 	ReasoningEffort *AgentReasoningEffort  `json:"reasoning_effort,omitempty"`
 }
 
-// AgentRuntimeExecutionFailure Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one. quota_exhausted is a confirmed Codex usage limit. Missing reset and retry values are unknown. A bare 429 is rate_limited.
+// AgentRuntimeExecutionFailure Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one.
 type AgentRuntimeExecutionFailure struct {
 	Code AgentRuntimeExecutionFailureCode `json:"code"`
 
 	// Detail Optional redacted, single-line diagnostic detail explaining why the Run failed, for display in the Activity log. Must contain no credentials or control characters.
 	Detail         *string           `json:"detail,omitempty"`
-	Recovery       *CodexRecovery    `json:"recovery,omitempty"`
 	RuntimeType    *LocalRuntimeType `json:"runtime_type,omitempty"`
 	RuntimeVersion *string           `json:"runtime_version,omitempty"`
 }
@@ -8771,7 +8141,7 @@ type AgentRuntimePresentationOutputCreatedEventSurface string
 
 // AgentRuntimeStoppedStatusChangedEvent defines model for AgentRuntimeStoppedStatusChangedEvent.
 type AgentRuntimeStoppedStatusChangedEvent struct {
-	// Failure Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one. quota_exhausted is a confirmed Codex usage limit. Missing reset and retry values are unknown. A bare 429 is rate_limited.
+	// Failure Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. byok_authentication_failed means a BYOK model endpoint rejected the Computer's configured API key, so the person can check or update the API key in Settings > Models rather than signing in to the AI app again. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one.
 	Failure *AgentRuntimeExecutionFailure                `json:"failure,omitempty"`
 	Outcome AgentRuntimeStoppedStatusChangedEventOutcome `json:"outcome"`
 	Status  string                                       `json:"status"`
@@ -8972,88 +8342,6 @@ type ArtifactTreeSegment1 = interface{}
 
 // AttachmentUploadToken Service-signed upload credential. It names the uploading Human, the Room, and the stored file, and it expires at the upload's expires_at; clients must not construct or parse it.
 type AttachmentUploadToken = string
-
-// Automation P1 event rules and P2 polling health share the owning Routine's pause switch and revision. Use routine.id with PATCH /v0/routines/{routineId}.
-type Automation struct {
-	Action    AutomationAction `json:"action"`
-	Condition struct {
-		CalendarId          *string   `json:"calendar_id,omitempty"`
-		Channel             *string   `json:"channel,omitempty"`
-		Events              *[]string `json:"events,omitempty"`
-		Kind                *string   `json:"kind,omitempty"`
-		LabelId             *string   `json:"label_id,omitempty"`
-		PollIntervalSeconds *int      `json:"poll_interval_seconds,omitempty"`
-	} `json:"condition"`
-	ConnectionHealth *AutomationConnectionHealth `json:"connection_health,omitempty"`
-	Id               string                      `json:"id"`
-	LastOutcome      AutomationLastOutcome       `json:"last_outcome"`
-	LastSuccessAt    *time.Time                  `json:"last_success_at,omitempty"`
-	NextRunAt        *time.Time                  `json:"next_run_at,omitempty"`
-	ReasonCode       *string                     `json:"reason_code,omitempty"`
-	RoomName         string                      `json:"room_name"`
-
-	// Routine A Routine has exactly one of cadence and listener. A listener Routine is AnotherMe's app listener; it can only be paused and resumed, and goes away when the Human revokes AnotherMe's access to the app.
-	Routine     Routine        `json:"routine"`
-	Source      string         `json:"source"`
-	Tier        AutomationTier `json:"tier"`
-	TriggerType string         `json:"trigger_type"`
-}
-
-// AutomationAction defines model for Automation.Action.
-type AutomationAction string
-
-// AutomationConnectionHealth defines model for Automation.ConnectionHealth.
-type AutomationConnectionHealth string
-
-// AutomationLastOutcome defines model for Automation.LastOutcome.
-type AutomationLastOutcome string
-
-// AutomationCapability defines model for AutomationCapability.
-type AutomationCapability struct {
-	Sources      []string       `json:"sources"`
-	Tier         AutomationTier `json:"tier"`
-	TriggerTypes []string       `json:"trigger_types"`
-}
-
-// AutomationPage defines model for AutomationPage.
-type AutomationPage struct {
-	CapabilityMatrix []AutomationCapability `json:"capability_matrix"`
-	Items            []Automation           `json:"items"`
-	Page             PageMeta               `json:"page"`
-}
-
-// AutomationTier defines model for AutomationTier.
-type AutomationTier string
-
-// BackgroundAgentBinding defines model for BackgroundAgentBinding.
-type BackgroundAgentBinding struct {
-	AgentActorId string `json:"agent_actor_id"`
-	Model        string `json:"model"`
-	Name         string `json:"name"`
-}
-
-// BackgroundModel defines model for BackgroundModel.
-type BackgroundModel struct {
-	// EffectiveModel Empty for runtime defaults and when the model varies by Agent or native session.
-	EffectiveModel    string                `json:"effective_model"`
-	OverrideSupported bool                  `json:"override_supported"`
-	Paused            bool                  `json:"paused"`
-	Revision          int64                 `json:"revision"`
-	Source            BackgroundModelSource `json:"source"`
-	TaskKind          BackgroundTaskKind    `json:"task_kind"`
-}
-
-// BackgroundModelSource defines model for BackgroundModel.Source.
-type BackgroundModelSource string
-
-// BackgroundModelList defines model for BackgroundModelList.
-type BackgroundModelList struct {
-	Bindings []BackgroundAgentBinding `json:"bindings"`
-	Items    []BackgroundModel        `json:"items"`
-}
-
-// BackgroundTaskKind defines model for BackgroundTaskKind.
-type BackgroundTaskKind string
 
 // BrowserConnectionConfigureRequest The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it.
 type BrowserConnectionConfigureRequest struct {
@@ -9386,44 +8674,6 @@ type CardChangedPayload struct {
 	Version   int64 `json:"version"`
 }
 
-// ChatGroup defines model for ChatGroup.
-type ChatGroup struct {
-	GroupId string `json:"group_id"`
-	Name    string `json:"name"`
-}
-
-// ChatLayout defines model for ChatLayout.
-type ChatLayout struct {
-	Groups     []ChatGroup     `json:"groups"`
-	Placements []ChatPlacement `json:"placements"`
-	Revision   int64           `json:"revision"`
-}
-
-// ChatPlacement defines model for ChatPlacement.
-type ChatPlacement struct {
-	GroupId *string `json:"group_id,omitempty"`
-	RoomId  string  `json:"room_id"`
-}
-
-// CodexRecovery defines model for CodexRecovery.
-type CodexRecovery struct {
-	AccountSwitch     CodexRecoveryAccountSwitch    `json:"account_switch"`
-	CompletedTools    int                           `json:"completed_tools"`
-	RecoveryGuidance  CodexRecoveryRecoveryGuidance `json:"recovery_guidance"`
-	ResetAt           *time.Time                    `json:"reset_at,omitempty"`
-	RetryAfterSeconds *int                          `json:"retry_after_seconds,omitempty"`
-	Safety            CodexRecoverySafety           `json:"safety"`
-}
-
-// CodexRecoveryAccountSwitch defines model for CodexRecovery.AccountSwitch.
-type CodexRecoveryAccountSwitch string
-
-// CodexRecoveryRecoveryGuidance defines model for CodexRecovery.RecoveryGuidance.
-type CodexRecoveryRecoveryGuidance string
-
-// CodexRecoverySafety defines model for CodexRecovery.Safety.
-type CodexRecoverySafety string
-
 // CompleteExternalConnectionAuthorizationRequest defines model for CompleteExternalConnectionAuthorizationRequest.
 type CompleteExternalConnectionAuthorizationRequest struct {
 	// ConnectedAccountId The connected account the Composio callback named, when it named one.
@@ -9499,109 +8749,6 @@ type ComputerPermissionSubjectStatus struct {
 
 	// Subject The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
 	Subject ComputerPermissionSubject `json:"subject"`
-}
-
-// ComputerProcess defines model for ComputerProcess.
-type ComputerProcess struct {
-	// Birth Opaque process creation token within this host generation.
-	Birth    *string                 `json:"birth,omitempty"`
-	Category ComputerProcessCategory `json:"category"`
-
-	// CpuPercent Delta over elapsed time. One logical core is 100 percent.
-	CpuPercent   *float64               `json:"cpu_percent"`
-	IdleResident *bool                  `json:"idle_resident,omitempty"`
-	ParentPid    *int                   `json:"parent_pid,omitempty"`
-	Pid          int                    `json:"pid"`
-	Reason       *ComputerProcessReason `json:"reason,omitempty"`
-
-	// RssBytes Resident or working set bytes. Shared pages can overlap.
-	RssBytes *int64          `json:"rss_bytes"`
-	Targets  []ProcessTarget `json:"targets"`
-	Threads  *int            `json:"threads,omitempty"`
-}
-
-// ComputerProcessCategory defines model for ComputerProcess.Category.
-type ComputerProcessCategory string
-
-// ComputerProcessReason defines model for ComputerProcess.Reason.
-type ComputerProcessReason string
-
-// ComputerProcessView defines model for ComputerProcessView.
-type ComputerProcessView struct {
-	ComputerId  string            `json:"computer_id"`
-	DisplayName string            `json:"display_name"`
-	Generation  string            `json:"generation"`
-	Partial     bool              `json:"partial"`
-	Platform    string            `json:"platform"`
-	Processes   []ComputerProcess `json:"processes"`
-	SampledAt   time.Time         `json:"sampled_at"`
-	Stale       bool              `json:"stale"`
-}
-
-// ConfigurationApplyRequest defines model for ConfigurationApplyRequest.
-type ConfigurationApplyRequest struct {
-	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
-	Bundle        string `json:"bundle"`
-	PreviewDigest string `json:"preview_digest"`
-}
-
-// ConfigurationDismissRequest defines model for ConfigurationDismissRequest.
-type ConfigurationDismissRequest struct {
-	PortableId string `json:"portable_id"`
-}
-
-// ConfigurationDraft defines model for ConfigurationDraft.
-type ConfigurationDraft struct {
-	AgentTarget      string `json:"agent_target"`
-	Instruction      string `json:"instruction"`
-	ListenerProvider string `json:"listener_provider"`
-	Name             string `json:"name"`
-	PortableId       string `json:"portable_id"`
-	Schedule         string `json:"schedule"`
-}
-
-// ConfigurationEnableRequest defines model for ConfigurationEnableRequest.
-type ConfigurationEnableRequest struct {
-	ConfirmEnable bool    `json:"confirm_enable"`
-	ConnectionId  *string `json:"connection_id,omitempty"`
-	PortableId    string  `json:"portable_id"`
-	RoomId        string  `json:"room_id"`
-}
-
-// ConfigurationExport defines model for ConfigurationExport.
-type ConfigurationExport struct {
-	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
-	Bundle string              `json:"bundle"`
-	Mirror ConfigurationMirror `json:"mirror"`
-}
-
-// ConfigurationMirror defines model for ConfigurationMirror.
-type ConfigurationMirror struct {
-	AgentCount      int                  `json:"agent_count"`
-	AutomationCount int                  `json:"automation_count"`
-	Folder          *string              `json:"folder,omitempty"`
-	FormatVersion   int                  `json:"format_version"`
-	LastSyncAt      *time.Time           `json:"last_sync_at,omitempty"`
-	LockedRules     []ConfigurationDraft `json:"locked_rules"`
-}
-
-// ConfigurationPlan defines model for ConfigurationPlan.
-type ConfigurationPlan struct {
-	Conflicts           []string `json:"conflicts"`
-	LockedAutomations   int      `json:"locked_automations"`
-	NewAgents           int      `json:"new_agents"`
-	OverwriteSettings   []string `json:"overwrite_settings"`
-	PendingAgents       int      `json:"pending_agents"`
-	PreviewDigest       string   `json:"preview_digest"`
-	ReauthorizeRequired []string `json:"reauthorize_required"`
-	RedownloadRequired  []string `json:"redownload_required"`
-	Unchanged           int      `json:"unchanged"`
-}
-
-// ConfigurationPreviewRequest defines model for ConfigurationPreviewRequest.
-type ConfigurationPreviewRequest struct {
-	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
-	Bundle string `json:"bundle"`
 }
 
 // ConnectionAuthDecisionView The view of a connection_auth decision: the Connected App the Agent needs. account is the identity the Agent asked for, when it named one. connection_id is the Connection the Human chose, once they approved.
@@ -9823,7 +8970,7 @@ type DecisionRequestDecision string
 
 // DecisionRequestedMessageCard A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup.
 type DecisionRequestedMessageCard struct {
-	// AgentChange The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it.
+	// AgentChange The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it.
 	AgentChange *AgentChangeDecisionView `json:"agent_change,omitempty"`
 	Answer      *DecisionAnswer          `json:"answer,omitempty"`
 
@@ -11203,22 +10350,6 @@ type LiveViewportState struct {
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
 }
-
-// LiveWork defines model for LiveWork.
-type LiveWork struct {
-	AgentActorId *string          `json:"agent_actor_id,omitempty"`
-	Category     LiveWorkCategory `json:"category"`
-	MessageId    *string          `json:"message_id,omitempty"`
-	RoomId       string           `json:"room_id"`
-	RoomName     string           `json:"room_name"`
-	RunId        *string          `json:"run_id,omitempty"`
-	Status       string           `json:"status"`
-	TaskId       *string          `json:"task_id,omitempty"`
-	Title        string           `json:"title"`
-}
-
-// LiveWorkCategory defines model for LiveWork.Category.
-type LiveWorkCategory string
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -13435,8 +12566,7 @@ type Message struct {
 	Continues *bool `json:"continues,omitempty"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	CreatedAt Timestamp        `json:"created_at"`
-	Delivery  *MessageDelivery `json:"delivery,omitempty"`
+	CreatedAt Timestamp `json:"created_at"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
@@ -13610,41 +12740,14 @@ type MessageCreateRequest struct {
 	// ContextMessageIds Ordered committed Messages from this Room selected as context. They do not create a Thread and do not select an Agent target.
 	ContextMessageIds *[]Id `json:"context_message_ids,omitempty"`
 
-	// DeliveryMode Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
-	DeliveryMode *MessageCreateRequestDeliveryMode `json:"delivery_mode,omitempty"`
-
 	// MessageKind Human Message creation only accepts conversation. TeamHub uses conversation when omitted.
 	MessageKind *MessageKind     `json:"message_kind,omitempty"`
 	RawMessage  string           `json:"raw_message"`
 	Segments    []MessageSegment `json:"segments"`
 
-	// TargetRunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TargetRunId *Id `json:"target_run_id,omitempty"`
-
 	// VoiceLiveTurn Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
 	VoiceLiveTurn *VoiceLiveTurnMarker `json:"voice_live_turn,omitempty"`
 }
-
-// MessageCreateRequestDeliveryMode Omission preserves automatic routing. Queue never injects. Steer requires a target and queues the same Message if definitely not applied.
-type MessageCreateRequestDeliveryMode string
-
-// MessageDelivery defines model for MessageDelivery.
-type MessageDelivery struct {
-	Mode MessageDeliveryMode `json:"mode"`
-
-	// Reason Stable fallback or uncertainty reason. Read the Message again to check final delivery.
-	Reason *string               `json:"reason,omitempty"`
-	Status MessageDeliveryStatus `json:"status"`
-
-	// TargetRunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TargetRunId *Id `json:"target_run_id,omitempty"`
-}
-
-// MessageDeliveryMode defines model for MessageDelivery.Mode.
-type MessageDeliveryMode string
-
-// MessageDeliveryStatus defines model for MessageDelivery.Status.
-type MessageDeliveryStatus string
 
 // MessageForwardRequest defines model for MessageForwardRequest.
 type MessageForwardRequest struct {
@@ -13920,81 +13023,6 @@ type ModelSourceView struct {
 	ViewerIsOwner      bool               `json:"viewer_is_owner"`
 }
 
-// ModelSwitchApply Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes.
-type ModelSwitchApply struct {
-	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	BatchId Id                      `json:"batch_id"`
-	Items   *[]ModelSwitchSelection `json:"items,omitempty"`
-
-	// RetryBatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RetryBatchId *Id                 `json:"retry_batch_id,omitempty"`
-	Target       *ModelSwitchRuntime `json:"target,omitempty"`
-}
-
-// ModelSwitchFollower defines model for ModelSwitchFollower.
-type ModelSwitchFollower struct {
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId Id     `json:"agent_id"`
-	Name    string `json:"name"`
-}
-
-// ModelSwitchItem defines model for ModelSwitchItem.
-type ModelSwitchItem struct {
-	After *ModelSwitchRuntime `json:"after,omitempty"`
-
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId                       Id                    `json:"agent_id"`
-	Before                        *ModelSwitchRuntime   `json:"before,omitempty"`
-	ExpectedConfigurationRevision *int64                `json:"expected_configuration_revision,omitempty"`
-	Name                          *string               `json:"name,omitempty"`
-	Reason                        ModelSwitchItemReason `json:"reason"`
-	Retryable                     bool                  `json:"retryable"`
-	Status                        ModelSwitchItemStatus `json:"status"`
-	Target                        *ModelSwitchRuntime   `json:"target,omitempty"`
-}
-
-// ModelSwitchItemReason defines model for ModelSwitchItem.Reason.
-type ModelSwitchItemReason string
-
-// ModelSwitchItemStatus defines model for ModelSwitchItem.Status.
-type ModelSwitchItemStatus string
-
-// ModelSwitchPreview Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default.
-type ModelSwitchPreview struct {
-	AgentIds *[]Id `json:"agent_ids,omitempty"`
-
-	// Items Recheck a prior selection with its expected revisions instead of agent_ids.
-	Items        *[]ModelSwitchSelection `json:"items,omitempty"`
-	RuntimeModel *string                 `json:"runtime_model,omitempty"`
-	RuntimeType  *LocalRuntimeType       `json:"runtime_type,omitempty"`
-	Target       ModelSwitchRuntime      `json:"target"`
-}
-
-// ModelSwitchResult defines model for ModelSwitchResult.
-type ModelSwitchResult struct {
-	// BatchId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	BatchId *Id                `json:"batch_id,omitempty"`
-	Items   []ModelSwitchItem  `json:"items"`
-	Target  ModelSwitchRuntime `json:"target"`
-
-	// UnselectedFollowers Informational only. These followers of Another Me will not change.
-	UnselectedFollowers *[]ModelSwitchFollower `json:"unselected_followers,omitempty"`
-}
-
-// ModelSwitchRuntime defines model for ModelSwitchRuntime.
-type ModelSwitchRuntime struct {
-	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
-	RuntimeModel    string                `json:"runtime_model"`
-	RuntimeType     LocalRuntimeType      `json:"runtime_type"`
-}
-
-// ModelSwitchSelection defines model for ModelSwitchSelection.
-type ModelSwitchSelection struct {
-	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentId                       Id    `json:"agent_id"`
-	ExpectedConfigurationRevision int64 `json:"expected_configuration_revision"`
-}
-
 // MyDocumentTree defines model for MyDocumentTree.
 type MyDocumentTree struct {
 	Items []DocumentPlacementNode `json:"items"`
@@ -14059,17 +13087,6 @@ type PasswordChangeRequest struct {
 
 	// NewPassword 8-1024 UTF-8 bytes. TeamHub counts bytes; minLength and maxLength count characters, so they bound the byte rule only loosely.
 	NewPassword *string `json:"new_password,omitempty"`
-}
-
-// PersonalAction defines model for PersonalAction.
-type PersonalAction struct {
-	DecisionId *string    `json:"decision_id,omitempty"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	Kind       string     `json:"kind"`
-	MessageId  *string    `json:"message_id,omitempty"`
-	RoomId     string     `json:"room_id"`
-	RoomName   string     `json:"room_name"`
-	TaskId     *string    `json:"task_id,omitempty"`
 }
 
 // PersonalInsight defines model for PersonalInsight.
@@ -14571,15 +13588,6 @@ type PocketNoteUpdateRequest struct {
 	Text PocketNoteText `json:"text"`
 }
 
-// ProcessTarget defines model for ProcessTarget.
-type ProcessTarget struct {
-	AgentId            string  `json:"agent_id"`
-	RoomId             *string `json:"room_id,omitempty"`
-	RootMessageId      *string `json:"root_message_id,omitempty"`
-	TaskId             *string `json:"task_id,omitempty"`
-	ThreadParentRoomId *string `json:"thread_parent_room_id,omitempty"`
-}
-
 // ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 type ProfileSetupDecisionView struct {
 	// Apps Connected App keys a profile_setup_apps card offers first.
@@ -14626,9 +13634,6 @@ type ReferenceSegmentTargetType string
 
 // Room A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID.
 type Room struct {
-	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId *Id `json:"agent_actor_id,omitempty"`
-
 	// Channel External messaging channel bridged to this Room.
 	Channel *RoomChannel `json:"channel,omitempty"`
 
@@ -14640,10 +13645,9 @@ type Room struct {
 	DirectPeerActive *bool     `json:"direct_peer_active,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	Id     Id               `json:"id"`
-	Kind   RoomKind         `json:"kind"`
-	Name   string           `json:"name"`
-	Origin *AgentChatOrigin `json:"origin,omitempty"`
+	Id   Id       `json:"id"`
+	Kind RoomKind `json:"kind"`
+	Name string   `json:"name"`
 
 	// ParentRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ParentRoomId *Id `json:"parent_room_id,omitempty"`
@@ -14655,15 +13659,13 @@ type Room struct {
 	PushMode *RoomPushMode `json:"push_mode,omitempty"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RootMessageId *Id            `json:"root_message_id,omitempty"`
-	SessionKind   *AgentChatKind `json:"session_kind,omitempty"`
+	RootMessageId *Id `json:"root_message_id,omitempty"`
 
 	// SnapshotRoomSeq Room event watermark captured before reading this projection. Events at or below this watermark are reflected in the response; newer events may also be reflected. Present on authorized Room detail/member reads. Older servers may omit it.
 	SnapshotRoomSeq *int64 `json:"snapshot_room_seq,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TenantId Id      `json:"tenant_id"`
-	Title    *string `json:"title,omitempty"`
+	TenantId Id `json:"tenant_id"`
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
@@ -14883,9 +13885,6 @@ type RoomKind string
 
 // RoomListItem Room metadata plus the current Human's durable attention projection. The latest message is omitted until the Room has a Message. Counts exclude Messages authored by the caller and clear only through an explicit monotonic read-state update. Thread rooms are included for current parent Room members who opened the Thread, posted a non-seed reply, or were mentioned.
 type RoomListItem struct {
-	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId *Id `json:"agent_actor_id,omitempty"`
-
 	// Channel External messaging channel bridged to this Room.
 	Channel *RoomChannel `json:"channel,omitempty"`
 
@@ -14920,14 +13919,12 @@ type RoomListItem struct {
 	ReadThroughRoomSeq int64         `json:"read_through_room_seq"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RootMessageId *Id            `json:"root_message_id,omitempty"`
-	SessionKind   *AgentChatKind `json:"session_kind,omitempty"`
+	RootMessageId *Id `json:"root_message_id,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TenantId           Id      `json:"tenant_id"`
-	Title              *string `json:"title,omitempty"`
-	UnreadMentionCount int64   `json:"unread_mention_count"`
-	UnreadMessageCount int64   `json:"unread_message_count"`
+	TenantId           Id    `json:"tenant_id"`
+	UnreadMentionCount int64 `json:"unread_mention_count"`
+	UnreadMessageCount int64 `json:"unread_message_count"`
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
@@ -15074,34 +14071,6 @@ type RoomRunCancelResult struct {
 // RoomRunCancelResultStatus defines model for RoomRunCancelResult.Status.
 type RoomRunCancelResultStatus string
 
-// RoomRunRecovery defines model for RoomRunRecovery.
-type RoomRunRecovery struct {
-	CanResume         bool                  `json:"can_resume"`
-	ContinuationRunId *string               `json:"continuation_run_id,omitempty"`
-	Reason            RoomRunRecoveryReason `json:"reason"`
-	Recovery          CodexRecovery         `json:"recovery"`
-	Revision          int64                 `json:"revision"`
-	State             RoomRunRecoveryState  `json:"state"`
-}
-
-// RoomRunRecoveryReason defines model for RoomRunRecovery.Reason.
-type RoomRunRecoveryReason string
-
-// RoomRunRecoveryState defines model for RoomRunRecovery.State.
-type RoomRunRecoveryState string
-
-// RoomRunRecoveryAction defines model for RoomRunRecoveryAction.
-type RoomRunRecoveryAction struct {
-	Action RoomRunRecoveryActionAction `json:"action"`
-
-	// ConfirmedEffects Required for resume after the user has verified external effects.
-	ConfirmedEffects *bool `json:"confirmed_effects,omitempty"`
-	ExpectedRevision int64 `json:"expected_revision"`
-}
-
-// RoomRunRecoveryActionAction defines model for RoomRunRecoveryAction.Action.
-type RoomRunRecoveryActionAction string
-
 // RoomRunRedeliverResult defines model for RoomRunRedeliverResult.
 type RoomRunRedeliverResult struct {
 	RedeliveredCount int                          `json:"redelivered_count"`
@@ -15138,8 +14107,7 @@ type RoomRunStatus struct {
 	RunId Id `json:"run_id"`
 
 	// Status active while the Run is queued or running, completed once it succeeded, aborted once it failed or was canceled.
-	Status   RoomRunStatusState `json:"status"`
-	Steering *TurnSteering      `json:"steering,omitempty"`
+	Status RoomRunStatusState `json:"status"`
 
 	// StopReason The reason TeamHub recorded when the Run was canceled, such as task_terminal.
 	StopReason *string `json:"stop_reason,omitempty"`
@@ -16011,15 +14979,6 @@ type ThreadRoom struct {
 // Timestamp UTC timestamp in RFC 3339 format with an explicit offset.
 type Timestamp = time.Time
 
-// TurnSteering defines model for TurnSteering.
-type TurnSteering struct {
-	Mode   TurnSteeringMode `json:"mode"`
-	Reason *string          `json:"reason,omitempty"`
-}
-
-// TurnSteeringMode defines model for TurnSteering.Mode.
-type TurnSteeringMode string
-
 // UnifiedDocumentActor defines model for UnifiedDocumentActor.
 type UnifiedDocumentActor = ActorRef
 
@@ -16062,22 +15021,6 @@ type UnifiedDocumentVersionRef struct {
 	Id            Id     `json:"id"`
 	Sha256        string `json:"sha256"`
 	VersionNumber int    `json:"version_number"`
-}
-
-// UpdateBackgroundModel defines model for UpdateBackgroundModel.
-type UpdateBackgroundModel struct {
-	ExpectedRevision int64 `json:"expected_revision"`
-
-	// OverrideModel Omit to retain the current choice. An empty string restores inheritance.
-	OverrideModel *string `json:"override_model,omitempty"`
-	Paused        *bool   `json:"paused,omitempty"`
-}
-
-// UpdateChatLayoutRequest defines model for UpdateChatLayoutRequest.
-type UpdateChatLayoutRequest struct {
-	ExpectedRevision int64           `json:"expected_revision"`
-	Groups           []ChatGroup     `json:"groups"`
-	Placements       []ChatPlacement `json:"placements"`
 }
 
 // UpdateMobileRelayNodeRequest defines model for UpdateMobileRelayNodeRequest.
@@ -16136,75 +15079,6 @@ type UrlPreviewFraming struct {
 
 // UrlPreviewFramingFraming refused: the final response forbids framing by another site (X-Frame-Options DENY or SAMEORIGIN, or a CSP frame-ancestors that allows no page of the Linger page's scheme), so the panel offers a new tab instead of a frame. allowed: it does not. unknown: TeamHub did not read the page, because it was unreachable, slow or redirected too often, TeamHub was busy with other probes, or it is on a non-public address or a port other than 80 and 443, which TeamHub never requests; the panel frames it and lets the browser decide.
 type UrlPreviewFramingFraming string
-
-// UsageBucket defines model for UsageBucket.
-type UsageBucket struct {
-	AgentActorId string `json:"agent_actor_id"`
-	Attempts     int64  `json:"attempts"`
-
-	// Day Calendar date in the requested timezone.
-	Day             string     `json:"day"`
-	EstimatedTokens *int64     `json:"estimated_tokens"`
-	ExecutionClass  UsageClass `json:"execution_class"`
-	MeasuredTokens  *int64     `json:"measured_tokens"`
-	Model           string     `json:"model"`
-	Provider        string     `json:"provider"`
-	TaskKind        string     `json:"task_kind"`
-	UnknownCount    int64      `json:"unknown_count"`
-}
-
-// UsageClass defines model for UsageClass.
-type UsageClass string
-
-// UsageDimensions defines model for UsageDimensions.
-type UsageDimensions struct {
-	AgentActorId string `json:"agent_actor_id"`
-
-	// Day Calendar date in the requested timezone.
-	Day            string     `json:"day"`
-	ExecutionClass UsageClass `json:"execution_class"`
-	Model          string     `json:"model"`
-	Provider       string     `json:"provider"`
-	TaskKind       string     `json:"task_kind"`
-}
-
-// UsageEvent defines model for UsageEvent.
-type UsageEvent struct {
-	AgentActorId string `json:"agent_actor_id"`
-
-	// Day Calendar date in the requested timezone.
-	Day            string                `json:"day"`
-	ExecutionClass UsageClass            `json:"execution_class"`
-	Id             string                `json:"id"`
-	Measurement    UsageEventMeasurement `json:"measurement"`
-	MissingReason  *string               `json:"missing_reason,omitempty"`
-	Model          string                `json:"model"`
-	OccurredAt     time.Time             `json:"occurred_at"`
-	Outcome        string                `json:"outcome"`
-	Provider       string                `json:"provider"`
-	TaskKind       string                `json:"task_kind"`
-	TaskSubkind    string                `json:"task_subkind"`
-	Tokens         *int64                `json:"tokens"`
-}
-
-// UsageEventMeasurement defines model for UsageEvent.Measurement.
-type UsageEventMeasurement string
-
-// UsageReport defines model for UsageReport.
-type UsageReport struct {
-	Buckets    []UsageBucket `json:"buckets"`
-	Events     []UsageEvent  `json:"events"`
-	NextCursor *string       `json:"next_cursor,omitempty"`
-	Summary    UsageSummary  `json:"summary"`
-}
-
-// UsageSummary defines model for UsageSummary.
-type UsageSummary struct {
-	Attempts        int64  `json:"attempts"`
-	EstimatedTokens *int64 `json:"estimated_tokens"`
-	MeasuredTokens  *int64 `json:"measured_tokens"`
-	UnknownCount    int64  `json:"unknown_count"`
-}
 
 // VoiceCapture defines model for VoiceCapture.
 type VoiceCapture struct {
@@ -16844,9 +15718,8 @@ type WebSiteAuthorizationList struct {
 // WorkItem defines model for WorkItem.
 type WorkItem struct {
 	// ArchivedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ArchivedAt       *Timestamp           `json:"archived_at,omitempty"`
-	Assignees        []WorkItemAssignment `json:"assignees"`
-	ChildWorkItemIds *[]Id                `json:"child_work_item_ids,omitempty"`
+	ArchivedAt *Timestamp           `json:"archived_at,omitempty"`
+	Assignees  []WorkItemAssignment `json:"assignees"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt            Timestamp             `json:"created_at"`
@@ -16858,9 +15731,6 @@ type WorkItem struct {
 	Id   Id           `json:"id"`
 	Kind WorkItemKind `json:"kind"`
 
-	// LastProgressAt UTC timestamp in RFC 3339 format with an explicit offset.
-	LastProgressAt *Timestamp `json:"last_progress_at,omitempty"`
-
 	// Number Stable Tenant-scoped Work Item display number.
 	Number int64 `json:"number"`
 
@@ -16868,20 +15738,12 @@ type WorkItem struct {
 	OriginMessageId *Id `json:"origin_message_id,omitempty"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId *Id `json:"origin_room_id,omitempty"`
-
-	// ParentWorkItemId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	ParentWorkItemId *Id                 `json:"parent_work_item_id,omitempty"`
-	Priority         WorkItemPriority    `json:"priority"`
-	ProgressRevision *int64              `json:"progress_revision,omitempty"`
-	ReferencedActors []ActorRef          `json:"referenced_actors"`
-	Resolution       *WorkItemResolution `json:"resolution,omitempty"`
-	SessionRoomIds   *[]Id               `json:"session_room_ids,omitempty"`
-
-	// StaleReminderAt Current Human's outstanding reminder. Open this Work Item to review.
-	StaleReminderAt *time.Time                    `json:"stale_reminder_at,omitempty"`
-	State           WorkItemState                 `json:"state"`
-	TaskExecution   *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
+	OriginRoomId     *Id                           `json:"origin_room_id,omitempty"`
+	Priority         WorkItemPriority              `json:"priority"`
+	ReferencedActors []ActorRef                    `json:"referenced_actors"`
+	Resolution       *WorkItemResolution           `json:"resolution,omitempty"`
+	State            WorkItemState                 `json:"state"`
+	TaskExecution    *WorkItemTaskExecutionSummary `json:"task_execution,omitempty"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id     `json:"tenant_id"`
@@ -17042,16 +15904,10 @@ type WorkItemCreateRequest struct {
 	Kind             WorkItemKind `json:"kind"`
 
 	// OriginRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	OriginRoomId *Id `json:"origin_room_id,omitempty"`
-
-	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
-	ParentWorkItemId   *string           `json:"parent_work_item_id,omitempty"`
+	OriginRoomId       *Id               `json:"origin_room_id,omitempty"`
 	Priority           *WorkItemPriority `json:"priority,omitempty"`
 	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
-
-	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
-	SessionRoomIds *[]Id  `json:"session_room_ids,omitempty"`
-	Title          string `json:"title"`
+	Title              string            `json:"title"`
 }
 
 // WorkItemKind defines model for WorkItemKind.
@@ -17118,38 +15974,16 @@ type WorkItemTransitionRequest struct {
 
 // WorkItemUpdateRequest defines model for WorkItemUpdateRequest.
 type WorkItemUpdateRequest struct {
-	Description     *string `json:"description,omitempty"`
-	ExpectedVersion int64   `json:"expected_version"`
-
-	// ParentWorkItemId Same-tenant parent. Send an empty string to detach.
-	ParentWorkItemId *string           `json:"parent_work_item_id,omitempty"`
-	Priority         *WorkItemPriority `json:"priority,omitempty"`
-
-	// Progress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
-	Progress           *WorkItemUpdateRequestProgress `json:"progress,omitempty"`
-	ReferencedActorIds *[]Id                          `json:"referenced_actor_ids,omitempty"`
-
-	// SessionRoomIds Replace additional linked conversations. Origin and work Rooms are independent.
-	SessionRoomIds *[]Id   `json:"session_room_ids,omitempty"`
-	Title          *string `json:"title,omitempty"`
+	Description        *string           `json:"description,omitempty"`
+	ExpectedVersion    int64             `json:"expected_version"`
+	Priority           *WorkItemPriority `json:"priority,omitempty"`
+	ReferencedActorIds *[]Id             `json:"referenced_actor_ids,omitempty"`
+	Title              *string           `json:"title,omitempty"`
 }
-
-// WorkItemUpdateRequestProgress Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
-type WorkItemUpdateRequestProgress string
 
 // WorkItemVersionRequest defines model for WorkItemVersionRequest.
 type WorkItemVersionRequest struct {
 	ExpectedVersion int64 `json:"expected_version"`
-}
-
-// WorkOverview defines model for WorkOverview.
-type WorkOverview struct {
-	LiveCenter []LiveWork       `json:"live_center"`
-	NeedsYou   []PersonalAction `json:"needs_you"`
-
-	// Revision Opaque content revision. Replace both collections together on refresh.
-	Revision   string    `json:"revision"`
-	SnapshotAt time.Time `json:"snapshot_at"`
 }
 
 // ActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -17539,12 +16373,6 @@ type ListTenantAgentAvailabilityParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// CreateAgentChatParams defines parameters for CreateAgentChat.
-type CreateAgentChatParams struct {
-	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
-	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
-}
-
 // ListTenantAgentsParams defines parameters for ListTenantAgents.
 type ListTenantAgentsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -17565,18 +16393,6 @@ type DeleteAgentSkillBindingParams struct {
 
 // UploadAgentSkillPackageParams defines parameters for UploadAgentSkillPackage.
 type UploadAgentSkillPackageParams struct {
-	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
-	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
-}
-
-// ListTenantAutomationsParams defines parameters for ListTenantAutomations.
-type ListTenantAutomationsParams struct {
-	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-}
-
-// ApplyConfigurationImportParams defines parameters for ApplyConfigurationImport.
-type ApplyConfigurationImportParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
@@ -17645,19 +16461,6 @@ type ListRoomsParams struct {
 type ListSkillManifestsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-}
-
-// GetTokenUsageParams defines parameters for GetTokenUsage.
-type GetTokenUsageParams struct {
-	From           *time.Time `form:"from,omitempty" json:"from,omitempty"`
-	To             *time.Time `form:"to,omitempty" json:"to,omitempty"`
-	Timezone       *string    `form:"timezone,omitempty" json:"timezone,omitempty"`
-	ExecutionClass *string    `form:"execution_class,omitempty" json:"execution_class,omitempty"`
-	TaskKind       *string    `form:"task_kind,omitempty" json:"task_kind,omitempty"`
-	AgentId        *string    `form:"agent_id,omitempty" json:"agent_id,omitempty"`
-	Model          *string    `form:"model,omitempty" json:"model,omitempty"`
-	Limit          *int       `form:"limit,omitempty" json:"limit,omitempty"`
-	Cursor         *string    `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // ListWorkItemsParams defines parameters for ListWorkItems.
@@ -17988,9 +16791,6 @@ type CreateRoomRoutineJSONRequestBody = RoutineCreateRequest
 // CancelRoomRunJSONRequestBody defines body for CancelRoomRun for application/json ContentType.
 type CancelRoomRunJSONRequestBody = RoomRunCancelRequest
 
-// ResolveRoomRunRecoveryJSONRequestBody defines body for ResolveRoomRunRecovery for application/json ContentType.
-type ResolveRoomRunRecoveryJSONRequestBody = RoomRunRecoveryAction
-
 // CreateVoiceSessionJSONRequestBody defines body for CreateVoiceSession for application/json ContentType.
 type CreateVoiceSessionJSONRequestBody = VoiceSessionCreateRequest
 
@@ -18006,17 +16806,8 @@ type ReadRoomHistoryShareJSONRequestBody = ReadRoomHistoryShare
 // PatchAccountProfileJSONRequestBody defines body for PatchAccountProfile for application/json ContentType.
 type PatchAccountProfileJSONRequestBody = AccountProfileUpdateRequest
 
-// CreateAgentChatJSONRequestBody defines body for CreateAgentChat for application/json ContentType.
-type CreateAgentChatJSONRequestBody = AgentChatCreateRequest
-
 // CreateTenantAgentJSONRequestBody defines body for CreateTenantAgent for application/json ContentType.
 type CreateTenantAgentJSONRequestBody = TenantAgentCreateRequest
-
-// TenantModelSwitchApplyJSONRequestBody defines body for TenantModelSwitchApply for application/json ContentType.
-type TenantModelSwitchApplyJSONRequestBody = ModelSwitchApply
-
-// TenantModelSwitchPreviewJSONRequestBody defines body for TenantModelSwitchPreview for application/json ContentType.
-type TenantModelSwitchPreviewJSONRequestBody = ModelSwitchPreview
 
 // UpdateTenantAgentJSONRequestBody defines body for UpdateTenantAgent for application/json ContentType.
 type UpdateTenantAgentJSONRequestBody = TenantAgentUpdateRequest
@@ -18029,21 +16820,6 @@ type PutAgentSkillBindingJSONRequestBody = AgentSkillBindingPutRequest
 
 // UploadAgentSkillPackageMultipartRequestBody defines body for UploadAgentSkillPackage for multipart/form-data ContentType.
 type UploadAgentSkillPackageMultipartRequestBody = AgentSkillPackageUploadRequest
-
-// UpdateBackgroundModelJSONRequestBody defines body for UpdateBackgroundModel for application/json ContentType.
-type UpdateBackgroundModelJSONRequestBody = UpdateBackgroundModel
-
-// DismissConfigurationAutomationJSONRequestBody defines body for DismissConfigurationAutomation for application/json ContentType.
-type DismissConfigurationAutomationJSONRequestBody = ConfigurationDismissRequest
-
-// EnableConfigurationAutomationJSONRequestBody defines body for EnableConfigurationAutomation for application/json ContentType.
-type EnableConfigurationAutomationJSONRequestBody = ConfigurationEnableRequest
-
-// ApplyConfigurationImportJSONRequestBody defines body for ApplyConfigurationImport for application/json ContentType.
-type ApplyConfigurationImportJSONRequestBody = ConfigurationApplyRequest
-
-// PreviewConfigurationImportJSONRequestBody defines body for PreviewConfigurationImport for application/json ContentType.
-type PreviewConfigurationImportJSONRequestBody = ConfigurationPreviewRequest
 
 // OpenDirectRoomJSONRequestBody defines body for OpenDirectRoom for application/json ContentType.
 type OpenDirectRoomJSONRequestBody = DirectRoomOpenRequest
@@ -18122,9 +16898,6 @@ type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalSkillsJSONRequestBody defines body for ScanLocalSkills for application/json ContentType.
 type ScanLocalSkillsJSONRequestBody = LocalSkillScanRequest
-
-// UpdateChatLayoutJSONRequestBody defines body for UpdateChatLayout for application/json ContentType.
-type UpdateChatLayoutJSONRequestBody = UpdateChatLayoutRequest
 
 // CreateTenantMyDocumentFolderJSONRequestBody defines body for CreateTenantMyDocumentFolder for application/json ContentType.
 type CreateTenantMyDocumentFolderJSONRequestBody = DocumentFolderCreateRequest

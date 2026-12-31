@@ -1726,8 +1726,7 @@ SELECT
                 WHERE direct.id=$4::text
                   AND direct.tenant_id=registration.tenant_id
                   AND (direct.direct_agent_actor_id IS NOT NULL
-                    OR direct.channel_agent_actor_id IS NOT NULL
-                    OR EXISTS (SELECT 1 FROM agent_chats chat WHERE chat.room_id=direct.id))
+                    OR direct.channel_agent_actor_id IS NOT NULL)
             ) THEN 'direct' ELSE 'collaboration' END
         ELSE NULL
     END,

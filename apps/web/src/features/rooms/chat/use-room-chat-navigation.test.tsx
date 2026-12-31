@@ -31,10 +31,10 @@ function deferredDocument() {
   return { promise, resolve };
 }
 
-function wrapper(queryClient: QueryClient, initialEntry = "/") {
+function wrapper(queryClient: QueryClient) {
   return function TestProviders({ children }: { children: ReactNode }) {
     return (
-      <MemoryRouter initialEntries={[initialEntry]}>
+      <MemoryRouter>
         <QueryClientProvider client={queryClient}>
           <TestRoomChrome>{children}</TestRoomChrome>
         </QueryClientProvider>
@@ -42,28 +42,6 @@ function wrapper(queryClient: QueryClient, initialEntry = "/") {
     );
   };
 }
-
-it("opens the exact linked Run once while preserving the linked Message", () => {
-  const runtime = createDocumentTestRuntime();
-  const { result, rerender } = renderHook(
-    () => useRoomChatNavigation(runtime.client, "tenant", "room-all"),
-    {
-      wrapper: wrapper(
-        new QueryClient(),
-        "/?activityRun=run-a&agent=actor-a&message=message-a",
-      ),
-    },
-  );
-  rerender();
-  expect(openPanelTab).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      activityRunId: "run-a",
-      actorId: "actor-a",
-      activityRoomId: "room-all",
-    }),
-  );
-  expect(result.current.linkedMessageId).toBe("message-a");
-});
 
 describe("message file navigation", () => {
   it("opens a file card immediately and shares the validated detail request", async () => {

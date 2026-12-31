@@ -618,20 +618,19 @@ describe("TeamHub routes", () => {
     expect(screen.getByRole("button", { name: "Open Messages" })).toBeVisible();
   });
 
-  it("mounts the Work Item board at the bare dashboard", async () => {
+  it("renders the in-shell not-found page for bare /t/:tenantId/dashboard", async () => {
     const runtime = createTestTeamHubRuntime();
-    runtime.server.on("GET", "/v0/tenants/{tenantId}/work-items", () => ({
-      items: [],
-      page: { has_more: false },
-    }));
     const queryClient = testQueryClient();
     const router = createMemoryRouter(createAppRoutes(queryClient, runtime), {
       initialEntries: ["/t/tenant-northstar/dashboard"],
     });
+
     renderApp(queryClient, runtime, router);
+
     expect(
-      await screen.findByRole("heading", { name: "Fixture Dashboard" }),
+      await screen.findByRole("heading", { name: "Page not found" }),
     ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open Messages" })).toBeVisible();
   });
 
   it("preloads the Room chat chunk from /, /t/:tenantId/rooms, and /t/:tenantId/rooms/:roomId loaders", async () => {

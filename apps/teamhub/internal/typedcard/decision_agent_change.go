@@ -16,7 +16,7 @@ type AgentChangeView struct {
 
 // AgentChange is one field's current and new value.
 type AgentChange struct {
-	// Field is "name", "description", "prompt", or "models".
+	// Field is "name", "description", or "prompt".
 	Field  string  `json:"field"`
 	Before *string `json:"before,omitempty"`
 	After  string  `json:"after"`
@@ -40,9 +40,6 @@ type AgentChangeDecision struct {
 // agentChangeTitle is the card's title, the same in the Room and in the
 // Agent's notice.
 func agentChangeTitle(view AgentChangeView) string {
-	if len(view.Changes) == 1 && view.Changes[0].Field == "models" {
-		return "Switch Agent models (" + view.AgentName + ")"
-	}
 	if view.Action == "create" {
 		return "Create Agent “" + view.AgentName + "”"
 	}
@@ -53,15 +50,6 @@ func agentChangeNoticeText(decisionID string, view AgentChangeView, status, comm
 	prefix := fmt.Sprintf("Agent change confirmation %s (%s): ", decisionID, agentChangeTitle(view))
 	switch status {
 	case "succeeded":
-		if len(view.Changes) == 1 && view.Changes[0].Field == "models" {
-			var batch struct {
-				ID      string `json:"batch_id"`
-				Applied int    `json:"applied"`
-				Total   int    `json:"total"`
-			}
-			_ = json.Unmarshal(result.Data, &batch)
-			return prefix + fmt.Sprintf("the sponsor approved the batch. Updated %d of %d. Read the results with teamhub agent batch-model-switch get --batch-id %s.", batch.Applied, batch.Total, batch.ID)
-		}
 		if view.Action == "create" {
 			var created struct {
 				ActorID string `json:"actor_id"`

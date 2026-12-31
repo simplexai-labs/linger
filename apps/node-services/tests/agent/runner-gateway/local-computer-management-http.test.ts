@@ -121,25 +121,6 @@ describe("Agent Management Local Computer routes", () => {
     expect(management.finalizedDeletedAgentIds).toEqual(["agent-orphan"]);
   });
 
-  it("forwards only uncached GET process reads", async () => {
-    const management = new RecordingLocalComputerManagement();
-    const address = await startServer(management);
-    const path =
-      address +
-      "/v1/tenants/tenant-acme/owners/actor-alice/local-computers/computer-alice/processes";
-    const result = await authenticatedFetch(path, { method: "GET" });
-    expect(result.status).toBe(200);
-    expect(result.headers.get("cache-control")).toBe("no-store");
-    expect(await result.json()).toMatchObject({
-      generation: "session",
-      processes: [],
-    });
-    expect((await authenticatedFetch(path, { method: "POST" })).status).toBe(
-      405,
-    );
-    expect(management.mutationComputerIds).toHaveLength(0);
-  });
-
   it("accepts POST JSON body with allowed_agent_ids on static-metrics and request-metrics routes and rejects >500 entries or GET", async () => {
     const management = new RecordingLocalComputerManagement();
     const address = await startServer(management);
@@ -324,15 +305,6 @@ class RecordingLocalComputerManagement implements LocalAgentRunnerManagement {
     if (this.offline) throw new LocalComputerOfflineError();
     this.placements.push(requirement);
     return { id: "codex-default", label: "Codex default" };
-  }
-
-  async readProcesses() {
-    return {
-      generation: "session",
-      sampled_at: new Date().toISOString(),
-      partial: false,
-      processes: [],
-    };
   }
 
   async readLocalModelsStaticMetrics(command: LocalModelsStaticMetricsCommand) {

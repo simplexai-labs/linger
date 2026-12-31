@@ -42,11 +42,7 @@ import {
   setMemoryLogger,
 } from "../../src/memory/run-telemetry.js";
 import { recordSessionTrackingCompleted } from "../../src/memory/tracking-checkpoint.js";
-import { dreamProactiveForSubject } from "../../src/memory/proactive-dreaming.js";
-import {
-  BackgroundPausedError,
-  ModelCallError,
-} from "../../src/runtime-model-call.js";
+import { ModelCallError } from "../../src/runtime-model-call.js";
 let root: string;
 const date = "2026-10-17";
 // stagePocketNote writes this frontmatter for every Pocket Note.
@@ -356,34 +352,4 @@ it("keeps a Runtime availability failure distinct from a model deadline", async 
   ).rejects.toThrow(
     "1 of 1 Daily subjects failed: agent_alice: The Runtime never started",
   );
-});
-
-it.each(["proactive_dreaming", "tracking_items"] as const)(
-  "defers only the paused %s after a completed Daily",
-  async (step) => {
-    const dream = vi.mocked(dreamProactiveForSubject);
-    (step === "tracking_items" ? tracking : dream).mockRejectedValueOnce(
-      new BackgroundPausedError(),
-    );
-    const command = ["run", ...args().slice(1)];
-    const result = await runDailyCli(command);
-    expect(result).toMatchObject({
-      processedSubjectCount: 1,
-      pausedFollowUps: [step],
-    });
-    expect(dream).toHaveBeenCalledOnce();
-    expect(tracking).toHaveBeenCalledOnce();
-    await runDailyCli(command, step);
-    expect(dayRead).toHaveBeenCalledOnce();
-    expect(dream).toHaveBeenCalledTimes(step === "proactive_dreaming" ? 2 : 1);
-    expect(tracking).toHaveBeenCalledTimes(step === "tracking_items" ? 2 : 1);
-  },
-);
-
-it("keeps a mid-read Daily pause distinct from a failed subject", async () => {
-  dayRead.mockRejectedValueOnce(new BackgroundPausedError());
-  await expect(runDailyCli(["run", ...args().slice(1)])).rejects.toBeInstanceOf(
-    BackgroundPausedError,
-  );
-  expect(tracking).not.toHaveBeenCalled();
 });

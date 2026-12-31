@@ -136,8 +136,8 @@ func TestOnlyATemplateOriginConflictMeansTheListenerIsInstalled(t *testing.T) {
 		{errors.New("boom"), false},
 		{nil, false},
 	} {
-		if got := IsListenerAlreadyInstalled(check.err); got != check.want {
-			t.Errorf("IsListenerAlreadyInstalled(%v)=%v, want %v", check.err, got, check.want)
+		if got := isListenerAlreadyInstalled(check.err); got != check.want {
+			t.Errorf("isListenerAlreadyInstalled(%v)=%v, want %v", check.err, got, check.want)
 		}
 	}
 }

@@ -17,14 +17,12 @@ import {
   memo,
   Suspense,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import { ForkChatContext } from "./agent-chat-tools";
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -947,14 +945,6 @@ function ConversationMessageActions({
   const actionsRef = useRef<HTMLDivElement>(null);
   const overflowItems: ActionMenuItem[] = [];
 
-  const fork = useContext(ForkChatContext);
-  if (fork) {
-    overflowItems.push({
-      icon: <Icon icon={Message01Icon} size={14} />,
-      label: t(chatMessages.forkFromHere),
-      onSelect: () => fork(message.id),
-    });
-  }
   if (onForwardMessage) {
     overflowItems.push({
       icon: <Icon icon={SentIcon} size={14} />,

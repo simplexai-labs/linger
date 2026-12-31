@@ -573,10 +573,7 @@ function RoomSurfaceContent({
                   onExitAnimationEnd={onPanelExitAnimationEnd}
                   onOpenProfile={openProfile}
                   onOpenRoomSettings={
-                    room.kind === "room" &&
-                    !room.channel &&
-                    !room.session_kind &&
-                    currentActorIsOwner
+                    room.kind === "room" && !room.channel && currentActorIsOwner
                       ? () =>
                           openPanelTab({
                             kind: "roomSettings",
@@ -828,9 +825,7 @@ function RoomHeader({
         <MobileNavigationButton />
       </div>
       <div className="flex min-w-0 items-center justify-center gap-2">
-        {room.session_kind ? (
-          <h1 className="min-w-0 truncate text-sm font-medium">{room.name}</h1>
-        ) : room.channel ? null : (
+        {room.channel ? null : (
           <>
             {/* Avatar + name chip; the avatar button covers the whole chip and
                 toggles the Agent or Room page in the side panel. */}
