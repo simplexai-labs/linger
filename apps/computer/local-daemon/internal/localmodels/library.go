@@ -495,6 +495,10 @@ func (l *Library) stopState() (stopping bool, stopGen uint64) {
 	return l.closed || l.stoppingCount > 0, l.stopGen
 }
 
+func (l *Library) isStopGenStaleLocked(expectedStopGen *uint64) bool {
+	return l.closed || l.ctx.Err() != nil || l.stoppingCount > 0 || (expectedStopGen != nil && l.stopGen != *expectedStopGen)
+}
+
 func (l *Library) currentTool() *Tool {
 	if l == nil {
 		return nil
@@ -1338,7 +1342,7 @@ func (l *Library) finishRefreshLocked(
 	var effectiveSpecs []DirectPiModelSpec
 	var refreshGen uint64
 	if snapshot.Available {
-		l.reconcileProbes(ctx, &snapshot, parsedSpecs)
+		l.reconcileProbes(ctx, &snapshot, parsedSpecs, startStopGen)
 		if ctx.Err() != nil {
 			return snapshot
 		}
@@ -1353,7 +1357,7 @@ func (l *Library) finishRefreshLocked(
 				rawSpecs, err = client.bindChat(rawSpecs, snapshot.Models)
 			}
 			if err != nil {
-				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle)
+				return l.commitIfUnstopped(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle, &startStopGen)
 			}
 		}
 		l.mu.Lock()
@@ -1387,7 +1391,7 @@ func (l *Library) finishRefreshLocked(
 				syncProfile()
 			}
 			if bindingFailed {
-				return l.commit(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle)
+				return l.commitIfUnstopped(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle, &startStopGen)
 			}
 		}
 	} else {
@@ -1478,7 +1482,7 @@ func (l *Library) finishRefreshLocked(
 	if catalogChanged {
 		l.catalogChanged()
 	}
-	l.reconcile(committed)
+	l.reconcileIfUnstopped(committed, &startStopGen)
 	return committed
 }
 
@@ -1917,9 +1921,18 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 }
 
 func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
+	return l.commitIfUnstopped(snapshot, postSettle, nil)
+}
+
+func (l *Library) commitIfUnstopped(snapshot wire.LocalModelsSnapshot, postSettle bool, startStopGen *uint64) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
+	if startStopGen != nil && l.isStopGenStaleLocked(startStopGen) {
+		current := l.currentSnapshotLocked()
+		l.mu.Unlock()
+		return current
+	}
 	published := l.commitLocked(snapshot, postSettle)
 	l.mu.Unlock()
 	l.publish(published)
@@ -2584,7 +2597,7 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 		return
 	}
 	readKitEvents(l, follow, parseEvent, func(events <-chan libraryEvent, ended <-chan jobTailResult) {
-		l.superviseJob(action, events, ended, answer, refreshOnRefusal)
+		l.superviseJobWithStopGen(action, events, ended, answer, refreshOnRefusal, gen)
 	})
 }
 
@@ -2643,10 +2656,33 @@ func (l *Library) tailLegacy(action Action, path string, exited <-chan int, cons
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
 func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool) {
+	_, startStopGen := l.stopState()
+	l.superviseJobWithStopGen(action, events, ended, answer, refreshOnRefusal, startStopGen)
+}
+
+func (l *Library) superviseJobWithStopGen(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool, startStopGen uint64) {
 	active := &job{action: action}
 	answered := false
 	accepted := false
 	jobModelID := action.Model
+	registeredJobID := ""
+	registerJobLocked := func(id string) {
+		if id == "" || registeredJobID != "" || l.isStopGenStaleLocked(&startStopGen) {
+			return
+		}
+		if existing, exists := l.jobs[id]; exists && existing != active {
+			return
+		}
+		l.jobs[id], registeredJobID = active, id
+		delete(l.causes, id)
+	}
+	unregisterJobLocked := func() {
+		if registeredJobID != "" && l.jobs[registeredJobID] == active {
+			delete(l.jobs, registeredJobID)
+		}
+		registeredJobID = ""
+	}
+	defer func() { l.mu.Lock(); unregisterJobLocked(); l.mu.Unlock() }()
 	secretToken := ""
 	if action.CustomDownload != nil {
 		secretToken = action.CustomDownload.Token
@@ -2672,10 +2708,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 						invalidated = append(invalidated, l.cancelPrefixWarmupLocked(unloadModel)...)
 					}
 				}
-				if jobModelID != "" {
-					l.jobs[jobModelID] = active
-					delete(l.causes, jobModelID)
-				}
+				registerJobLocked(jobModelID)
 				l.mu.Unlock()
 				if action.Name == ActionLoad {
 					l.notifyBeforeModelTeardown()
@@ -2693,6 +2726,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				jobModelID = candidate
 			}
 		}
+		if accepted && registeredJobID == "" && jobModelID != "" {
+			l.mu.Lock()
+			registerJobLocked(jobModelID)
+			l.mu.Unlock()
+		}
 		switch event.Event {
 		case "progress":
 			reply(nil)
@@ -2703,11 +2741,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 					// Publish downloading right away so refreshes do not see the
 					// stale absent state while library status runs. Loads wait for
 					// phaseStarted so pool reservations and unloads appear atomically.
-					l.progress(event)
+					l.applyProgressEventIfUnstopped(event, false, &startStopGen)
 				}
-				l.phaseStarted(event)
+				l.phaseStartedWithStopGen(event, startStopGen)
 			} else {
-				l.progress(event)
+				l.applyProgressEventIfUnstopped(event, false, &startStopGen)
 			}
 		case "result":
 			reply(nil)
@@ -2767,8 +2805,8 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		return
 	}
 	l.mu.Lock()
+	unregisterJobLocked()
 	if jobModelID != "" {
-		delete(l.jobs, jobModelID)
 		l.downloadTracker.clear(jobModelID)
 		l.jobEnded[jobModelID] = l.commits
 		if action.Name == ActionLoad && final != nil && final.Event == "result" {
@@ -2825,7 +2863,19 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 // with backoff until a read succeeds: the job may stay in this phase for
 // minutes, so recovery must not wait for its next phase.
 func (l *Library) phaseStarted(event libraryEvent) {
+	stopping, startStopGen := l.stopState()
+	if stopping {
+		return
+	}
+	l.phaseStartedWithStopGen(event, startStopGen)
+}
+
+func (l *Library) phaseStartedWithStopGen(event libraryEvent, startStopGen uint64) {
 	l.refreshMu.Lock()
+	if stopping, stopGenNow := l.stopState(); stopping || stopGenNow != startStopGen {
+		l.refreshMu.Unlock()
+		return
+	}
 	readAfterSettle := l.settled()
 	tool, gen := l.toolHandle.Snapshot()
 	snapshot, parsedSpecs := l.read(l.ctx, tool, gen)
@@ -2833,22 +2883,32 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		l.refreshMu.Unlock()
 		return
 	}
+	if stopping, stopGenNow := l.stopState(); stopping || stopGenNow != startStopGen {
+		l.refreshMu.Unlock()
+		return
+	}
 	if !snapshot.Available {
 		l.refreshMu.Unlock()
-		l.applyProgressEvent(event, event.Phase == "load")
-		l.reconcile(snapshot)
+		l.applyProgressEventIfUnstopped(event, event.Phase == "load", &startStopGen)
+		l.reconcileIfUnstopped(snapshot, &startStopGen)
 		return
 	}
 	if event.Phase == "load" || event.Phase == "warm" {
 		applyProgress(&snapshot, event)
 	}
-	l.reconcileProbes(l.ctx, &snapshot, parsedSpecs)
+	l.reconcileProbes(l.ctx, &snapshot, parsedSpecs, startStopGen)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
 	}
 	l.publishMu.Lock()
 	l.mu.Lock()
+	if l.isStopGenStaleLocked(&startStopGen) {
+		l.mu.Unlock()
+		l.publishMu.Unlock()
+		l.refreshMu.Unlock()
+		return
+	}
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	if event.Phase != "load" && event.Phase != "warm" {
 		applyProgressWithTracker(&snapshot, event, l.downloadTracker, l.now())
@@ -2876,18 +2936,14 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	}
 }
 
-// progress applies a progress line to the current snapshot and publishes
-// it, at most once per progress interval; the last line of a burst is
-// published when the interval ends.
-func (l *Library) progress(event libraryEvent) {
-	l.applyProgressEvent(event, false)
-}
-
-func (l *Library) applyProgressEvent(event libraryEvent, immediate bool) {
+func (l *Library) applyProgressEventIfUnstopped(event libraryEvent, immediate bool, expectedStopGen *uint64) {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isStopGenStaleLocked(expectedStopGen) {
+		return
+	}
 	if l.current == nil || !applyProgressWithTracker(l.current, event, l.downloadTracker, l.now()) {
 		return
 	}
@@ -3055,10 +3111,10 @@ func cloneSnapshot(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
 // PIDs are alive (publishing throttled updates with zero Python forks) and runs
 // an authoritative Refresh once a job finishes, disappears, exits, or cannot be
 // read from disk, or when the last read failed (retrying with backoff).
-func (l *Library) reconcile(snapshot wire.LocalModelsSnapshot) {
+func (l *Library) reconcileIfUnstopped(snapshot wire.LocalModelsSnapshot, expectedStopGen *uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.polling || !l.needsRereadLocked(snapshot) {
+	if l.isStopGenStaleLocked(expectedStopGen) || l.polling || !l.needsRereadLocked(snapshot) {
 		return
 	}
 	l.polling = true

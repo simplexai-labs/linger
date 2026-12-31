@@ -18,7 +18,7 @@ type activeProbe struct {
 
 // A pending key after an inconclusive measurement keeps this load at one slot.
 // The Kit can still supply a measured capacity on a later status read.
-func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModelsSnapshot, specs []DirectPiModelSpec) {
+func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModelsSnapshot, specs []DirectPiModelSpec, expectedStopGen uint64) {
 	observed := make(map[string]runtimeObservation, len(specs))
 	for _, spec := range specs {
 		if spec.runtime.instanceID != "" {
@@ -33,7 +33,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 			l.notifyBeforeModelTeardown()
 		}
 	}()
-	if ctx.Err() != nil || l.closed || l.ctx.Err() != nil || l.stoppingCount > 0 {
+	if ctx.Err() != nil || l.isStopGenStaleLocked(&expectedStopGen) {
 		return
 	}
 	pending := make(map[string]probeTarget)
