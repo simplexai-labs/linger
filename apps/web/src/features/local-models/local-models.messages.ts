@@ -127,6 +127,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "Running under tight memory — closing unused apps improves responsiveness.",
   tightMemoryHighDetail:
     "Running under high memory pressure — closing unused apps improves responsiveness.",
+  elasticMemoryHint:
+    "Runs with elastic memory — some experts load from RAM or disk; closing other apps can improve speed.",
   actionDownload: "Download",
   actionLoad: "Start",
   actionResume: "Resume",
@@ -155,6 +157,9 @@ export const localModelsMessages = defineMessages("localModels", {
   factParameters: "Parameters",
   factSystem: "System",
   factMemory: "Memory",
+  factMinMemory: "Min. runtime memory",
+  factFullSpeedMemory: "Full speed {size}",
+  factEngine: "Engine",
   factOnDisk: "On disk",
   factDownload: "Download",
   factContext: "Context",
@@ -175,6 +180,16 @@ export const localModelsMessages = defineMessages("localModels", {
   notEnoughMemoryTitle: "Not enough memory",
   notEnoughMemoryBody:
     "{name} needs {need}; {free} is free. Close some apps and try again.",
+  notEnoughMemoryBodyBasis:
+    "{name} needs {need} ({available} available at check, {budgetFree} model budget free). Close some apps and try again.",
+  notEnoughMemoryBodyPlace:
+    "{name} needs {need} of {place}; {free} is free. Close some apps and try again.",
+  notEnoughMemoryBodyPlaceBasis:
+    "{name} needs {need} of {place} ({available} available at check, {budgetFree} pool budget free). Close some apps and try again.",
+  notEnoughMemoryHeadroom:
+    "Not enough free memory right now to start {name}. Close some apps and try again.",
+  notEnoughMemoryHeadroomPlace:
+    "Not enough free {place} right now to start {name}. Close some apps and try again.",
   loadAnywayWarning: "Starting anyway may slow the computer down.",
   unloadAndLoad: "Stop and start",
   roomFreeNow:
@@ -326,7 +341,13 @@ export const localModelsMessages = defineMessages("localModels", {
   errorLoadNoRoom: "There wasn't enough free memory to start it.",
   errorLoadNoRoomShortfall:
     "Needs {shortfall} more free memory ({free} free, {need} minimum required).",
+  errorLoadNoRoomShortfallPlace:
+    "Needs {shortfall} more free {place} ({free} free, {need} minimum required).",
+  errorLoadNoRoomShortfallBasis:
+    "Needs {shortfall} more free memory ({need} minimum required; {available} available at check, {budgetFree} model budget free).",
   errorLoadNoRoomShortfallOnly: "Needs {shortfall} more free memory to start.",
+  errorLoadNoRoomShortfallPlaceOnly:
+    "Needs {shortfall} more free {place} to start.",
   errorMemoryInsufficient: "The computer doesn't have enough memory for it.",
   errorModelFilesMissing:
     "Its files are missing. Remove the model and download it again.",
@@ -346,14 +367,20 @@ export const localModelsMessages = defineMessages("localModels", {
     "It downloaded, but there wasn't enough free {place} to start it. Start it when there is room.",
   standbyShortfallVramSizes:
     "Downloaded and not running — needs {need} of GPU memory (VRAM), {have} available. Free VRAM, then click Start.",
+  standbyShortfallVramBasis:
+    "Downloaded and not running — needs {need} of GPU memory (VRAM) ({have} available at check, {budgetFree} VRAM budget free). Free VRAM, then click Start.",
   standbyShortfallVram:
     "Downloaded and not running — not enough GPU memory (VRAM) right now. Free VRAM, then click Start.",
   standbyShortfallRamSizes:
     "Downloaded and not running — needs {need} of system memory (RAM), {have} available. Free memory, then click Start.",
+  standbyShortfallRamBasis:
+    "Downloaded and not running — needs {need} of system memory (RAM) ({have} available at check, {budgetFree} RAM budget free). Free memory, then click Start.",
   standbyShortfallRam:
     "Downloaded and not running — not enough system memory (RAM) right now. Free memory, then click Start.",
   standbyShortfallMemorySizes:
     "Downloaded and not running — needs {need} of memory, {have} available. Free memory, then click Start.",
+  standbyShortfallMemoryBasis:
+    "Downloaded and not running — needs {need} of memory ({have} available at check, {budgetFree} model budget free). Free memory, then click Start.",
   standbyShortfallMemoryNeedOnly:
     "Downloaded and not running — needs {need} of memory to start. Free memory, then click Start.",
   standbyShortfallMemory:

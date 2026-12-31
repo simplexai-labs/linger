@@ -3125,3 +3125,200 @@ it("keeps subscription discovery independent of a broken local model installatio
   expect(result.localModels.eligible).toBe(false);
   expect(result.recommendation).toBe("codex");
 });
+
+it("prefers Tier 1 full-speed model over Tier 2 elastic model when promoting from library, and falls back to Tier 2 when no Tier 1 fits", async () => {
+  const GIB = 1024 ** 3;
+  const freeRam = Math.round(9.4 * GIB);
+  const runCase = async (models: Record<string, unknown>[]) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          report: {
+            schema: "localmodels.setup-report/v1",
+            facts: {
+              platform: "darwin",
+              arch: "arm64",
+              ram: { total_bytes: 24 * GIB },
+              disk: { free_bytes: 200 * GIB },
+              gpus: [],
+            },
+            stack: {
+              available: false,
+              state: "blocked-now",
+              hardwareCapable: true,
+              basis: "capacity",
+              reasons: [
+                {
+                  code: "free-memory-required",
+                  message: "Not enough free memory.",
+                },
+              ],
+              plan: null,
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: {
+              platform: "darwin",
+              arch: "arm64",
+              ram_total_bytes: 24 * GIB,
+              ram_available_bytes: freeRam,
+            },
+            models,
+          },
+        }),
+        stderr: "",
+      })),
+    });
+
+  const elasticPoly = {
+    id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+    name: "Inkling 2 Mini (UD-Q4_K_XL)",
+    display_name: "Inkling 2 Mini",
+    quant: "UD-Q4_K_XL",
+    engine: "polystrata",
+    fit: "unified",
+    fits_now: true,
+    recommended: true,
+    quality_score: 62,
+    download_bytes: Math.round(11 * GIB),
+    memory_bytes: Math.round(13.1 * GIB),
+    minimum_memory_bytes: Math.round(8.2 * GIB),
+    availability: { downloadable: true },
+  };
+  const fullSpeedModel = {
+    id: "ornith-1.5-9b:Q4_K_M",
+    name: "Ornith 1.5 9B (Q4_K_M)",
+    display_name: "Ornith 1.5 9B",
+    quant: "Q4_K_M",
+    engine: "llama.cpp",
+    fit: "unified",
+    fits_now: true,
+    quality_score: 48,
+    download_bytes: Math.round(5.5 * GIB),
+    memory_bytes: Math.round(7.5 * GIB),
+    availability: { downloadable: true },
+  };
+
+  // Both fit: prefers full-speed Tier 1 over elastic Tier 2.
+  const bothReport = await runCase([elasticPoly, fullSpeedModel]);
+  expect(bothReport.localModels.eligible).toBe(true);
+  expect(bothReport.localModels.state).toBe("ready");
+  expect(bothReport.localModels.libraryModel).toBe("ornith-1.5-9b:Q4_K_M");
+  expect(
+    bothReport.localModels.models?.find(
+      (m) => m.library === "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+    )?.elasticDegraded,
+  ).toBe(true);
+
+  // Only Tier 2 fits: falls back cleanly to elastic PolyStrata rather than blocking.
+  const elasticOnlyReport = await runCase([elasticPoly]);
+  expect(elasticOnlyReport.localModels.eligible).toBe(true);
+  expect(elasticOnlyReport.localModels.state).toBe("ready");
+  expect(elasticOnlyReport.localModels.libraryModel).toBe(
+    "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+  );
+});
+
+it("promotes confirmed Tier 1 over an already-ready elastic stack.plan and falls back to stack.plan when no Tier 1 fits", async () => {
+  const GIB = 1024 ** 3;
+  const freeRam = Math.round(9.4 * GIB);
+  const runReadyPlanCase = async (models: Record<string, unknown>[]) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          report: {
+            schema: "localmodels.setup-report/v1",
+            facts: {
+              platform: "darwin",
+              arch: "arm64",
+              ram: { total_bytes: 24 * GIB },
+              disk: { free_bytes: 200 * GIB },
+              gpus: [],
+            },
+            stack: {
+              available: true,
+              state: "ready",
+              hardwareCapable: true,
+              reasons: [],
+              plan: {
+                llm: {
+                  model: {
+                    id: "inkling-2-mini-q4-poly",
+                    quant: "UD-Q4_K_XL",
+                  },
+                  placement: { gpus: [] },
+                },
+                budget: {
+                  download_bytes: 11 * GIB,
+                  disk_needed_bytes: 11 * GIB,
+                  ram_needed_bytes: Math.round(13.1 * GIB),
+                },
+              },
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: {
+              platform: "darwin",
+              arch: "arm64",
+              ram_total_bytes: 24 * GIB,
+              ram_available_bytes: freeRam,
+            },
+            models,
+          },
+        }),
+        stderr: "",
+      })),
+    });
+
+  const elasticPoly = {
+    id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+    name: "Inkling 2 Mini (UD-Q4_K_XL)",
+    display_name: "Inkling 2 Mini",
+    quant: "UD-Q4_K_XL",
+    engine: "polystrata",
+    fit: "unified",
+    fits_now: true,
+    recommended: true,
+    quality_score: 62,
+    download_bytes: 11 * GIB,
+    memory_bytes: Math.round(13.1 * GIB),
+    minimum_memory_bytes: Math.round(8.2 * GIB),
+    availability: { downloadable: true },
+  };
+  const fullSpeedModel = {
+    id: "ornith-1.5-9b:Q4_K_M",
+    name: "Ornith 1.5 9B (Q4_K_M)",
+    display_name: "Ornith 1.5 9B",
+    quant: "Q4_K_M",
+    engine: "llama.cpp",
+    fit: "unified",
+    fits_now: true,
+    quality_score: 48,
+    download_bytes: Math.round(5.5 * GIB),
+    memory_bytes: Math.round(7.5 * GIB),
+    availability: { downloadable: true },
+  };
+
+  // Ready elastic stack.plan + fitting Tier 1: promotes Tier 1 so Step 2 matches prepareLocalModels.
+  const promoted = await runReadyPlanCase([elasticPoly, fullSpeedModel]);
+  expect(promoted.localModels.eligible).toBe(true);
+  expect(promoted.localModels.state).toBe("ready");
+  expect(promoted.localModels.libraryModel).toBe("ornith-1.5-9b:Q4_K_M");
+  expect(promoted.localModels.estimate.model).toBe("Ornith 1.5 9B");
+
+  // Ready elastic stack.plan with no Tier 1 fitting: preserves stack.plan cleanly.
+  const keptElastic = await runReadyPlanCase([elasticPoly]);
+  expect(keptElastic.localModels.eligible).toBe(true);
+  expect(keptElastic.localModels.state).toBe("ready");
+  expect(keptElastic.localModels.libraryModel).toBe(
+    "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+  );
+});

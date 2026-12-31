@@ -346,6 +346,9 @@ export interface SetupModelOption {
   readonly downloadBytes: number;
   readonly memoryBytes: number;
   readonly fits: boolean;
+  // True when this fitting build runs in elastic/streaming memory mode rather
+  // than full-speed resident memory.
+  readonly elasticDegraded?: true;
   // For one that does not fit: the memory it needs, and whether it can
   // never fit this computer rather than not fitting the memory free now.
   readonly needsMemoryBytes?: number;

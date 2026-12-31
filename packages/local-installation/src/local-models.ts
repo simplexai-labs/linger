@@ -4,7 +4,14 @@ import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
-import { isLibraryModel, pickBestFittingSetupModel } from "./setup-models.js";
+import {
+  buildLibraryMemoryContext,
+  isElasticDegradedLibraryRow,
+  isLibraryModel,
+  parseSetupModelEnum,
+  pickBestFittingSetupModel,
+  SETUP_FITS,
+} from "./setup-models.js";
 
 import {
   atomicPrivate,
@@ -128,6 +135,7 @@ interface ObservedLibraryModel {
   downloadable: boolean;
   /** `undefined` when an older library-status/v1 kit omits `fits_now`. */
   fitsNow?: boolean;
+  elasticDegraded?: boolean;
   bestForHost?: boolean;
   bestForTier?: boolean;
   quality?: number;
@@ -453,6 +461,7 @@ function observeLibraryStatus(
         return [];
       })
     : [];
+  const memoryContext = buildLibraryMemoryContext(parsed);
   const loadedModels: ObservedLibraryModel[] = [];
   const loadingIds: string[] = [];
   const idleModels: ObservedLibraryModel[] = [];
@@ -464,6 +473,7 @@ function observeLibraryStatus(
       entry.availability && typeof entry.availability === "object"
         ? (entry.availability as { downloadable?: unknown })
         : undefined;
+    const fit = parseSetupModelEnum(entry.fit, SETUP_FITS);
     const qualityScore =
       typeof entry.quality_score === "number" &&
       Number.isSafeInteger(entry.quality_score) &&
@@ -477,6 +487,11 @@ function observeLibraryStatus(
       entry.suitability_rank >= 1
         ? entry.suitability_rank
         : undefined;
+    const elasticDegraded = isElasticDegradedLibraryRow(
+      entry,
+      fit,
+      memoryContext,
+    );
     const model: ObservedLibraryModel = {
       id: entry.id,
       piModel: typeof entry.pi_model === "string" ? entry.pi_model : "",
@@ -495,6 +510,7 @@ function observeLibraryStatus(
       ...(typeof entry.fits_now === "boolean"
         ? { fitsNow: entry.fits_now }
         : {}),
+      ...(elasticDegraded ? { elasticDegraded: true } : {}),
       ...(entry.best_for_host === true ? { bestForHost: true } : {}),
       ...(entry.best_for_tier === true ? { bestForTier: true } : {}),
       ...(qualityScore !== undefined ? { quality: qualityScore } : {}),

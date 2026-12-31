@@ -99,6 +99,7 @@ import {
   hostBlockerCopy,
   libraryUnavailableCopy,
   loadNoRoomRefusalCopy,
+  loadShortfallBasisOptions,
   memoryInsufficientRefusalCopy,
   modelSourceReadErrorCopy,
 } from "./local-models-copy";
@@ -142,6 +143,7 @@ import {
   parseLocalModelRefusalDetails,
   poolFreeBytes,
   poolOf,
+  primaryPoolOf,
   requiredLoadBytes,
   type LocalModelRefusalDetails,
   type ModelCardGroup,
@@ -1513,13 +1515,14 @@ function Library({
       ? find(dialog.modelId)
       : undefined;
   const dialogPool = dialogEntry
-    ? poolOf(view, dialogEntry.model.pool)
+    ? (poolOf(view, dialogEntry.model.pool) ?? primaryPoolOf(view))
     : undefined;
   const makeRoom =
     dialog?.kind === "makeRoom" && dialogEntry
       ? (loadCheck(view, dialogEntry.model) ??
         (dialogPool
           ? {
+              fitsNow: true,
               freeBytes: poolFreeBytes(dialogPool),
               kept: [],
               loaded: [],
@@ -1791,20 +1794,7 @@ function Library({
       ? [looseFeatured, ...sections.blocked]
       : sections.blocked;
 
-  const primaryPool = useMemo(() => {
-    if (!view.pools?.length) return undefined;
-    const gpus = view.pools.filter((pool) => pool.kind === "gpu");
-    const unified = view.pools.filter((pool) => pool.kind === "unified");
-    const candidates = gpus.length
-      ? gpus
-      : unified.length
-        ? unified
-        : view.pools;
-    return [...candidates].sort(
-      (a, b) =>
-        b.total_bytes - a.total_bytes || poolFreeBytes(b) - poolFreeBytes(a),
-    )[0];
-  }, [view.pools]);
+  const primaryPool = useMemo(() => primaryPoolOf(view), [view]);
   const freeMemoryBytes = primaryPool ? poolFreeBytes(primaryPool) : undefined;
   const freeMemoryText =
     primaryPool && freeMemoryBytes !== undefined
@@ -1867,11 +1857,24 @@ function Library({
                 <span className="flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {(() => {
+                      const shortfallOptions = loadShortfallBasisOptions(
+                        view,
+                        failure.refusal?.pool ?? failedEntry?.model.pool,
+                        t,
+                      );
                       const reason =
                         failure.code === "LOCAL_MODEL_NO_ROOM"
-                          ? loadNoRoomRefusalCopy(failure.refusal, t)
+                          ? loadNoRoomRefusalCopy(
+                              failure.refusal,
+                              t,
+                              shortfallOptions,
+                            )
                           : failure.code === "LOCAL_MODEL_MEMORY_INSUFFICIENT"
-                            ? memoryInsufficientRefusalCopy(failure.refusal, t)
+                            ? memoryInsufficientRefusalCopy(
+                                failure.refusal,
+                                t,
+                                shortfallOptions,
+                              )
                             : actionErrorCopy(
                                 failure.code,
                                 t,

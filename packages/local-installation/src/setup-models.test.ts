@@ -1124,3 +1124,261 @@ it("handles DISK_INSUFFICIENT with and without reason.need_bytes without mixing 
   });
   expect(listing.models[2]?.needsMemoryBytes).toBeUndefined();
 });
+
+it("derives elasticDegraded for Tier 2 elastic models, prefers Tier 1 over Tier 2 in pickBestFittingSetupModel, and preserves legacy compatibility", async () => {
+  const GIB = 1024 ** 3;
+  // 1. Windows 8 GB GPU (6.0 GiB VRAM free) + Mac 24 GB soft-overcommit + Tier 1 full-speed build.
+  const elasticWinDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "windows",
+      arch: "x86_64",
+      ram_total_bytes: 32 * GIB,
+      ram_available_bytes: 18 * GIB,
+      gpus: [
+        {
+          index: 0,
+          name: "RTX 4060",
+          total_bytes: 8 * GIB,
+          free_bytes: Math.round(6.0 * GIB),
+        },
+      ],
+    },
+    pools: [
+      {
+        id: "gpu:0",
+        total_bytes: 8 * GIB,
+        used_bytes: Math.round(2.0 * GIB),
+      },
+    ],
+    models: [
+      {
+        id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+        name: "Inkling 2 Mini (UD-Q3_K_XL)",
+        quant: "UD-Q3_K_XL",
+        engine: "polystrata",
+        fit: "gpu",
+        pool: "gpu:0",
+        fits_now: true,
+        recommended: true,
+        quality_score: 62,
+        download_bytes: Math.round(12.5 * GIB),
+        memory_bytes: Math.round(8.05 * GIB),
+        minimum_memory_bytes: Math.round(5.25 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark X2.6 4B (Q4_K_M)",
+        quant: "Q4_K_M",
+        engine: "llama.cpp",
+        fit: "gpu",
+        pool: "gpu:0",
+        fits_now: true,
+        quality_score: 44,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.5 * GIB),
+        minimum_memory_bytes: Math.round(4.5 * GIB),
+        availability: { downloadable: true },
+      },
+    ],
+  };
+
+  const winListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(elasticWinDoc),
+  });
+  expect(winListing.models[0]).toMatchObject({
+    library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    fits: true,
+    elasticDegraded: true,
+  });
+  expect(winListing.models[1]?.fits).toBe(true);
+  expect(winListing.models[1]?.elasticDegraded).toBeUndefined();
+
+  // First-run recommendation prefers full-speed Tier 1 over elastic Tier 2 even when Tier 2 is higher quality / recommended.
+  expect(pickBestFittingSetupModel(winListing.models)?.library).toBe(
+    "spark-x2.6-4b-q4km:Q4_K_M",
+  );
+  // Falls back to Tier 2 when no Tier 1 model fits.
+  expect(
+    pickBestFittingSetupModel([
+      winListing.models[0]!,
+      { ...winListing.models[1]!, fits: false },
+    ])?.library,
+  ).toBe("inkling-2-mini-q3-poly:UD-Q3_K_XL");
+
+  // 1b. Idle 8 GB Windows GPU (7.2 GiB free out of 8 GiB total, ~0.8 GiB desktop baseline):
+  //     7.5 GiB recommended PolyStrata flagship (5.25 GiB floor) meets the 7.0 GiB idle GPU cap
+  //     -> Tier 1 (elasticDegraded omitted) and stays #1 over a smaller non-recommended model.
+  const idleWinDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "windows",
+      arch: "x86_64",
+      ram_total_bytes: 32 * GIB,
+      ram_available_bytes: 18 * GIB,
+      gpus: [
+        {
+          index: 0,
+          name: "RTX 4060",
+          total_bytes: 8 * GIB,
+          free_bytes: Math.round(7.2 * GIB),
+        },
+      ],
+    },
+    pools: [
+      {
+        id: "gpu:0",
+        total_bytes: 8 * GIB,
+        used_bytes: Math.round(0.8 * GIB),
+      },
+    ],
+    models: [
+      {
+        id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+        name: "Inkling 2 Mini (UD-Q3_K_XL)",
+        quant: "UD-Q3_K_XL",
+        engine: "polystrata",
+        fit: "gpu",
+        pool: "gpu:0",
+        fits_now: true,
+        recommended: true,
+        quality_score: 62,
+        download_bytes: Math.round(12.5 * GIB),
+        memory_bytes: Math.round(7.5 * GIB),
+        minimum_memory_bytes: Math.round(5.25 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark X2.6 4B (Q4_K_M)",
+        quant: "Q4_K_M",
+        engine: "llama.cpp",
+        fit: "gpu",
+        pool: "gpu:0",
+        fits_now: true,
+        quality_score: 44,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.5 * GIB),
+        minimum_memory_bytes: Math.round(4.5 * GIB),
+        availability: { downloadable: true },
+      },
+    ],
+  };
+  const idleWinListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(idleWinDoc),
+  });
+  expect(idleWinListing.models[0]?.fits).toBe(true);
+  expect(idleWinListing.models[0]?.elasticDegraded).toBeUndefined();
+  expect(pickBestFittingSetupModel(idleWinListing.models)?.library).toBe(
+    "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+  );
+
+  // Same 7.5 GiB flagship on a busy 8 GB GPU (6.0 GiB free < 7.0 GiB idle GPU cap) -> Tier 2.
+  const busyFlagshipDoc = {
+    ...idleWinDoc,
+    host: {
+      ...idleWinDoc.host,
+      gpus: [
+        { ...idleWinDoc.host.gpus[0]!, free_bytes: Math.round(6.0 * GIB) },
+      ],
+    },
+    pools: [{ id: "gpu:0", total_bytes: 8 * GIB, used_bytes: 2 * GIB }],
+  };
+  const busyFlagshipListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(busyFlagshipDoc),
+  });
+  expect(busyFlagshipListing.models[0]).toMatchObject({
+    library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    fits: true,
+    elasticDegraded: true,
+  });
+
+  // 1c. Stray host_ram_bytes on a unified row never falsely triggers elasticDegraded,
+  //     and zero or stale load_free_bytes never overrides a known idle GPU poolFreeBytes.
+  const edgeDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 24 * GIB,
+      ram_available_bytes: 16 * GIB,
+      gpus: [
+        {
+          index: 0,
+          name: "RTX 4060",
+          total_bytes: 8 * GIB,
+          free_bytes: Math.round(7.2 * GIB),
+        },
+      ],
+    },
+    pools: [
+      { id: "unified", total_bytes: 19 * GIB, used_bytes: 3 * GIB },
+      { id: "gpu:0", total_bytes: 8 * GIB, used_bytes: Math.round(0.8 * GIB) },
+    ],
+    models: [
+      {
+        id: "unified-with-stray-host-ram:Q4_K_M",
+        name: "Unified Stray",
+        quant: "Q4_K_M",
+        fit: "unified",
+        pool: "unified",
+        fits_now: true,
+        download_bytes: 8 * GIB,
+        memory_bytes: 12 * GIB,
+        host_ram_bytes: 20 * GIB,
+        availability: { downloadable: true },
+      },
+      {
+        id: "idle-gpu-zero-load-free:Q4_K_M",
+        name: "Idle GPU Zero Load Free",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        pool: "gpu:0",
+        fits_now: true,
+        download_bytes: 6 * GIB,
+        memory_bytes: Math.round(7.5 * GIB),
+        minimum_memory_bytes: Math.round(5.25 * GIB),
+        load_free_bytes: 0,
+        availability: { downloadable: true },
+      },
+    ],
+  };
+  const edgeListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(edgeDoc),
+  });
+  expect(edgeListing.models[0]?.elasticDegraded).toBeUndefined();
+  expect(edgeListing.models[1]?.elasticDegraded).toBeUndefined();
+
+  // 2. Old kit omitting fits_now, minimum_memory_bytes, degraded, and memory_pressure_warning produces clean options without elasticDegraded.
+  const legacyDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 16 * GIB,
+      ram_available_bytes: 10 * GIB,
+    },
+    models: [
+      {
+        id: "ornith-1.5-9b:Q4_K_M",
+        name: "Ornith 1.5 9B (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "unified",
+        recommended: true,
+        download_bytes: Math.round(5.5 * GIB),
+        memory_bytes: Math.round(8.0 * GIB),
+        availability: { downloadable: true },
+      },
+    ],
+  };
+  const legacyListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(legacyDoc),
+  });
+  expect(legacyListing.models[0]).toMatchObject({
+    library: "ornith-1.5-9b:Q4_K_M",
+    fits: true,
+    recommended: true,
+  });
+  expect(legacyListing.models[0]?.elasticDegraded).toBeUndefined();
+});

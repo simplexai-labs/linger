@@ -707,10 +707,22 @@ export function resolveSetupLocalModels({
     isBlockedOnlyByMemoryOrPlan(rawReasons) ||
     (rawReasons.length === 0 && capacity);
   const confirmedFittingIds = libraryConfirmedFittingIds(library);
+  const matchedReadyPlanModel =
+    stack.available && rawState === "ready" && plan
+      ? findMatchingLibraryModel(
+          choices.models,
+          rawLibraryModel,
+          plan.llm.model.id,
+        )
+      : undefined;
   // Align onboarding eligibility with `library` (`prepareLocalModels` installs
-  // via `library download/load`): when legacy `stack` reports a memory or
-  // plan-selection block while `library` explicitly confirms a fitting model
-  // (`fits_now === true` or `state === "loaded"`), promote it directly.
+  // via `library download/load`):
+  // 1. When legacy `stack` reports a memory or plan-selection block while
+  //    `library` explicitly confirms a fitting model (`fits_now === true` or
+  //    `state === "loaded"`), promote it directly.
+  // 2. When `stack.plan` is ready on an elastic Tier 2 build while a confirmed
+  //    full-speed Tier 1 build fits, promote Tier 1 so Step 2 matches
+  //    `prepareLocalModels` (falling back to `stack.plan` when no Tier 1 fits).
   const promotedModel =
     (!stack.available || rawState !== "ready") && blockedOnlyByMemory
       ? pickBestFittingSetupModel(
@@ -718,7 +730,15 @@ export function resolveSetupLocalModels({
             confirmedFittingIds.has(option.library),
           ),
         )
-      : undefined;
+      : matchedReadyPlanModel?.elasticDegraded === true
+        ? pickBestFittingSetupModel(
+            choices.models.filter(
+              (option) =>
+                confirmedFittingIds.has(option.library) &&
+                !option.elasticDegraded,
+            ),
+          )
+        : undefined;
   const capableUnfitting =
     !promotedModel &&
     (!stack.available || rawState !== "ready") &&

@@ -13847,6 +13847,7 @@ describe("LocalServerModule setup sources", () => {
         downloadBytes: 11_424_613_007,
         memoryBytes: 9_556_302_233,
         fits: true,
+        elasticDegraded: true,
       },
       {
         library: "other:Q4_K_M",
@@ -13855,6 +13856,7 @@ describe("LocalServerModule setup sources", () => {
         quant: "Q4_K_M",
         engine: "future-engine",
         bestForTier: "yes",
+        elasticDegraded: "yes",
         quantFidelity: "invented_tier",
         downloadBytes: 1,
         memoryBytes: 1,
@@ -13874,6 +13876,7 @@ describe("LocalServerModule setup sources", () => {
       suitabilityRank: 1,
       bestForHost: true,
       bestForTier: true,
+      elasticDegraded: true,
       quantMethod: "gsq_rco",
       bitsPerWeight: 3.5,
       quantFidelity: "high_fidelity_compact",
@@ -13888,6 +13891,7 @@ describe("LocalServerModule setup sources", () => {
     expect(sanitized?.groupId).toBeUndefined();
     expect(sanitized?.engine).toBeUndefined();
     expect(sanitized?.bestForTier).toBeUndefined();
+    expect(sanitized?.elasticDegraded).toBeUndefined();
     expect(sanitized?.quantFidelity).toBeUndefined();
   });
 

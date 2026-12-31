@@ -4067,6 +4067,162 @@ describe("setup page model picker", () => {
     expect($("model-change").hidden).toBe(true);
     expect(button("model-change").disabled).toBe(true);
   });
+
+  it("keeps Tier 2 elastic options selectable with a gentle hint while keeping Tier 3 disabled", async () => {
+    const elasticCatalog: SetupLocalModelsCheck = {
+      ...capable,
+      memoryBytes: 24 * GB,
+      totalMemoryBytes: 24 * GB,
+      availableMemoryBytes: Math.round(9.4 * GB),
+      model: {
+        name: "Ornith 1.5 9B",
+        library: "ornith-1.5-9b:Q4_K_M",
+        downloadBytes: Math.round(5.5 * GB),
+        diskBytes: Math.round(5.5 * GB),
+        memoryBytes: Math.round(7.5 * GB),
+      },
+      models: [
+        option({
+          library: "ornith-1.5-9b:Q4_K_M",
+          name: "Ornith 1.5 9B (Q4_K_M)",
+          displayName: "Ornith 1.5 9B",
+          quant: "Q4_K_M",
+          featured: undefined,
+          downloadBytes: Math.round(5.5 * GB),
+          memoryBytes: Math.round(7.5 * GB),
+          fits: true,
+          quality: 48,
+          decodeTokS: 55,
+        }),
+        option({
+          library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+          name: "Inkling 2 Mini (UD-Q4_K_XL)",
+          displayName: "Inkling 2 Mini",
+          quant: "UD-Q4_K_XL",
+          engine: "polystrata",
+          engineDisplayName: "PolyStrata",
+          downloadBytes: 11 * GB,
+          memoryBytes: Math.round(13.1 * GB),
+          fits: true,
+          elasticDegraded: true,
+          quality: 62,
+          decodeTokS: 38,
+        }),
+        option({
+          library: "qwen3.8-flash-next:Q4_K_M",
+          name: "Qwen3.8 Flash Next (Q4_K_M)",
+          displayName: "Qwen3.8 Flash Next",
+          quant: "Q4_K_M",
+          featured: undefined,
+          downloadBytes: 42 * GB,
+          memoryBytes: 48 * GB,
+          fits: false,
+          tooLarge: true,
+          needsMemoryBytes: 48 * GB,
+        }),
+      ],
+    };
+
+    const { run } = await openPage(welcome(elasticCatalog), "welcome");
+    open("local");
+    // Step 2 opens on the full-speed Tier 1 build with no elastic hint yet.
+    expect($("local-model-name").textContent).toBe("Ornith 1.5 9B");
+    expect($("local-model-why-row").hidden).toBe(true);
+
+    $("model-change").click();
+    const tier1Row = rowFor("ornith-1.5-9b:Q4_K_M");
+    const tier2Row = rowFor("inkling-2-mini-q4-poly:UD-Q4_K_XL");
+    const tier3Row = rowFor("qwen3.8-flash-next:Q4_K_M");
+    expect(tier1Row.disabled).toBe(false);
+    expect(tier1Row.querySelector(".elastic-hint")).toBeNull();
+    // Tier 2 remains enabled/selectable with a non-blocking hint.
+    expect(tier2Row.disabled).toBe(false);
+    expect(tier2Row.dataset.elastic).toBe("true");
+    expect(tier2Row.querySelector(".elastic-hint")?.textContent).toBe(
+      "Some experts will load from memory or disk, slightly reducing speed.",
+    );
+    // Tier 3 remains disabled with its memory requirement.
+    expect(tier3Row.disabled).toBe(true);
+    expect(tier3Row.querySelector(".needs")?.textContent).toMatch(/64 GB/u);
+
+    // Selecting Tier 2 keeps Continue enabled and shows the gentle hint on the card.
+    run.mockResolvedValueOnce(
+      welcome(elasticCatalog, {
+        modelCheck: {
+          library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+          state: "checked",
+          fits: true,
+        },
+      }),
+    );
+    tier2Row.click();
+    await vi.waitFor(() =>
+      expect($("local-model-name").textContent).toBe("Inkling 2 Mini"),
+    );
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-model-why-row").dataset.tone).toBe("hint");
+    expect($("local-model-why").textContent).toBe(
+      "Some experts will load from memory or disk, slightly reducing speed.",
+    );
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // Chinese locale renders the translated gentle hint.
+    await openPage(welcome(elasticCatalog), "welcome", "zh-CN");
+    open("local");
+    $("model-change").click();
+    expect(
+      rowFor("inkling-2-mini-q4-poly:UD-Q4_K_XL").querySelector(".elastic-hint")
+        ?.textContent,
+    ).toBe(zhCN.setup.elasticMemoryHint);
+
+    // Submitting a recommended Tier 2 elastic option passes its explicit model id in local.start.
+    const recommendedElasticCatalog: SetupLocalModelsCheck = {
+      ...capable,
+      memoryBytes: 24 * GB,
+      totalMemoryBytes: 24 * GB,
+      availableMemoryBytes: Math.round(9.4 * GB),
+      model: {
+        name: "Inkling 2 Mini",
+        library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+        downloadBytes: 11 * GB,
+        diskBytes: 11 * GB,
+        memoryBytes: Math.round(13.1 * GB),
+      },
+      models: [
+        option({
+          library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+          name: "Inkling 2 Mini (UD-Q4_K_XL)",
+          displayName: "Inkling 2 Mini",
+          quant: "UD-Q4_K_XL",
+          engine: "polystrata",
+          engineDisplayName: "PolyStrata",
+          downloadBytes: 11 * GB,
+          memoryBytes: Math.round(13.1 * GB),
+          fits: true,
+          recommended: true,
+          elasticDegraded: true,
+        }),
+      ],
+    };
+    const { run: runElasticInstall } = await openPage(
+      welcome(recommendedElasticCatalog),
+      "welcome",
+    );
+    open("local");
+    button("settings-continue").click();
+    const nameInput = $("profile-name") as HTMLInputElement;
+    nameInput.value = "Alex";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    button("local-install").click();
+    await vi.waitFor(() =>
+      expect(installed(runElasticInstall)).toHaveLength(1),
+    );
+    expect(installed(runElasticInstall)[0]).toMatchObject({
+      op: "local.start",
+      runtime: "local",
+      model: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+    });
+  });
 });
 
 describe("setup page local model plan", () => {

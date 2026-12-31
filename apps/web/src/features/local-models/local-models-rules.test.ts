@@ -9,11 +9,13 @@ import {
   engineBadgeCopy,
   hostBlockerCopy,
   loadNoRoomRefusalCopy,
+  loadShortfallBasisOptions,
   modelErrorCopy,
   pressureWarningCopy,
   unavailableCopy,
 } from "./local-models-copy";
 import {
+  admissionTier,
   blockedReason,
   buildModelGroups,
   contextLabel,
@@ -2277,5 +2279,298 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(
       activeDownloadSections.market.map((g) => g.defaultEntry.model.id),
     ).toEqual([officialDownloading.id]);
+  });
+
+  it("classifies 3-tier elastic admission, trusts fits_now in loadCheck, preserves legacy fallback, and explains memory basis", () => {
+    // Tier 2 on an 8 GB discrete GPU when busy: 6.0 GB free, 5.25 GB min, 8.05 GB full, fits_now: true.
+    const winElastic = localModel({
+      engine: "polystrata",
+      fit: "gpu",
+      fits_now: true,
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(8.05),
+      minimum_memory_bytes: gb(5.25),
+      name: "Inkling 2 Mini",
+      note: { code: "NO_ROOM_TO_LOAD" },
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const win8View = labView({
+      models: [modelView(winElastic)],
+      pools: [{ ...gpuPool(0, 8), used_bytes: gb(2) }],
+    });
+    expect(loadCheck(win8View, winElastic)).toBeNull();
+    expect(admissionTier(win8View, winElastic)).toBe("elastic");
+    expect(isStandbyNoRoomModel(winElastic)).toBe(false);
+    expect(hasMemoryFitShortfall(winElastic)).toBe(false);
+
+    // Idle 8 GB discrete GPU (7.2 GB free out of 8 GB total, ~0.8 GB desktop baseline):
+    // 7.5 GB recipe with 5.25 GB floor caps achievable full-speed at 7.0 GB -> Tier 1 ("full").
+    const winIdleFlagship = localModel({
+      engine: "polystrata",
+      fit: "gpu",
+      fits_now: true,
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(7.5),
+      minimum_memory_bytes: gb(5.25),
+      name: "Inkling 2 Mini",
+      pool: "gpu:0",
+      recommended: true,
+      state: "idle",
+    });
+    const win8IdleView = labView({
+      models: [modelView(winIdleFlagship)],
+      pools: [{ ...gpuPool(0, 8), used_bytes: gb(0.8) }],
+    });
+    expect(loadCheck(win8IdleView, winIdleFlagship)).toBeNull();
+    expect(admissionTier(win8IdleView, winIdleFlagship)).toBe("full");
+    // Same recipe on a busy 8 GB GPU (6.0 GB free < 7.0 GB achievable full-speed cap) -> Tier 2 ("elastic").
+    const win8BusyFlagshipView = labView({
+      models: [modelView(winIdleFlagship)],
+      pools: [{ ...gpuPool(0, 8), used_bytes: gb(2) }],
+    });
+    expect(admissionTier(win8BusyFlagshipView, winIdleFlagship)).toBe(
+      "elastic",
+    );
+
+    // Tier 2 on 24 GB Mac soft-overcommit: 9.4 GB soft budget free, 8.2 GB min, 13.1 GB full.
+    const macElastic = localModel({
+      engine: "polystrata",
+      fit: "unified",
+      fits_now: true,
+      id: "inkling-2-mini-mac:UD-Q4_K_XL",
+      memory_bytes: gb(13.1),
+      minimum_memory_bytes: gb(8.2),
+      name: "Inkling 2 Mini",
+      pool: "unified",
+      state: "idle",
+    });
+    const mac24View = macView({
+      models: [modelView(macElastic)],
+      pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+    });
+    expect(loadCheck(mac24View, macElastic)).toBeNull();
+    expect(admissionTier(mac24View, macElastic)).toBe("elastic");
+
+    // Tier 1 full speed when pool has room for full memory_bytes.
+    const macFullView = macView({
+      models: [modelView(macElastic)],
+      pools: [{ ...memoryPool("unified", 24), used_bytes: gb(4) }],
+    });
+    expect(loadCheck(macFullView, macElastic)).toBeNull();
+    expect(admissionTier(macFullView, macElastic)).toBe("full");
+
+    // A loaded full-speed model is not misclassified as elastic just because its own allocation reduces free memory.
+    const loadedFull: typeof macElastic = { ...macElastic, state: "loaded" };
+    const loadedView = macView({
+      models: [modelView(loadedFull)],
+      pools: [{ ...memoryPool("unified", 18), used_bytes: gb(14) }],
+    });
+    expect(admissionTier(loadedView, loadedFull)).toBe("full");
+    expect(admissionTier(loadedView, { ...loadedFull, degraded: true })).toBe(
+      "elastic",
+    );
+
+    // Tier 3 blocked (`fits_now: false`) uses backend error/load counts consistently.
+    const macBlocked = localModel({
+      engine: "polystrata",
+      error: {
+        can_force: false,
+        code: "LOAD_NO_ROOM",
+        free_bytes: gb(15.1),
+        need_bytes: gb(34.6),
+        pool: "unified",
+        shortfall_bytes: gb(19.5),
+      },
+      fit: "unified",
+      fits_now: false,
+      id: "large-poly:UD-Q4_K_XL",
+      memory_bytes: gb(40),
+      minimum_memory_bytes: gb(34.6),
+      name: "Large Poly",
+      pool: "unified",
+      state: "failed",
+    });
+    const blockedView = macView({
+      models: [modelView(macBlocked)],
+      pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+    });
+    const check = loadCheck(blockedView, macBlocked);
+    expect(check).not.toBeNull();
+    expect(check?.fitsNow).toBe(false);
+    expect(check?.freeBytes).toBe(gb(15.1));
+    expect(check?.needBytes).toBe(gb(34.6));
+    expect(check?.shortfallBytes).toBe(gb(19.5));
+    expect(check?.canForce).toBe(false);
+    expect(admissionTier(blockedView, macBlocked)).toBe("blocked");
+
+    // Basis reconciliation copy explains check-available vs pool budget when they differ, and names other pools.
+    expect(
+      loadNoRoomRefusalCopy(
+        {
+          freeBytes: gb(15.1),
+          needBytes: gb(34.6),
+          pool: "unified",
+          shortfallBytes: gb(19.5),
+        },
+        translate,
+        { poolFreeBytes: gb(9.4) },
+      ),
+    ).toBe(
+      "Needs 19.5 GB more free memory (34.6 GB minimum required; 15.1 GB available at check, 9.4 GB model budget free).",
+    );
+    expect(
+      loadNoRoomRefusalCopy(
+        {
+          freeBytes: gb(15.1),
+          needBytes: gb(34.6),
+          pool: "system",
+          shortfallBytes: gb(19.5),
+        },
+        translate,
+        { place: "system memory" },
+      ),
+    ).toBe(
+      "Needs 19.5 GB more free system memory (15.1 GB free, 34.6 GB minimum required).",
+    );
+
+    // 2x2 backward compatibility when old kits omit `fits_now`.
+    const legacyFitting = localModel({
+      fit: "gpu",
+      id: "legacy-ok:Q4",
+      memory_bytes: gb(6),
+      name: "Legacy OK",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const legacyBlocked = localModel({
+      fit: "gpu",
+      id: "legacy-short:Q4",
+      memory_bytes: gb(10),
+      name: "Legacy Short",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const legacyView = labView({
+      models: [modelView(legacyFitting), modelView(legacyBlocked)],
+      pools: [{ ...gpuPool(0, 8), used_bytes: gb(1) }],
+    });
+    expect(loadCheck(legacyView, legacyFitting)).toBeNull();
+    expect(admissionTier(legacyView, legacyFitting)).toBe("full");
+    expect(loadCheck(legacyView, legacyBlocked)?.needBytes).toBe(gb(10));
+    expect(admissionTier(legacyView, legacyBlocked)).toBe("blocked");
+
+    // Already-loaded models are never misclassified as "blocked" on old kits or when fits_now is false.
+    const legacyLoaded = localModel({
+      fit: "unified",
+      id: "legacy-loaded:Q4",
+      memory_bytes: gb(14),
+      name: "Legacy Loaded",
+      pool: "unified",
+      state: "loaded",
+    });
+    const newKitLoadedFitsFalse = localModel({
+      fit: "unified",
+      fits_now: false,
+      id: "loaded-fits-false:Q4",
+      memory_bytes: gb(14),
+      name: "Loaded Fits False",
+      pool: "unified",
+      state: "loaded",
+    });
+    const loadedTightView = macView({
+      models: [modelView(legacyLoaded), modelView(newKitLoadedFitsFalse)],
+      pools: [{ ...memoryPool("unified", 16), used_bytes: gb(14) }],
+    });
+    expect(admissionTier(loadedTightView, legacyLoaded)).toBe("full");
+    expect(admissionTier(loadedTightView, newKitLoadedFitsFalse)).toBe("full");
+    expect(
+      admissionTier(loadedTightView, {
+        ...newKitLoadedFitsFalse,
+        degraded: true,
+      }),
+    ).toBe("elastic");
+
+    // Blocked idle model (`fits_now: false`) with needBytes <= freeBytes still selects a loaded model to unload.
+    const loadedOther = localModel({
+      fit: "unified",
+      id: "loaded-other:Q4",
+      memory_bytes: gb(8),
+      name: "Loaded Other",
+      pool: "unified",
+      state: "loaded",
+    });
+    const blockedNoDeficit = localModel({
+      fit: "unified",
+      fits_now: false,
+      id: "blocked-no-deficit:Q4",
+      memory_bytes: gb(8),
+      minimum_memory_bytes: gb(6),
+      name: "Blocked No Deficit",
+      pool: "unified",
+      state: "idle",
+    });
+    const noDeficitView = macView({
+      models: [modelView(loadedOther), modelView(blockedNoDeficit)],
+      pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+    });
+    const noDeficitCheck = loadCheck(noDeficitView, blockedNoDeficit)!;
+    expect(noDeficitCheck.fitsNow).toBe(false);
+    expect(noDeficitCheck.needBytes).toBe(gb(6));
+    expect(noDeficitCheck.freeBytes).toBe(gb(9.4));
+    expect(makeRoomSelection(noDeficitCheck)).toEqual(["loaded-other:Q4"]);
+    expect(makesRoom(noDeficitCheck, new Set(["loaded-other:Q4"]))).toBe(true);
+    expect(makesRoom(noDeficitCheck, new Set())).toBe(false);
+
+    // Matched-pair coalescing in loadCheck: GPU error need_bytes never cross-mixes with RAM reason have_bytes.
+    const mismatchedSourcesModel = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(20),
+          memory_kind: "ram",
+          need_bytes: gb(30),
+        },
+      },
+      error: {
+        code: "LOAD_NO_ROOM",
+        need_bytes: gb(10),
+        pool: "gpu:0",
+      },
+      fit: "gpu",
+      fits_now: false,
+      id: "mismatch-sources:Q4",
+      memory_bytes: gb(12),
+      name: "Mismatch Sources",
+      pool: "gpu:0",
+      state: "failed",
+    });
+    const mismatchView = labView({
+      models: [modelView(mismatchedSourcesModel)],
+      pools: [
+        { ...gpuPool(0, 8), used_bytes: gb(2) },
+        memoryPool("system", 64),
+      ],
+    });
+    const mismatchCheck = loadCheck(mismatchView, mismatchedSourcesModel)!;
+    expect(mismatchCheck.pool.id).toBe("gpu:0");
+    expect(mismatchCheck.needBytes).toBe(gb(10));
+    expect(mismatchCheck.freeBytes).toBe(gb(6));
+
+    // Cross-pool basis options: missing target pool ID different from primaryPool never compares against primaryPool budget.
+    const unifiedOnlyView = macView({
+      pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+    });
+    expect(
+      loadShortfallBasisOptions(unifiedOnlyView, "gpu:0", translate),
+    ).toEqual({
+      place: "GPU 0",
+    });
+    expect(
+      loadShortfallBasisOptions(unifiedOnlyView, "unified", translate),
+    ).toEqual({
+      poolFreeBytes: gb(9.4),
+    });
   });
 });

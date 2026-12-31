@@ -8776,6 +8776,9 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
         downloadBytes: row.downloadBytes,
         memoryBytes: row.memoryBytes,
         fits: row.fits,
+        ...(row.fits && row.elasticDegraded === true
+          ? { elasticDegraded: true as const }
+          : {}),
         ...(count(row.needsMemoryBytes)
           ? { needsMemoryBytes: row.needsMemoryBytes }
           : {}),

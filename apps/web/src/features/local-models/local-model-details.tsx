@@ -27,6 +27,7 @@ import { LocalModelPerformanceSection } from "./local-model-performance";
 import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
 import {
   degradedDetailCopy,
+  loadShortfallBasisOptions,
   modelErrorCopy,
   modelNoteCopy,
   pressureWarningCopy,
@@ -38,20 +39,25 @@ import { missingReasonCopy } from "./local-import-queries";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelPool, LocalModelsView } from "./local-models-queries";
 import {
+  admissionTier,
   blockedReason,
   requiredLoadBytes,
   contextLabel,
   contextThousands,
   formatGigabytes,
   hasMemoryFitShortfall,
+  isLocallyImportedModel,
   isModelOnComputer,
   isStandbyNoRoomModel,
+  loadCheck,
+  memoryKindMatchesPoolKind,
   memoryReclaimable,
   placeName,
   poolFreeBytes,
   poolLabel,
   poolOtherBytes,
   poolUnaccountedBytes,
+  primaryPoolOf,
   type ModelEntry,
 } from "./local-models-rules";
 
@@ -274,10 +280,12 @@ function agentAccessIssue(
 function KeyFigure({
   icon,
   label,
+  subline,
   value,
 }: {
   icon: IconSvgElement;
   label: string;
+  subline?: ReactNode;
   value: ReactNode;
 }) {
   return (
@@ -287,6 +295,11 @@ function KeyFigure({
         {value}
       </span>
       <span className="text-xs text-muted-foreground">{label}</span>
+      {subline ? (
+        <span className="max-w-full truncate text-[11px] leading-tight tabular-nums text-muted-foreground/80">
+          {subline}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -399,8 +412,17 @@ export function modelIssue(
       tone: "danger",
     };
   }
-  if (model.error)
-    return { text: modelErrorCopy(model.error, t), tone: "danger" };
+  if (model.error) {
+    const shortfallOptions = loadShortfallBasisOptions(
+      view,
+      model.error.pool ?? model.pool,
+      t,
+    );
+    return {
+      text: modelErrorCopy(model.error, t, shortfallOptions),
+      tone: "danger",
+    };
+  }
   // Too large wins over whatever else the Computer reported, as on the row;
   // a memory reason already words the sizes.
   if (
@@ -425,17 +447,86 @@ export function modelIssue(
           : "danger",
     };
   }
+  if (status === "idle" && isStandbyNoRoomModel(model)) {
+    const primaryPool = primaryPoolOf(view);
+    if (hasMemoryFitShortfall(model)) {
+      const reasonKind =
+        model.availability.reason?.code === "MEMORY_INSUFFICIENT"
+          ? model.availability.reason.memory_kind
+          : undefined;
+      const matchesPrimary =
+        primaryPool !== undefined &&
+        (!model.pool || model.pool === primaryPool.id) &&
+        memoryKindMatchesPoolKind(reasonKind, primaryPool.kind);
+      return {
+        text: standbyMemoryShortfallCopy(
+          model,
+          t,
+          matchesPrimary
+            ? { poolFreeBytes: poolFreeBytes(primaryPool) }
+            : undefined,
+        ),
+        tone: "warning",
+      };
+    }
+    if (model.note) {
+      return {
+        text: modelNoteCopy(model.note.code, placeName(view, model.pool, t), t),
+        tone: "warning",
+      };
+    }
+    const check = loadCheck(view, model);
+    if (check) {
+      const memoryKind =
+        check.pool.kind === "gpu"
+          ? "vram"
+          : check.pool.kind === "system"
+            ? "ram"
+            : "unified";
+      const hasPositiveShortfall =
+        (check.shortfallBytes !== undefined && check.shortfallBytes > 0) ||
+        check.needBytes > check.freeBytes;
+      const matchesPrimary =
+        primaryPool !== undefined && check.pool.id === primaryPool.id;
+      return {
+        text: standbyMemoryShortfallCopy(
+          {
+            availability: {
+              downloadable: true,
+              reason: {
+                code: "MEMORY_INSUFFICIENT",
+                ...(hasPositiveShortfall && check.needBytes > check.freeBytes
+                  ? { have_bytes: check.freeBytes }
+                  : {}),
+                memory_kind: memoryKind,
+                need_bytes: check.needBytes,
+              },
+            },
+            memory_bytes: check.needBytes,
+          },
+          t,
+          matchesPrimary
+            ? { poolFreeBytes: poolFreeBytes(primaryPool) }
+            : undefined,
+        ),
+        tone: "warning",
+      };
+    }
+  }
   if (
-    status === "idle" &&
-    isStandbyNoRoomModel(model) &&
-    hasMemoryFitShortfall(model)
+    model.note &&
+    !(model.fits_now === true && model.note.code === "NO_ROOM_TO_LOAD")
   )
-    return { text: standbyMemoryShortfallCopy(model, t), tone: "warning" };
-  if (model.note)
     return {
       text: modelNoteCopy(model.note.code, placeName(view, model.pool, t), t),
       tone: "warning",
     };
+  if (
+    (status === "idle" || status === "available") &&
+    admissionTier(view, model) === "elastic"
+  ) {
+    return { text: t(m.elasticMemoryHint), tone: "info" };
+  }
   if (status !== "loaded") return undefined;
   const pressure = pressureWarningCopy(model.memory_pressure_warning, t);
   if (pressure) return { text: pressure.detail, tone: "warning" };
@@ -469,13 +560,32 @@ export function ModelFacts({
   // A stopped download holds only a partial file, so it reads like a model
   // not yet on the Computer.
   const onComputer = isModelOnComputer(model, status);
-  // Avoid repeating "Unified memory" under Engine when the Memory column already names it.
+  const isLocalImport = isLocallyImportedModel(model);
+  const hasMinimumMemory =
+    status !== "loaded" &&
+    model.minimum_memory_bytes !== undefined &&
+    model.minimum_memory_bytes > 0;
   // Until it runs, the figure is what loading needs, as the load check and
   // the info icon count it; once loaded, what it holds.
   const memorySize = formatGigabytes(
     status === "loaded" ? model.memory_bytes : requiredLoadBytes(model),
     t,
   );
+  const memoryLabel =
+    hasMinimumMemory || (status !== "loaded" && isLocalImport)
+      ? t(m.factMinMemory)
+      : t(m.factMemory);
+  const memorySubline =
+    hasMinimumMemory &&
+    model.minimum_memory_bytes !== undefined &&
+    model.memory_bytes > model.minimum_memory_bytes
+      ? t(m.factFullSpeedMemory, {
+          size: formatGigabytes(model.memory_bytes, t),
+        })
+      : undefined;
+  const localImportEngineText = isLocalImport
+    ? (model.engine_label ?? engineNameCopy(model))
+    : undefined;
   const contextK = contextThousands(model.context_tokens);
 
   return (
@@ -496,7 +606,8 @@ export function ModelFacts({
         ) : null}
         <KeyFigure
           icon={RamMemoryIcon}
-          label={t(m.factMemory)}
+          label={memoryLabel}
+          subline={memorySubline}
           value={memorySize}
         />
         <KeyFigure
@@ -519,6 +630,20 @@ export function ModelFacts({
           }
         />
       </div>
+
+      {localImportEngineText ? (
+        <div
+          className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-muted/45 px-3 py-2 text-xs"
+          data-local-import-engine=""
+        >
+          <span className="font-medium text-muted-foreground">
+            {t(m.factEngine)}
+          </span>
+          <span className="min-w-0 truncate font-medium text-foreground/90">
+            {localImportEngineText}
+          </span>
+        </div>
+      ) : null}
 
       {model.local_import?.primary_path ? (
         <div className="space-y-1.5">
