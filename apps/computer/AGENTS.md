@@ -903,6 +903,24 @@
   to TeamHub, and enables non-interactive static-cover blocker checkpoint cards
   (`canTakeover: false`) for extension-connected everyday Chrome (`user_chrome`)
   without dropping the user's Chrome tab or holding `desktopLane`.
+- Privileged single-command execution (`internal/linger/localtools/privileged_exec.go`,
+  `privileged_exec_unix.go`, `privileged_exec_other.go`) adds
+  `POST /privileged-exec` on `takeoverBridge`. It fails closed if `ComputerID`
+  is unconfigured, verifies `computer_id` against `ManagerOptions.ComputerID`
+  (`409 COMPUTER_MISMATCH`), checks the canonical SHA-256 digest binding
+  `(computer_id, argv, cwd)` (`409 COMMAND_DIGEST_MISMATCH`), enforces the V1
+  `shell:false` non-interpreter single-command policy (blocking normalized
+  Linger state/credential paths including `.linger`, `Application Support/Linger`,
+  and configured `StateDirectory`/`TakeoverPath`), decodes `password_b64`
+  directly into mutable `[]byte` buffers (`<= 4096` bytes, no NUL/`\r`/`\n`),
+  and executes on macOS/Linux via `/usr/bin/sudo -k -A -- <argv...>` with
+  `LC_ALL=C`, child stdin attached to `/dev/null`, and a private `0700`
+  one-shot `SUDO_ASKPASS` FIFO helper so wrong-password retries are detected
+  structurally without prose matching and `NOPASSWD` never exposes secret bytes
+  to the child. Both stdout and stderr pass through `byteSecretScrubber` across
+  chunk boundaries, password buffers are zeroed immediately after
+  delivery/cleanup, and `sudo -k` clears any ticket; non-Unix builds return
+  `outcome: "unsupported_platform"`.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules
