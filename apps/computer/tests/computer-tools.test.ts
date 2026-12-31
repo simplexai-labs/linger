@@ -4392,13 +4392,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       },
     },
   ];
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx: unknown) => unknown>
+  >();
   const fakePi = {
     on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-      handlers.set(event, handler);
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     getActiveTools: () => activeTools,
     getAllTools: () => allTools,
+  };
+  const emit = (event: string, payload: unknown, ctx: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, ctx);
+    }
+    return lastResult;
   };
 
   expect(hasLoadedDeferredMcpTools(fakePi)).toBe(false);
@@ -4433,16 +4443,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   };
 
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
 
   // Pre-response error / aborted assistant messages carry zeroed usage from @earendil-works/pi-ai
   // and must never emit bogus 0% KV telemetry.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4455,7 +4467,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4471,13 +4484,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(statuses).toEqual([]);
 
   // Turn 0: deferred tools unloaded, cold KV cache.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
   const turn0Payload = {
     messages: [{ role: "user", content: "Open browser" }],
   };
   const turn0Snapshot = structuredClone(turn0Payload);
   expect(
-    handlers.get("before_provider_request")!(
+    emit(
+      "before_provider_request",
       { type: "before_provider_request", payload: turn0Payload },
       llamaCtx,
     ),
@@ -4492,7 +4506,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   };
   const turn0MsgSnapshot = structuredClone(turn0Message);
   expect(
-    handlers.get("message_end")!(
+    emit(
+      "message_end",
       { type: "message_end", message: turn0Message },
       llamaCtx,
     ),
@@ -4501,12 +4516,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // Turn 1: tool_search loaded sanitized deferred tool mcp__my_server__ui_exec.
   activeTools = ["bash", "mcp__my_server__ui_exec", "read", "tool_search"];
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 1 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 1 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4520,20 +4537,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   );
 
   // Turn 2: steady-state post-tool_search prefix reuse, including mid-stream
-  // CacheWarmer interleaving (ignored while assistantStreaming) and llama.cpp
+  // CacheWarmer interleaving (ignored while requestInFlight) and llama.cpp
   // SSE timings.cache_n fallback when usage.cacheRead is 0.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 2 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 2 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_start")!(
+  emit(
+    "message_start",
     { type: "message_start", message: { role: "assistant" } },
     llamaCtx,
   );
   // Mid-stream background CacheWarmer request must not overwrite pendingRequest.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("before_provider_request")!(
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     {
       model: {
@@ -4546,7 +4566,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   );
   expect(
-    handlers.get("provider_stream_event")!(
+    emit(
+      "provider_stream_event",
       {
         type: "provider_stream_event",
         provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
@@ -4557,7 +4578,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       llamaCtx,
     ),
   ).toBeUndefined();
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4572,16 +4594,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // A new Run resets Turn 0 regardless of extension fields.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     {
       type: "before_provider_request",
       payload: { fixture_pin: { name: "linger-meta", prefill_only: false } },
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -14084,3 +14108,1135 @@ it("normalizes home env references and file URLs consistently in Windows find an
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("emits reasoning effort and mid-convo system patch sections in KV cache telemetry", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    KV_CACHE_STATUS_KEY,
+    extractMidConvoSystemPatchSections,
+    extractRequestReasoningEffort,
+    hasEnabledThinkingToggle,
+    registerKvCacheTelemetry,
+  } = (await import(entry)) as {
+    KV_CACHE_STATUS_KEY: string;
+    extractMidConvoSystemPatchSections: (messages: unknown) => string[];
+    extractRequestReasoningEffort: (payload: unknown) => string;
+    hasEnabledThinkingToggle: (payload: unknown) => boolean;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+  };
+
+  // Precedence 1: OpenAI Responses configuration_update overrides pinned reasoning.effort.
+  expect(
+    extractRequestReasoningEffort({
+      reasoning: { effort: "medium" },
+      input: [
+        { role: "user", content: "Turn 1" },
+        { type: "configuration_update", reasoning: { effort: "low" } },
+        { role: "user", content: "Turn 2" },
+        { type: "configuration_update", reasoning: { effort: " High " } },
+        { role: "user", content: "Turn 3" },
+      ],
+    }),
+  ).toBe("high");
+  expect(
+    extractRequestReasoningEffort({
+      reasoning: { effort: "medium" },
+      input: [{ type: "configuration_update", reasoning: { effort: "off" } }],
+    }),
+  ).toBe("none");
+
+  // Precedence 2: Anthropic mid-convo system output_config.effort overrides pinned output_config.effort.
+  expect(
+    extractRequestReasoningEffort({
+      output_config: { effort: "low" },
+      messages: [
+        { role: "user", content: "Turn 1" },
+        { role: "system", output_config: { effort: "medium" } },
+        { role: "assistant", content: [] },
+        { role: "system", output_config: { effort: " Max " } },
+        { role: "system", content: "regular trailing system note" },
+        { role: "user", content: "Turn 2" },
+      ],
+    }),
+  ).toBe("max");
+
+  // Precedence 3-6: top-level reasoning_effort, reasoning.effort, output_config.effort, string thinking.
+  expect(extractRequestReasoningEffort({ reasoning_effort: " High " })).toBe(
+    "high",
+  );
+  expect(extractRequestReasoningEffort({ reasoning_effort: "OFF" })).toBe(
+    "none",
+  );
+  expect(
+    extractRequestReasoningEffort({
+      reasoning_effort: "   ",
+      reasoning: { effort: "medium" },
+    }),
+  ).toBe("medium");
+  expect(extractRequestReasoningEffort({ reasoning: { effort: "off" } })).toBe(
+    "none",
+  );
+  expect(
+    extractRequestReasoningEffort({ output_config: { effort: " High " } }),
+  ).toBe("high");
+  expect(extractRequestReasoningEffort({ thinking: " Low " })).toBe("low");
+  expect(extractRequestReasoningEffort({ thinking: "off" })).toBe("none");
+
+  // Precedence 7: explicit disabled thinking toggles map to "none".
+  expect(
+    extractRequestReasoningEffort({ thinking: { type: "disabled" } }),
+  ).toBe("none");
+  expect(extractRequestReasoningEffort({ enable_thinking: false })).toBe(
+    "none",
+  );
+  expect(
+    extractRequestReasoningEffort({
+      chat_template_kwargs: { enable_thinking: false },
+    }),
+  ).toBe("none");
+  expect(extractRequestReasoningEffort({ reasoning: { enabled: false } })).toBe(
+    "none",
+  );
+
+  // Enabled boolean/mode toggles without an inline effort string return "" here
+  // and are detected by hasEnabledThinkingToggle for message.thinkingLevel fallback.
+  expect(
+    extractRequestReasoningEffort({
+      thinking: { type: "enabled", budget_tokens: 2048 },
+    }),
+  ).toBe("");
+  expect(
+    extractRequestReasoningEffort({
+      chat_template_kwargs: { enable_thinking: true },
+    }),
+  ).toBe("");
+  expect(extractRequestReasoningEffort({ enable_thinking: true })).toBe("");
+  expect(extractRequestReasoningEffort({ reasoning: { enabled: true } })).toBe(
+    "",
+  );
+  expect(extractRequestReasoningEffort({})).toBe("");
+  expect(extractRequestReasoningEffort(undefined)).toBe("");
+
+  expect(
+    hasEnabledThinkingToggle({
+      thinking: { type: "enabled", budget_tokens: 2048 },
+    }),
+  ).toBe(true);
+  expect(hasEnabledThinkingToggle({ thinking: { type: "adaptive" } })).toBe(
+    true,
+  );
+  expect(hasEnabledThinkingToggle({ enable_thinking: true })).toBe(true);
+  expect(
+    hasEnabledThinkingToggle({
+      chat_template_kwargs: { enable_thinking: true },
+    }),
+  ).toBe(true);
+  expect(hasEnabledThinkingToggle({ reasoning: { enabled: true } })).toBe(true);
+  expect(hasEnabledThinkingToggle({ thinking: { type: "disabled" } })).toBe(
+    false,
+  );
+  expect(hasEnabledThinkingToggle({ enable_thinking: false })).toBe(false);
+  expect(hasEnabledThinkingToggle({})).toBe(false);
+  expect(hasEnabledThinkingToggle(undefined)).toBe(false);
+
+  // Turn 0 initial system message at index 0 is never reported as a mid-convo patch.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base", cwd: "/tmp" } },
+      { role: "user", content: "Hello" },
+    ]),
+  ).toEqual([]);
+  // Custom compaction summary before the initial system message must not flag
+  // the initial system prompt as a mid-convo patch, while catching later patches.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "compactionSummary", content: "Compacted summary" },
+      { role: "system", sections: { preamble: "Base", cwd: "/tmp" } },
+      { role: "user", content: "Resume" },
+    ]),
+  ).toEqual([]);
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "compactionSummary", content: "Compacted summary" },
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "system", sections: { mcp_servers: "updated" } },
+      { role: "user", content: "Resume" },
+    ]),
+  ).toEqual(["mcp_servers"]);
+  // Messages without any system message return [].
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "user", content: "Hello" },
+      { role: "assistant", content: [] },
+    ]),
+  ).toEqual([]);
+  // Pure toolsAdded system message has no sections or text content -> clean.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "user", content: "Find vault" },
+      { role: "assistant", content: [] },
+      { role: "toolResult", content: [] },
+      { role: "system", content: "", toolsAdded: [{ name: "mcp__vault__x" }] },
+    ]),
+  ).toEqual([]);
+  // Section keys are trimmed before deduplicating and sorting.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "assistant", content: [] },
+      {
+        role: "system",
+        content: "",
+        sections: { " z ": "1", a: "2", z: "3", "   ": "4" },
+      },
+      { role: "user", content: "Turn 2" },
+    ]),
+  ).toEqual(["a", "z"]);
+  // Mid-convo system section patch and raw content patch after last assistant.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "user", content: "Turn 1" },
+      { role: "assistant", content: [] },
+      { role: "system", sections: { old_patch: "ignored" } },
+      { role: "user", content: "Turn 2" },
+      { role: "assistant", content: [] },
+      {
+        role: "system",
+        content: "",
+        sections: { tools: "new", mcp_servers: null },
+      },
+      { role: "system", content: [{ type: "text", text: "Extra note" }] },
+      { role: "user", content: "Turn 3" },
+    ]),
+  ).toEqual(["content", "mcp_servers", "tools"]);
+
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx?: unknown) => unknown>
+  >();
+  const fakePi = {
+    on: (
+      event: string,
+      handler: (event: unknown, ctx?: unknown) => unknown,
+    ) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => ["read", "bash"],
+    getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, eventCtx);
+    }
+    return lastResult;
+  };
+  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+
+  const emitted: Array<Record<string, unknown>> = [];
+  const ctx = {
+    model: { provider: "localmodels", id: "test-model" },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        if (key === KV_CACHE_STATUS_KEY) {
+          emitted.push(JSON.parse(text) as Record<string, unknown>);
+        }
+      },
+    },
+  };
+
+  // Run 1 Turn 0: initial effort "high", clean context.
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  const cleanMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Run 1" },
+  ];
+  expect(
+    emit("context_with_system", { messages: cleanMessages }, ctx),
+  ).toBeUndefined();
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 10 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Run 2 Turn 0 on same resident session: effort flips to "none" via
+  // chat_template_kwargs and context_with_system observes an mcp_servers patch.
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  const patchedMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Run 1" },
+    { role: "assistant", content: [] },
+    {
+      role: "system",
+      content: "",
+      sections: { mcp_servers: "<mcp_servers>\nupdated\n</mcp_servers>" },
+    },
+    { role: "user", content: "Run 2" },
+  ];
+  const patchedSnapshot = structuredClone(patchedMessages);
+  expect(
+    emit("context_with_system", { messages: patchedMessages }, ctx),
+  ).toBeUndefined();
+  expect(patchedMessages).toEqual(patchedSnapshot);
+  emit(
+    "before_provider_request",
+    { payload: { chat_template_kwargs: { enable_thinking: false } } },
+    ctx,
+  );
+  emit("message_start", { message: { role: "assistant" } }, ctx);
+  // Mid-stream background context_with_system must not pollute active turn.
+  emit(
+    "context_with_system",
+    {
+      messages: [
+        { role: "system", sections: { preamble: "Base" } },
+        { role: "system", content: "stray" },
+      ],
+    },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 12 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Compaction resets pending request/patch state cleanly.
+  emit("session_compact", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 8 },
+      },
+    },
+    ctx,
+  );
+
+  expect(emitted).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "high",
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "none",
+      midConvoSystemPatchSections: ["mcp_servers"],
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "high",
+    }),
+  ]);
+  for (const entry of emitted) {
+    expect("effortChanged" in entry).toBe(false);
+  }
+  expect("midConvoSystemPatchSections" in emitted[0]!).toBe(false);
+  expect("midConvoSystemPatchSections" in emitted[2]!).toBe(false);
+
+  // Retryable failure (zero usage) emits nothing and does not leak pending
+  // request or patch metadata into the succeeding retry.
+  emitted.length = 0;
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+    ctx,
+  );
+  // Succeeding retry for the same turn reports its own clean context and effort.
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "low" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 10 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Failed compaction with a different effort and patched context must not
+  // pollute pendingMidConvoSystemPatchSections or pendingRequest.
+  emit("session_before_compact", {}, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit("session_compact_failed", {}, ctx);
+
+  // cache_warming_decision firing BEFORE context_with_system must NOT drop
+  // midConvoSystemPatchSections, and CacheWarmer before_provider_request calls
+  // before or after the foreground request must not overwrite pendingRequest or
+  // clear pendingMidConvoSystemPatchSections.
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  // Now the foreground request runs ("low"), followed by another
+  // CacheWarmer before message_start.
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "low" } },
+    ctx,
+  );
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+
+  const nonReasoningCtx = {
+    model: { provider: "localmodels", id: "test-model", reasoning: false },
+    ui: ctx.ui,
+  };
+  const reasoningCtx = {
+    model: { provider: "localmodels", id: "test-model", reasoning: true },
+    ui: ctx.ui,
+  };
+
+  // Payload ({}) with omitted model.reasoning or model.reasoning: false and
+  // message.thinkingLevel: "off" must NOT fabricate reasoningEffort.
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit("before_provider_request", { payload: {} }, ctx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "off",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+  emit("turn_start", { turnIndex: 2 }, nonReasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, nonReasoningCtx);
+  emit("before_provider_request", { payload: {} }, nonReasoningCtx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "off",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    nonReasoningCtx,
+  );
+  // Reasoning model (model.reasoning === true) with implicitOff (payload omits
+  // reasoning_effort) and message.thinkingLevel: "off" emits "none".
+  emit("turn_start", { turnIndex: 3 }, reasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, reasoningCtx);
+  emit("before_provider_request", { payload: {} }, reasoningCtx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "off",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  // Reasoning model with omitted payload effort and non-off thinkingLevel
+  // without an enabled toggle omits reasoningEffort.
+  emit("turn_start", { turnIndex: 4 }, reasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, reasoningCtx);
+  emit("before_provider_request", { payload: {} }, reasoningCtx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "high",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  // Anthropic budget thinking falls back to message.thinkingLevel.
+  emit("turn_start", { turnIndex: 5 }, reasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, reasoningCtx);
+  emit(
+    "before_provider_request",
+    { payload: { thinking: { type: "enabled", budget_tokens: 2048 } } },
+    reasoningCtx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "High",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  // qwen-chat-template enable_thinking: true falls back to message.thinkingLevel.
+  emit("turn_start", { turnIndex: 6 }, reasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, reasoningCtx);
+  emit(
+    "before_provider_request",
+    { payload: { chat_template_kwargs: { enable_thinking: true } } },
+    reasoningCtx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "medium",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  // Contradictory enabled thinking toggle + message.thinkingLevel: "off" on a
+  // reasoning model omits reasoningEffort (does not fall into implicitOff).
+  emit("turn_start", { turnIndex: 7 }, reasoningCtx);
+  emit("context_with_system", { messages: cleanMessages }, reasoningCtx);
+  emit(
+    "before_provider_request",
+    { payload: { enable_thinking: true } },
+    reasoningCtx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "off",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  // Unpaired message_end (no before_provider_request) omits reasoningEffort.
+  emit("turn_start", { turnIndex: 8 }, reasoningCtx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        thinkingLevel: "off",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    reasoningCtx,
+  );
+  emit("agent_end", {}, ctx);
+
+  expect(emitted).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "low",
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "low",
+      midConvoSystemPatchSections: ["mcp_servers"],
+    }),
+    expect.objectContaining({
+      turnIndex: 1,
+    }),
+    expect.objectContaining({
+      turnIndex: 2,
+    }),
+    expect.objectContaining({
+      turnIndex: 3,
+      reasoningEffort: "none",
+    }),
+    expect.objectContaining({
+      turnIndex: 4,
+    }),
+    expect.objectContaining({
+      turnIndex: 5,
+      reasoningEffort: "high",
+    }),
+    expect.objectContaining({
+      turnIndex: 6,
+      reasoningEffort: "medium",
+    }),
+    expect.objectContaining({
+      turnIndex: 7,
+    }),
+    expect.objectContaining({
+      turnIndex: 8,
+    }),
+  ]);
+  for (const entry of emitted) {
+    expect("effortChanged" in entry).toBe(false);
+  }
+  expect("midConvoSystemPatchSections" in emitted[0]!).toBe(false);
+  expect("reasoningEffort" in emitted[2]!).toBe(false);
+  expect("reasoningEffort" in emitted[3]!).toBe(false);
+  expect("reasoningEffort" in emitted[5]!).toBe(false);
+  expect("reasoningEffort" in emitted[8]!).toBe(false);
+  expect("reasoningEffort" in emitted[9]!).toBe(false);
+});
+
+it("rejects background requests during tool execution after message_end without cache_warming_decision via shared guard", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    KV_CACHE_STATUS_KEY,
+    PROVIDER_REQUEST_STATUS_KEY,
+    registerKvCacheTelemetry,
+    registerProviderRequestTelemetry,
+  } = (await import(entry)) as {
+    KV_CACHE_STATUS_KEY: string;
+    PROVIDER_REQUEST_STATUS_KEY: string;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+    registerProviderRequestTelemetry: (pi: unknown) => boolean;
+  };
+
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx?: unknown) => unknown>
+  >();
+  const fakePi = {
+    on: (
+      event: string,
+      handler: (event: unknown, ctx?: unknown) => unknown,
+    ) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => ["read", "bash"],
+    getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      handler(payload, eventCtx);
+    }
+  };
+
+  // Register both hooks on the same Pi instance so they share one guard.
+  expect(registerProviderRequestTelemetry(fakePi)).toBe(true);
+  expect(
+    registerKvCacheTelemetry(fakePi, {
+      event: "fixtureUsage",
+      cached: "hit",
+      uncached: "miss",
+    }),
+  ).toBe(true);
+
+  const kvEvents: Array<Record<string, unknown>> = [];
+  const providerEvents: Array<Record<string, unknown>> = [];
+  const ctx = {
+    model: { provider: "localmodels", id: "test-model", maxTokens: 4096 },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        if (key === KV_CACHE_STATUS_KEY) {
+          kvEvents.push(JSON.parse(text) as Record<string, unknown>);
+        } else if (key === PROVIDER_REQUEST_STATUS_KEY) {
+          providerEvents.push(JSON.parse(text) as Record<string, unknown>);
+        }
+      },
+    },
+  };
+
+  const cleanMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+  ];
+  const patchedMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+    { role: "assistant", content: [] },
+    { role: "system", content: "", sections: { mcp_servers: "drifted" } },
+  ];
+
+  // Turn 0 completes assistant message_end (now tools execute before turn_end).
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 20 },
+      },
+    },
+    ctx,
+  );
+  expect(providerEvents).toHaveLength(1);
+  expect(kvEvents).toHaveLength(1);
+
+  // During tool execution (after assistant message_end, before turn_end /
+  // turn_start), a background request arrives WITHOUT cache_warming_decision.
+  // The shared guard closes the turn window on message_end and rejects it.
+  const backgroundCtx = {
+    model: { provider: "anthropic", id: "claude-haiku-4-5" },
+    ui: ctx.ui,
+  };
+  emit("context_with_system", { messages: patchedMessages }, backgroundCtx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh", max_tokens: 512 } },
+    backgroundCtx,
+  );
+  emit(
+    "provider_stream_event",
+    { data: { fixtureUsage: { hit: 9999, miss: 1 } } },
+    backgroundCtx,
+  );
+  expect(providerEvents).toHaveLength(1);
+
+  // Turn 1 starts after tool execution completes: neither pendingRequest,
+  // midConvoSystemPatchSections, nor timings was polluted.
+  emit("turn_end", {}, ctx);
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 15 },
+      },
+    },
+    ctx,
+  );
+
+  expect(providerEvents).toHaveLength(2);
+  expect(kvEvents).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      cacheReadTokens: 0,
+    }),
+    expect.objectContaining({
+      turnIndex: 1,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      inputTokens: 200,
+      cacheReadTokens: 800,
+    }),
+  ]);
+  expect("effortChanged" in kvEvents[0]!).toBe(false);
+  expect("effortChanged" in kvEvents[1]!).toBe(false);
+  expect("midConvoSystemPatchSections" in kvEvents[0]!).toBe(false);
+  expect("midConvoSystemPatchSections" in kvEvents[1]!).toBe(false);
+});
+
+it("emits real Pi 1.5.2 RPC linger.kv_cache reasoningEffort across qwen-chat-template, openai, and non-reasoning models", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-kv-effort-rpc-"));
+  let llmServer: ReturnType<typeof createServer> | undefined;
+  try {
+    const receivedBodies: Array<Record<string, unknown>> = [];
+    llmServer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        receivedBodies.push(
+          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >,
+        );
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        response.end(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-kv",
+            object: "chat.completion.chunk",
+            choices: [
+              { index: 0, delta: { role: "assistant", content: "ok" } },
+            ],
+          })}\n\ndata: ${JSON.stringify({
+            id: "chatcmpl-kv",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 100,
+              prompt_tokens_details: { cached_tokens: 80 },
+              completion_tokens: 5,
+              total_tokens: 105,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      llmServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const llmAddr = llmServer.address();
+    if (!llmAddr || typeof llmAddr === "string") {
+      throw new Error("LLM server did not bind TCP port");
+    }
+
+    const agentDir = path.join(root, "agent");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [
+              {
+                id: "test-qwen",
+                reasoning: true,
+                compat: { thinkingFormat: "qwen-chat-template" },
+              },
+              {
+                id: "test-openai",
+                reasoning: true,
+                compat: { thinkingFormat: "openai" },
+              },
+              {
+                id: "test-plain",
+                reasoning: false,
+              },
+            ],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const systemPromptPath = path.join(root, "prompt.md");
+    await writeFile(systemPromptPath, "Base prompt", { mode: 0o600 });
+
+    const piCliPath = fileURLToPath(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+        import.meta.url,
+      ),
+    );
+    const piMcpPath = fileURLToPath(
+      new URL("../tools/pi-mcp.mjs", import.meta.url),
+    );
+    const { spawn } = await import("node:child_process");
+
+    const runPiCase = async (
+      model: string,
+      thinking: string,
+      commands: Array<Record<string, unknown>>,
+    ) => {
+      const child = spawn(
+        process.execPath,
+        [
+          piCliPath,
+          "--mode",
+          "rpc",
+          "--no-session",
+          "--no-tools",
+          "--system-prompt",
+          systemPromptPath,
+          "--model",
+          model,
+          "--thinking",
+          thinking,
+          "--extension",
+          piMcpPath,
+        ],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PI_CODING_AGENT_DIR: agentDir,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+
+      let settledCount = 0;
+      const waitForSettled = () => {
+        const target = settledCount + 1;
+        return new Promise<Record<string, unknown>>((resolve, reject) => {
+          const timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Timed out waiting for agent_settled #${target}. stdout=${stdout} stderr=${stderr}`,
+                ),
+              ),
+            15_000,
+          );
+          const check = () => {
+            let seen = 0;
+            for (const raw of stdout.split("\n")) {
+              if (!raw.trim()) continue;
+              try {
+                const parsed = JSON.parse(raw) as Record<string, unknown>;
+                if (parsed.type === "agent_settled") {
+                  seen += 1;
+                  if (seen >= target) {
+                    settledCount = seen;
+                    clearTimeout(timer);
+                    child.stdout.off("data", check);
+                    resolve(parsed);
+                    return;
+                  }
+                }
+              } catch {
+                // ignore partial line
+              }
+            }
+          };
+          child.stdout.on("data", check);
+          check();
+        });
+      };
+
+      const waitForResponse = (id: string) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Timed out waiting for response ${id}. stdout=${stdout} stderr=${stderr}`,
+                ),
+              ),
+            15_000,
+          );
+          const check = () => {
+            for (const raw of stdout.split("\n")) {
+              if (!raw.trim()) continue;
+              try {
+                const parsed = JSON.parse(raw) as Record<string, unknown>;
+                if (parsed.type === "response" && parsed.id === id) {
+                  clearTimeout(timer);
+                  child.stdout.off("data", check);
+                  resolve(parsed);
+                  return;
+                }
+              } catch {
+                // ignore partial line
+              }
+            }
+          };
+          child.stdout.on("data", check);
+          check();
+        });
+
+      for (const cmd of commands) {
+        child.stdin.write(JSON.stringify(cmd) + "\n");
+        if (cmd.type === "prompt") {
+          const settled = await waitForSettled();
+          expect(settled.aborted).toBe(false);
+        } else if (typeof cmd.id === "string") {
+          const reply = await waitForResponse(cmd.id);
+          expect(reply.success).toBe(true);
+        }
+      }
+      child.stdin.end();
+      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+      return stdout
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .flatMap((line) => {
+          try {
+            const frame = JSON.parse(line) as Record<string, unknown>;
+            if (
+              frame.type === "extension_ui_request" &&
+              frame.method === "setStatus" &&
+              frame.statusKey === "linger.kv_cache" &&
+              typeof frame.statusText === "string"
+            ) {
+              return [JSON.parse(frame.statusText) as Record<string, unknown>];
+            }
+          } catch {
+            // ignore non-JSON line
+          }
+          return [];
+        });
+    };
+
+    // 1. qwen-chat-template: --thinking high (chat_template_kwargs.enable_thinking=true
+    //    + message.thinkingLevel fallback) -> "high", then set_thinking_level off -> "none".
+    const qwenKv = await runPiCase("localmodels/test-qwen", "high", [
+      { id: "p1", type: "prompt", message: "Say ok" },
+      { id: "t1", type: "set_thinking_level", level: "off" },
+      { id: "p2", type: "prompt", message: "Say ok again" },
+    ]);
+    expect(receivedBodies[0]!.chat_template_kwargs).toEqual(
+      expect.objectContaining({ enable_thinking: true }),
+    );
+    expect(receivedBodies[1]!.chat_template_kwargs).toEqual(
+      expect.objectContaining({ enable_thinking: false }),
+    );
+    expect(qwenKv).toEqual([
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-qwen",
+        reasoningEffort: "high",
+      }),
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-qwen",
+        reasoningEffort: "none",
+      }),
+    ]);
+    for (const entry of qwenKv) {
+      expect("effortChanged" in entry).toBe(false);
+    }
+
+    // 2. openai reasoning_effort (implicitOff): --thinking high -> "high",
+    //    low -> "low", off (wire omits reasoning_effort) -> "none", high -> "high".
+    const openaiKv = await runPiCase("localmodels/test-openai", "high", [
+      { id: "p3", type: "prompt", message: "Say ok" },
+      { id: "t2", type: "set_thinking_level", level: "low" },
+      { id: "p4", type: "prompt", message: "Say ok again" },
+      { id: "t3", type: "set_thinking_level", level: "off" },
+      { id: "p5", type: "prompt", message: "Say ok off" },
+      { id: "t4", type: "set_thinking_level", level: "high" },
+      { id: "p6", type: "prompt", message: "Say ok high" },
+    ]);
+    expect(receivedBodies[2]!.reasoning_effort).toBe("high");
+    expect(receivedBodies[3]!.reasoning_effort).toBe("low");
+    expect("reasoning_effort" in receivedBodies[4]!).toBe(false);
+    expect(receivedBodies[5]!.reasoning_effort).toBe("high");
+    expect(openaiKv).toEqual([
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-openai",
+        reasoningEffort: "high",
+      }),
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-openai",
+        reasoningEffort: "low",
+      }),
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-openai",
+        reasoningEffort: "none",
+      }),
+      expect.objectContaining({
+        provider: "localmodels",
+        model: "test-openai",
+        reasoningEffort: "high",
+      }),
+    ]);
+
+    // 3. Non-reasoning model must not fabricate reasoningEffort (neither on high nor off).
+    const plainKv = await runPiCase("localmodels/test-plain", "high", [
+      { id: "p7", type: "prompt", message: "Say ok" },
+      { id: "t5", type: "set_thinking_level", level: "off" },
+      { id: "p8", type: "prompt", message: "Say ok off" },
+    ]);
+    expect(plainKv).toHaveLength(2);
+    for (const entry of plainKv) {
+      expect("reasoningEffort" in entry).toBe(false);
+      expect("effortChanged" in entry).toBe(false);
+    }
+  } finally {
+    if (llmServer) {
+      await new Promise<void>((resolve) => llmServer!.close(() => resolve()));
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);

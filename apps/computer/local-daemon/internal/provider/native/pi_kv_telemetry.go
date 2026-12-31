@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
@@ -15,31 +18,123 @@ const piKVCacheStatusKey = "linger.kv_cache"
 
 const piTurnKVCacheEvent = "pi.turn.kv_cache"
 
+const defaultPiSessionKVEffortCap = 1024
+
+type piSessionKVEffortEntry struct {
+	effort string
+	seq    uint64
+}
+
+// piSessionKVEffortStore tracks the last observed canonical reasoning effort
+// per Pi session directory across resident process recycles. Entries are
+// bounded by LRU sequence eviction so long-running Daemons never leak memory.
+type piSessionKVEffortStore struct {
+	mu      sync.Mutex
+	cap     int
+	seq     uint64
+	entries map[string]piSessionKVEffortEntry
+}
+
+var piSessionKVEfforts = newPiSessionKVEffortStore(defaultPiSessionKVEffortCap)
+
+func newPiSessionKVEffortStore(capacity int) *piSessionKVEffortStore {
+	if capacity <= 0 {
+		capacity = defaultPiSessionKVEffortCap
+	}
+	return &piSessionKVEffortStore{
+		cap:     capacity,
+		entries: make(map[string]piSessionKVEffortEntry),
+	}
+}
+
+func normalizeSessionKVEffortKey(sessionDir string) string {
+	trimmed := strings.TrimSpace(sessionDir)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(trimmed)
+}
+
+func (s *piSessionKVEffortStore) observe(sessionDir, effort string) bool {
+	key := normalizeSessionKVEffortKey(sessionDir)
+	if key == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries == nil {
+		s.entries = make(map[string]piSessionKVEffortEntry)
+	}
+	limit := s.cap
+	if limit <= 0 {
+		limit = defaultPiSessionKVEffortCap
+	}
+	s.seq++
+	if prev, ok := s.entries[key]; ok {
+		changed := prev.effort != effort
+		s.entries[key] = piSessionKVEffortEntry{effort: effort, seq: s.seq}
+		return changed
+	}
+	for len(s.entries) >= limit {
+		var oldestKey string
+		var oldestSeq uint64
+		first := true
+		for k, v := range s.entries {
+			if first || v.seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.seq
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(s.entries, oldestKey)
+	}
+	s.entries[key] = piSessionKVEffortEntry{effort: effort, seq: s.seq}
+	return false
+}
+
+func (s *piSessionKVEffortStore) clear(sessionDir string) {
+	key := normalizeSessionKVEffortKey(sessionDir)
+	if key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.entries, key)
+}
+
 type piKVCacheMeta struct {
-	TurnIndex           *int   `json:"turnIndex"`
-	Provider            string `json:"provider"`
-	Model               string `json:"model"`
-	InputTokens         *int64 `json:"inputTokens"`
-	CacheReadTokens     *int64 `json:"cacheReadTokens"`
-	CacheWriteTokens    *int64 `json:"cacheWriteTokens"`
-	OutputTokens        *int64 `json:"outputTokens"`
-	DeferredToolsLoaded *bool  `json:"deferredToolsLoaded"`
+	TurnIndex                   *int     `json:"turnIndex"`
+	Provider                    string   `json:"provider"`
+	Model                       string   `json:"model"`
+	InputTokens                 *int64   `json:"inputTokens"`
+	CacheReadTokens             *int64   `json:"cacheReadTokens"`
+	CacheWriteTokens            *int64   `json:"cacheWriteTokens"`
+	OutputTokens                *int64   `json:"outputTokens"`
+	DeferredToolsLoaded         *bool    `json:"deferredToolsLoaded"`
+	ReasoningEffort             string   `json:"reasoningEffort,omitempty"`
+	MidConvoSystemPatchSections []string `json:"midConvoSystemPatchSections,omitempty"`
 }
 
 type piTurnKVCacheObservation struct {
-	operationID         string
-	turnIndex           int
-	requestIndex        int
-	provider            string
-	model               string
-	engine              string
-	inputTokens         int64
-	cacheReadTokens     int64
-	cacheWriteTokens    int64
-	promptTokens        int64
-	outputTokens        int64
-	kvHitRatio          float64
-	deferredToolsLoaded bool
+	operationID                 string
+	turnIndex                   int
+	requestIndex                int
+	provider                    string
+	model                       string
+	engine                      string
+	inputTokens                 int64
+	cacheReadTokens             int64
+	cacheWriteTokens            int64
+	promptTokens                int64
+	outputTokens                int64
+	kvHitRatio                  float64
+	deferredToolsLoaded         bool
+	reasoningEffort             string
+	effortChanged               bool
+	midConvoSystemPatchSections []string
 }
 
 func normalizePiLocalEngine(engine string) string {
@@ -144,9 +239,9 @@ func calibratePiUsageCount(usage *piWireUsage, kvMeta *piKVCacheMeta) (TokenCoun
 
 // buildTurnKVCacheObservationLocked combines normalized assistant message usage
 // with any preceding pi-mcp.mjs linger.kv_cache snapshot. Callers must hold
-// t.mu and pass fallbackModel resolved before taking t.mu so p.mu -> t.mu lock
-// ordering is preserved.
-func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallbackModel string) (piTurnKVCacheObservation, bool) {
+// t.mu and pass fallbackModel and sessionDir resolved before taking t.mu so
+// p.mu -> t.mu lock ordering is preserved.
+func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallbackModel, sessionDir string) (piTurnKVCacheObservation, bool) {
 	kvMeta := t.pendingKVCache
 	t.pendingKVCache = nil
 	currentTurnIndex := t.turnIndex
@@ -206,21 +301,58 @@ func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallba
 	requestIndex := t.kvRequestIndex
 	t.kvRequestIndex++
 	engine := piClassifyEngine(provider, t.localEngine)
+	var reasoningEffort string
+	var effortChanged bool
+	var midConvoSystemPatchSections []string
+	if kvMeta != nil {
+		reasoningEffort = canonicalEffortName(kvMeta.ReasoningEffort)
+		if reasoningEffort != "" {
+			if !t.oneShot && strings.TrimSpace(sessionDir) != "" {
+				effortChanged = piSessionKVEfforts.observe(sessionDir, reasoningEffort)
+			} else if !t.oneShot {
+				effortChanged = t.hasLastObservedEffort && t.lastObservedEffort != reasoningEffort
+				t.hasLastObservedEffort = true
+				t.lastObservedEffort = reasoningEffort
+			}
+		}
+		midConvoSystemPatchSections = normalizeKVMidConvoSystemPatchSections(kvMeta.MidConvoSystemPatchSections)
+	}
 	return piTurnKVCacheObservation{
-		operationID:         t.operationID,
-		turnIndex:           turnIndex,
-		requestIndex:        requestIndex,
-		provider:            provider,
-		model:               model,
-		engine:              engine,
-		inputTokens:         count.Input,
-		cacheReadTokens:     count.CacheRead,
-		cacheWriteTokens:    count.CacheWrite,
-		promptTokens:        promptTokens,
-		outputTokens:        count.Output,
-		kvHitRatio:          kvHitRatio,
-		deferredToolsLoaded: deferredLoaded,
+		operationID:                 t.operationID,
+		turnIndex:                   turnIndex,
+		requestIndex:                requestIndex,
+		provider:                    provider,
+		model:                       model,
+		engine:                      engine,
+		inputTokens:                 count.Input,
+		cacheReadTokens:             count.CacheRead,
+		cacheWriteTokens:            count.CacheWrite,
+		promptTokens:                promptTokens,
+		outputTokens:                count.Output,
+		kvHitRatio:                  kvHitRatio,
+		deferredToolsLoaded:         deferredLoaded,
+		reasoningEffort:             reasoningEffort,
+		effortChanged:               effortChanged,
+		midConvoSystemPatchSections: midConvoSystemPatchSections,
 	}, true
+}
+
+func normalizeKVMidConvoSystemPatchSections(sections []string) []string {
+	if len(sections) == 0 {
+		return nil
+	}
+	var out []string
+	for _, raw := range sections {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || slices.Contains(out, trimmed) {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
@@ -228,7 +360,7 @@ func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Info(piTurnKVCacheEvent,
+	args := []any{
 		"operation_id", obs.operationID,
 		"turn_index", obs.turnIndex,
 		"request_index", obs.requestIndex,
@@ -242,5 +374,11 @@ func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
 		"output_tokens", obs.outputTokens,
 		"kv_hit_ratio", obs.kvHitRatio,
 		"deferred_tools_loaded", obs.deferredToolsLoaded,
-	)
+		"reasoning_effort", obs.reasoningEffort,
+		"effort_changed", obs.effortChanged,
+	}
+	if len(obs.midConvoSystemPatchSections) > 0 {
+		args = append(args, "mid_convo_system_patch_sections", obs.midConvoSystemPatchSections)
+	}
+	logger.Info(piTurnKVCacheEvent, args...)
 }

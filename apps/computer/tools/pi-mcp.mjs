@@ -1704,7 +1704,7 @@ function getForegroundRequestGuard(pi) {
     onReset: [],
   };
 
-  const resetRequest = (nextInTurn) => {
+  const resetRequest = (nextInTurn, reason) => {
     state.sawLifecycle = true;
     if (nextInTurn !== undefined) {
       state.inTurn = nextInTurn;
@@ -1715,46 +1715,46 @@ function getForegroundRequestGuard(pi) {
     state.warmingHeadersPending = false;
     state.warmingRequestPending = false;
     for (const cb of state.onReset) {
-      cb();
+      cb(reason);
     }
   };
 
   pi.on("session_start", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_start");
     return undefined;
   });
   pi.on("agent_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "agent_start");
     return undefined;
   });
   pi.on("turn_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "turn_start");
     return undefined;
   });
   pi.on("turn_end", () => {
-    resetRequest(false);
+    resetRequest(false, "turn_end");
     return undefined;
   });
   pi.on("agent_end", () => {
-    resetRequest(false);
+    resetRequest(false, "agent_end");
     return undefined;
   });
   pi.on("session_before_compact", () => {
     state.inCompaction = true;
-    resetRequest(false);
+    resetRequest(false, "session_before_compact");
     return undefined;
   });
   pi.on("session_compact", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact");
     return undefined;
   });
   pi.on("session_compact_failed", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact_failed");
     return undefined;
   });
   pi.on("cache_warming_decision", (event) => {
@@ -1787,7 +1787,7 @@ function getForegroundRequestGuard(pi) {
       // Tool calls run between assistant message_end and turn_end; close the
       // turn window here so a CacheWarmer refresh during tool execution cannot
       // claim foreground headers or emit a bogus provider_request wait.
-      resetRequest(false);
+      resetRequest(false, "message_end");
     }
     return undefined;
   });
@@ -2356,6 +2356,169 @@ function splitQualifiedModel(rawProvider, rawModel) {
   return { provider, model };
 }
 
+function normalizeReasoningEffort(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return "";
+  }
+  return normalized === "off" ? "none" : normalized;
+}
+
+/**
+ * Extracts the normalized reasoning effort carried by an outgoing provider
+ * request payload across Pi's supported thinking formats, mapping `"off"` and
+ * explicit disabled thinking toggles to `"none"`.
+ */
+export function extractRequestReasoningEffort(payload) {
+  if (!isPlainRecord(payload)) {
+    return "";
+  }
+  // 1. OpenAI Responses supportsMidConvoEffort overrides pinned top-level reasoning.effort.
+  if (Array.isArray(payload.input)) {
+    for (let i = payload.input.length - 1; i >= 0; i -= 1) {
+      const item = payload.input[i];
+      if (item?.type === "configuration_update") {
+        const updated = normalizeReasoningEffort(item.reasoning?.effort);
+        if (updated) {
+          return updated;
+        }
+      }
+    }
+  }
+  // 2. Anthropic supportsMidConvoEffort overrides pinned top-level output_config.effort.
+  if (Array.isArray(payload.messages)) {
+    for (let i = payload.messages.length - 1; i >= 0; i -= 1) {
+      const msg = payload.messages[i];
+      if (msg?.role === "system") {
+        const updated = normalizeReasoningEffort(msg.output_config?.effort);
+        if (updated) {
+          return updated;
+        }
+      }
+    }
+  }
+  // 3. Top-level reasoning_effort.
+  const direct = normalizeReasoningEffort(payload.reasoning_effort);
+  if (direct) {
+    return direct;
+  }
+  // 4. Top-level reasoning.effort.
+  const nested = normalizeReasoningEffort(payload.reasoning?.effort);
+  if (nested) {
+    return nested;
+  }
+  // 5. Top-level Anthropic adaptive output_config.effort.
+  const outputConfig = normalizeReasoningEffort(payload.output_config?.effort);
+  if (outputConfig) {
+    return outputConfig;
+  }
+  // 6. Top-level string thinking (string-thinking format).
+  if (typeof payload.thinking === "string") {
+    const stringThinking = normalizeReasoningEffort(payload.thinking);
+    if (stringThinking) {
+      return stringThinking;
+    }
+  }
+  // 7. Explicit disabled thinking toggles -> "none".
+  if (
+    payload.thinking?.type === "disabled" ||
+    payload.enable_thinking === false ||
+    payload.chat_template_kwargs?.enable_thinking === false ||
+    payload.reasoning?.enabled === false
+  ) {
+    return "none";
+  }
+  return "";
+}
+
+/**
+ * Reports whether an outgoing provider request carries an explicit enabled
+ * thinking toggle without an inline effort string (such as Anthropic budget
+ * thinking, qwen/qwen-chat-template, zai, deepseek, or together).
+ */
+export function hasEnabledThinkingToggle(payload) {
+  if (!isPlainRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.thinking?.type === "enabled" ||
+    payload.thinking?.type === "adaptive" ||
+    payload.enable_thinking === true ||
+    payload.chat_template_kwargs?.enable_thinking === true ||
+    payload.reasoning?.enabled === true
+  );
+}
+
+function hasNonEmptyMessageText(content) {
+  if (typeof content === "string") {
+    return content.trim().length > 0;
+  }
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  return content.some(
+    (block) =>
+      block &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      block.text.trim().length > 0,
+  );
+}
+
+/**
+ * Reports sorted unique system section names (or `"content"` for raw system
+ * text) patched into the current turn after the latest assistant message so KV
+ * telemetry can attribute prefix rewrites caused by mid-conversation system
+ * updates without flagging the initial system message or tool-only updates.
+ */
+export function extractMidConvoSystemPatchSections(messages) {
+  if (!Array.isArray(messages) || messages.length <= 1) {
+    return [];
+  }
+  let firstSystemIdx = -1;
+  for (let i = 0; i < messages.length; i += 1) {
+    if (messages[i]?.role === "system") {
+      firstSystemIdx = i;
+      break;
+    }
+  }
+  if (firstSystemIdx < 0) {
+    return [];
+  }
+  let lastAssistantIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "assistant") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  const start = Math.max(firstSystemIdx + 1, lastAssistantIdx + 1);
+  const sections = new Set();
+  for (let i = start; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg?.role !== "system") {
+      continue;
+    }
+    const sectionKeys = isPlainRecord(msg.sections)
+      ? Object.keys(msg.sections)
+          .map((key) => key.trim())
+          .filter((key) => key.length > 0)
+      : [];
+    if (sectionKeys.length > 0) {
+      for (const key of sectionKeys) {
+        sections.add(key);
+      }
+    } else if (hasNonEmptyMessageText(msg.content)) {
+      sections.add("content");
+    }
+  }
+  return [...sections].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /**
  * Emits fire-and-forget per-turn KV prefix telemetry via ctx.ui.setStatus
  * without mutating prompts, tools, payloads, or messages.
@@ -2364,32 +2527,29 @@ export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
   if (typeof pi?.on !== "function") {
     return false;
   }
+  const guard = getForegroundRequestGuard(pi);
   let turnIndex = 0;
   let sawTurnStart = false;
-  let assistantStreaming = false;
+  let pendingMidConvoSystemPatchSections = [];
   let pendingRequest;
   let pendingStreamTimings;
 
-  pi.on("agent_start", () => {
-    turnIndex = 0;
-    sawTurnStart = false;
-    assistantStreaming = false;
+  guard.onReset((reason) => {
+    // The guard's message_end listener fires before our message_end listener,
+    // which consumes and clears pendingRequest / pendingStreamTimings right after.
+    if (reason === "message_end") {
+      return;
+    }
+    pendingMidConvoSystemPatchSections = [];
     pendingRequest = undefined;
     pendingStreamTimings = undefined;
-    return undefined;
-  });
-
-  pi.on("agent_end", () => {
-    assistantStreaming = false;
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
-    return undefined;
+    if (reason === "agent_start") {
+      turnIndex = 0;
+      sawTurnStart = false;
+    }
   });
 
   pi.on("turn_start", (event) => {
-    assistantStreaming = false;
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
     if (Number.isInteger(event?.turnIndex) && event.turnIndex >= 0) {
       sawTurnStart = true;
       turnIndex = event.turnIndex;
@@ -2397,33 +2557,43 @@ export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
     return undefined;
   });
 
-  pi.on("before_provider_request", (event, ctx) => {
-    // Ignore mid-stream background requests (such as CacheWarmer refreshes) so
-    // they cannot overwrite the active assistant turn's snapshot.
-    if (assistantStreaming) {
+  pi.on("context_with_system", (event) => {
+    if (
+      guard.state.inCompaction ||
+      guard.state.requestInFlight ||
+      (guard.state.sawLifecycle && !guard.state.inTurn)
+    ) {
       return undefined;
     }
+    pendingMidConvoSystemPatchSections = extractMidConvoSystemPatchSections(
+      event?.messages,
+    );
+    return undefined;
+  });
+
+  guard.onForegroundRequest((event, ctx) => {
     pendingStreamTimings = undefined;
+    const reasoningEffort = extractRequestReasoningEffort(event?.payload);
+    const enabledThinkingToggle =
+      !reasoningEffort && hasEnabledThinkingToggle(event?.payload);
+    const midConvoSystemPatchSections = pendingMidConvoSystemPatchSections;
+    pendingMidConvoSystemPatchSections = [];
     pendingRequest = {
       deferredToolsLoaded: hasLoadedDeferredMcpTools(pi),
+      reasoningEffort,
+      hasEnabledThinkingToggle: enabledThinkingToggle,
+      modelReasoning: ctx?.model?.reasoning === true,
+      midConvoSystemPatchSections,
       provider:
         typeof ctx?.model?.provider === "string"
           ? ctx.model.provider
           : undefined,
       model: typeof ctx?.model?.id === "string" ? ctx.model.id : undefined,
     };
-    return undefined;
-  });
-
-  pi.on("message_start", (event) => {
-    if (event?.message?.role === "assistant") {
-      assistantStreaming = true;
-    }
-    return undefined;
   });
 
   pi.on("provider_stream_event", (event) => {
-    if (!assistantStreaming && pendingRequest === undefined) {
+    if (pendingRequest === undefined) {
       return undefined;
     }
     const timings = fields && event?.data?.[fields.event];
@@ -2441,7 +2611,6 @@ export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
     if (message?.role !== "assistant") {
       return undefined;
     }
-    assistantStreaming = false;
     const requestSnapshot = pendingRequest;
     const streamTimings = pendingStreamTimings;
     pendingRequest = undefined;
@@ -2453,6 +2622,17 @@ export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
     const summary = summarizeTurnKvUsage(message.usage, streamTimings);
     if (!summary) {
       return undefined;
+    }
+    let reasoningEffort = requestSnapshot?.reasoningEffort ?? "";
+    if (!reasoningEffort && requestSnapshot !== undefined) {
+      const messageEffort = normalizeReasoningEffort(message?.thinkingLevel);
+      if (requestSnapshot.hasEnabledThinkingToggle) {
+        if (messageEffort && messageEffort !== "none") {
+          reasoningEffort = messageEffort;
+        }
+      } else if (requestSnapshot.modelReasoning && messageEffort === "none") {
+        reasoningEffort = "none";
+      }
     }
     const { provider, model } = splitQualifiedModel(
       message.provider ?? requestSnapshot?.provider ?? ctx?.model?.provider,
@@ -2471,6 +2651,13 @@ export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
         outputTokens: summary.outputTokens,
         kvHitRatio: summary.kvHitRatio,
         deferredToolsLoaded: Boolean(requestSnapshot?.deferredToolsLoaded),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(requestSnapshot?.midConvoSystemPatchSections?.length
+          ? {
+              midConvoSystemPatchSections:
+                requestSnapshot.midConvoSystemPatchSections,
+            }
+          : {}),
       }),
     );
     return undefined;

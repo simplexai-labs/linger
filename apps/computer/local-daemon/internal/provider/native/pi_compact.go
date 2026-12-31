@@ -162,6 +162,10 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	}
 	usageByModel := compactUsageByModel(model, usage)
 
+	// Compaction rewrites the session prefix on disk, so clear the session's
+	// tracked reasoning effort once the compact RPC has succeeded.
+	piSessionKVEfforts.clear(p.sessionDir)
+
 	postCtx, postCancel := context.WithTimeout(ctx, piProbeBudget)
 	err = p.probeIdle(postCtx)
 	postCancel()
