@@ -2490,6 +2490,108 @@ process.stdin.on("end", () => {
   30_000,
 );
 
+it.skipIf(process.platform === "win32")(
+  "triggers shell-text-hook on POSIX and PowerShell elevation keywords while keeping benign Start-* commands zero-spawn",
+  async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "linger-pi-elevation-hook-"),
+    );
+    const logFile = path.join(root, "hook-invocations.jsonl");
+    const hook = path.join(root, "fake-elevation-hook.mjs");
+    try {
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const raw = readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(logFile)}, raw.trim() + "\\n");
+const payload = JSON.parse(raw);
+process.stderr.write("blocked:" + payload.tool_name + ":" + payload.tool_input.command);
+process.exit(2);
+`,
+        { mode: 0o755 },
+      );
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          opts?: { isPowerShell51?: () => boolean; platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const posixTriggered = [
+        "sudo apt-get update",
+        `osascript -e 'do shell script "id" with administrator privileges'`,
+        `bash -c 'powershell -Command "Start-Process cmd -Verb RunAs"'`,
+      ];
+      for (const command of posixTriggered) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "bash", input: { command } },
+            hook,
+            { platform: "darwin" },
+          ),
+          command,
+        ).toEqual({ block: true, reason: `blocked:bash:${command}` });
+      }
+
+      const psTriggered = [
+        "Start-Process cmd -Verb RunAs",
+        `$psi.Verb = 'runas'`,
+        "sudo winget install jq",
+        "gsudo.exe whoami",
+      ];
+      for (const command of psTriggered) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            { platform: "win32", isPowerShell51: () => false },
+          ),
+          command,
+        ).toEqual({ block: true, reason: `blocked:powershell:${command}` });
+      }
+
+      const psZeroSpawnExempt = [
+        "Start-Sleep 5",
+        "Start-Job { 1 }",
+        "Start-Service w32time",
+        "npm start",
+        "Start-Process notepad.exe",
+      ];
+      let ps51Checked = 0;
+      for (const command of psZeroSpawnExempt) {
+        expect(
+          await refuseRewrittenShellText(
+            { toolName: "powershell", input: { command } },
+            hook,
+            {
+              platform: "win32",
+              isPowerShell51: () => {
+                ps51Checked++;
+                return true;
+              },
+            },
+          ),
+          command,
+        ).toBeUndefined();
+      }
+      expect(ps51Checked).toBe(0);
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { tool_input: { command: string } })
+        .map((item) => item.tool_input.command);
+      expect(recorded).toEqual([...posixTriggered, ...psTriggered]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, exempts --help, and resets cleanly", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const { createFailureLoopTracker, PIPEFAIL_PREFIX, shellFailureSignature } =

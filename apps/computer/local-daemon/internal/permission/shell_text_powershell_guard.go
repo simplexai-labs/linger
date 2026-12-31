@@ -34,6 +34,9 @@ func WindowsPowerShellCommandProblem(command string, powerShell51 bool) string {
 }
 
 func windowsPowerShellGuardProblemFromScan(scan psScanResult, powerShell51 bool) string {
+	if powerShellPrivilegeElevationFromScan(scan, 0) {
+		return PowerShellPrivilegeElevationMessage
+	}
 	if hasPowerShellWideTraversal(scan.segments) {
 		return WindowsPowerShellRootTraversalMessage
 	}

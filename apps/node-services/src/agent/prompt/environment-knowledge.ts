@@ -57,22 +57,24 @@ const renderAgentPackageEnvironment = (
 - Node packages: npm --prefix ./agent install <package> and npm --prefix ./agent uninstall <package>. Installation location does not change module resolution for scripts in ./playground. From the Context workspace, run CommonJS in PowerShell with $env:NODE_PATH = "$PWD\\agent\\node_modules"; node .\\playground\\<scope>\\script.cjs (or load packages via createRequire). In ES modules, use createRequire(pathToFileURL(path.resolve('agent/package.json'))) from node:module/node:url/node:path to load Context packages; NODE_PATH does not resolve ESM imports. For ESM-only packages, import(pathToFileURL(require.resolve('package-name')).href). Run local Node CLIs as .\\agent\\node_modules\\.bin\\<tool>.
 - Keep cwd at the Context workspace when resolving ./agent. Run PowerShell commands directly without nested shells or login profiles, and check tool availability with Get-Command <tool>.
 - Python packages: uv --directory ./agent add <package> and uv --directory ./agent remove <package>. Run Python with uv --directory ./agent run python ... . Prefer python or py -3 over python3.
-- npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (winget, choco, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.`
+- npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (winget, choco, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.
+- Stay in userspace: never run UAC elevation in PowerShell (Start-Process -Verb RunAs, ProcessStartInfo Verb=runas, runas, or sudo). Keep packages in ./agent and user-writable tools under user directories.`
     : `- Each Context has an isolated package project at ./agent, independent from other Contexts.
 - Node packages: npm --prefix ./agent install <package> and npm --prefix ./agent uninstall <package>. Installation location does not change module resolution for scripts in ./playground. From the Context workspace, run CommonJS with NODE_PATH="$(pwd)/agent/node_modules" node ./playground/<scope>/script.cjs. In ES modules, use createRequire(pathToFileURL(path.resolve('agent/package.json'))) from node:module/node:url/node:path to load Context packages; NODE_PATH does not resolve ESM imports. For ESM-only packages, import(pathToFileURL(require.resolve('package-name')).href). Run local Node CLIs as ./agent/node_modules/.bin/<tool>.
 - When extracting a tar archive, pass --no-same-owner to tar (for example, tar --no-same-owner -xzf archive.tar.gz -C destination) because archived UID/GID values may not be mapped in the command sandbox.
 - Keep cwd at the Context workspace when resolving ./agent. Use the default non-login command shell; do not request login=true or nest bash -lc, which can reset the tool PATH.
 - Python packages: uv --directory ./agent add <package> and uv --directory ./agent remove <package>. Run Python with uv --directory ./agent run python ... .
-- npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (apt, brew, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.`;
+- npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (apt, brew, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.
+- Stay in userspace first: place standalone binaries in ~/.local/bin or ./agent/bin, use user-domain LaunchAgents (~/Library/LaunchAgents) instead of /Library/LaunchDaemons, and use localhost high ports for local debugging. Never run sudo, pkexec, doas, su, or osascript ... with administrator privileges directly in the shell.`;
 
 /** Renders compact package and filesystem rules for the target shell dialect. */
 export function renderCompactPackageEnvironment(
   dialect: ShellDialect = "posix",
 ): string {
   return isWindowsShellDialect(dialect)
-    ? `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> / run python ... (prefer python or py -3). Ask before installing missing tools; never install globally (winget, choco, conda, pip --user, npm -g) without consent. Check tools with Get-Command.
+    ? `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> / run python ... (prefer python or py -3). Ask before global installs; never run RunAs/sudo. Check tools with Get-Command.
 - Junctions/symlinks: list with Get-ChildItem -LiteralPath './playground/<scope>/' (not bare -Recurse).`
-    : `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> and uv --directory ./agent run python .... If npm, uv, or a system tool is missing, ask the user whether to install it; never install globally (apt, brew, conda, pip --user, npm -g) without their yes. Extract archives with tar --no-same-owner.
+    : `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> and uv --directory ./agent run python .... Ask before global installs; use tar --no-same-owner, ~/.local/bin, and never run sudo/pkexec or osascript admin prompts.
 - Symlinks: list with a trailing slash (or ls) or scoped find -L ./playground/<scope> -maxdepth ... (never home/drive roots).`;
 }
 

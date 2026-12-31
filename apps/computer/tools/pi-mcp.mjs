@@ -473,6 +473,10 @@ export function applyOrderedActiveTools(pi, next) {
 }
 
 const TEAMHUB_PROGRAM_PATTERN = /\bteamhub(?:\.(?:exe|cmd))?\b/iu;
+const POSIX_ELEVATION_TRIGGER_PATTERN =
+  /\b(?:sudo|pkexec|doas|su|osascript|runas|gsudo)(?:\.exe)?\b/iu;
+const POWERSHELL_ELEVATION_TRIGGER_PATTERN =
+  /\b(?:runas|sudo|gsudo)(?:\.exe)?\b/iu;
 const TEAMHUB_SUBCOMMAND_PATTERN = /^[a-z][a-z0-9-]*$/u;
 const WINDOWS_FIND_PROGRAM_PATTERN = /\bfind(?:\.exe)?\b/iu;
 const WINDOWS_FIND_GUARD_TRIGGER_PATTERN = /[\\/~:$]|\b(?:cd|pushd)\b/iu;
@@ -614,9 +618,10 @@ export async function refuseRewrittenShellText(
   if (event.toolName === "bash") {
     const checkTeamHub =
       TEAMHUB_PROGRAM_PATTERN.test(command) && /[$`]/u.test(command);
+    const checkElevation = POSIX_ELEVATION_TRIGGER_PATTERN.test(command);
     const checkWindowsBash =
       platform === "win32" && needsWindowsBashShellGuard(command);
-    if (!checkTeamHub && !checkWindowsBash) {
+    if (!checkTeamHub && !checkElevation && !checkWindowsBash) {
       return undefined;
     }
     payload = { tool_name: "bash", tool_input: { command } };
@@ -627,6 +632,7 @@ export async function refuseRewrittenShellText(
     const hasQuote = command.includes('"');
     const needsAlways =
       (isTeamHub && (hasHeredoc || hasDollar)) ||
+      POWERSHELL_ELEVATION_TRIGGER_PATTERN.test(command) ||
       (platform === "win32" && needsWindowsPowerShellAllVersionsGuard(command));
     const maybePs51Only =
       (isTeamHub && hasQuote) ||

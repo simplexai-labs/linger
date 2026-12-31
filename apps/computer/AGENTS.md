@@ -750,7 +750,18 @@
   output.
 - On macOS, Computer Use enforces window-only per-app approval (`once`, `task`,
   or `always` scopes resolved by TeamHub; protected system privacy apps in
-  `permission.ProtectedMacAppBundleIDs` are always denied). `localtools`
+  `permission.ProtectedMacAppBundleIDs` are always denied). Interactive shell
+  privilege elevation is unconditionally hard-denied across `permission.Reviewer`,
+  `shell-text-hook` (Codex/Pi, including `pi-mcp.mjs` fast-path triggers),
+  `ClaudeToolPolicy`, and `antigravityShellTextProblem`
+  (`permission.SystemPrivilegeElevation` via `mvdan.cc/sh/v3/syntax` AST walk
+  for POSIX `sudo`/`pkexec`/`doas`/`su`/`runas`/`gsudo` and
+  `osascript ... with administrator privileges`;
+  `permission.PowerShellPrivilegeElevation` via `scanPowerShellSegments` for
+  PowerShell `Start-Process -Verb RunAs`, `.Verb = 'runas'`, `runas`, `sudo`,
+  and `gsudo`, returning `PRIVILEGED_SHELL_BLOCKED` even when permission review
+  is off, while leaving prose inside ordinary commands and bare `teamhub` calls
+  untouched). `localtools`
   resolves every app-targeted tool call, batch (`run_actions`), and script
   (`run_script`) to its macOS bundle ID (`internal/linger/localtools/cua_app_target.go`),
   fails closed on mixed-app or unresolved targets, and enforces an in-script
