@@ -1369,6 +1369,91 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/status": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** Read the installation, authorization, and runtime status of the optional system-level privileged remote helper. */
+    get: operations["getLocalComputerPrivilegedHelperStatus"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/phone-authorization": {
+    parameters: {
+      query?: {
+        /** @description Target phone ID when invoked by the computer owner on desktop. Ignored for paired phones, which may only self-revoke. */
+        phone_id?: components["schemas"]["Id"];
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Immediately revoke a paired phone's privileged helper authorization and terminate its active privileged session without an administrator password. */
+    delete: operations["revokeLocalComputerPrivilegedHelperPhone"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/enabled": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    /** Pause or resume the installed privileged remote helper from a desktop owner session. */
+    put: operations["setLocalComputerPrivilegedHelperEnabled"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/audit-log": {
+    parameters: {
+      query?: {
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** Read recent entries from the tamper-evident hash-chained privileged helper audit log. */
+    get: operations["getLocalComputerPrivilegedHelperAuditLog"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computer-enrollments": {
     parameters: {
       query?: never;
@@ -2147,6 +2232,26 @@ export interface paths {
     put?: never;
     post?: never;
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/privileged-tunnel/{sessionId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Emergency teardown of an active privileged remote helper tunnel session. */
+    delete: operations["closePrivilegedTunnelSession"];
     options?: never;
     head?: never;
     patch?: never;
@@ -6031,6 +6136,47 @@ export interface components {
       /** @enum {string} */
       mode: "read-only" | "workspace-write";
     };
+    /** @enum {string} */
+    PrivilegedHelperState:
+      | "not_installed"
+      | "installed_disabled"
+      | "ready"
+      | "active_privileged_session"
+      | "needs_phone_auth"
+      | "needs_os_permission"
+      | "upgrade_required"
+      | "error";
+    /** @enum {string} */
+    PrivilegedHelperPlatform: "darwin" | "windows" | "linux";
+    /** @enum {string} */
+    PrivilegedHelperMode:
+      | "none"
+      | "macos_screensharing_bridge"
+      | "native_system_service"
+      | "macos_driverkit_hid";
+    /** @enum {string|null} */
+    PrivilegedHelperActionRequired:
+      | "install"
+      | "enable_toggle"
+      | "authorize_phone"
+      | "approve_login_item"
+      | "enable_screen_sharing"
+      | "upgrade_helper"
+      | "grant_tcc"
+      | null;
+    PrivilegedHelperSummary: {
+      helper_installed: boolean;
+      helper_state: components["schemas"]["PrivilegedHelperState"];
+      phone_authorized: boolean;
+      platform: components["schemas"]["PrivilegedHelperPlatform"];
+      mode: components["schemas"]["PrivilegedHelperMode"];
+      supports_sas: boolean;
+      supports_screen_sharing_bridge: boolean;
+      helper_static_pubkey_b64?: string;
+      action_required:
+        | components["schemas"]["PrivilegedHelperActionRequired"]
+        | null;
+    };
     LocalComputer: {
       /**
        * @description Last native host platform reported by this Computer. Omission preserves an existing observation; unknown legacy Computers omit this field.
@@ -6057,6 +6203,8 @@ export interface components {
       /** @description Whether the owner enabled execution of unverified community local plugins on this Computer. */
       allow_unverified_plugins?: boolean;
       workspace_grants: components["schemas"]["LocalComputerWorkspaceGrant"][];
+      /** @description Optional summary of the computer's optional system-level privileged remote helper. Omitted by older servers or remote computers. */
+      privileged_helper?: components["schemas"]["PrivilegedHelperSummary"];
     };
     LocalComputerPage: {
       items: components["schemas"]["LocalComputer"][];
@@ -8212,6 +8360,90 @@ export interface components {
       progress?: components["schemas"]["RuntimeSetupProgress"];
       error?: components["schemas"]["RuntimeSetupError"];
     };
+    /** @enum {string} */
+    PrivilegedHelperVerifierMode:
+      | "none"
+      | "developer_id"
+      | "winverifytrust_cert"
+      | "sha256_pinned";
+    PrivilegedHelperCapabilities: {
+      elevated_windows: boolean;
+      uac_secure_desktop: boolean;
+      lock_screen: boolean;
+      send_sas: boolean;
+      security_agent: boolean;
+      screen_sharing_bridge: boolean;
+    };
+    /** @enum {string} */
+    PrivilegedDesktopContext:
+      | "default"
+      | "winlogon"
+      | "lock_screen"
+      | "security_agent";
+    PrivilegedHelperActiveSession: {
+      active: boolean;
+      session_id?: string;
+      phone_id?: components["schemas"]["Id"];
+      phone_name?: string;
+      desktop_context?: components["schemas"]["PrivilegedDesktopContext"];
+      started_at?: components["schemas"]["Timestamp"];
+      expires_at?: components["schemas"]["Timestamp"];
+    };
+    PrivilegedHelperAuthorizedPhone: {
+      phone_id: components["schemas"]["Id"];
+      phone_name: string;
+      pubkey_fingerprint: string;
+      authorized_at: components["schemas"]["Timestamp"];
+    };
+    PrivilegedHelperStatus: {
+      computer_id: components["schemas"]["Id"];
+      platform: components["schemas"]["PrivilegedHelperPlatform"];
+      mode: components["schemas"]["PrivilegedHelperMode"];
+      state: components["schemas"]["PrivilegedHelperState"];
+      verifier_mode: components["schemas"]["PrivilegedHelperVerifierMode"];
+      helper_version: string;
+      protocol_version: number;
+      protocol_compatible: boolean;
+      enabled_by_user: boolean;
+      authorized_phone_count: number;
+      /** @description True when the calling paired phone is present in the root/SYSTEM authorized phone store. */
+      current_phone_authorized: boolean;
+      /** @description Standard base64-encoded 32-byte X25519 static public key of the local Privileged Helper for inner Noise_IK handshakes. Omitted when not installed. */
+      helper_static_pubkey_b64?: string;
+      /** @description First 8 lowercase hex characters of SHA-256 over the raw helper static public key. */
+      helper_pubkey_fingerprint?: string;
+      capabilities: components["schemas"]["PrivilegedHelperCapabilities"];
+      active_session: components["schemas"]["PrivilegedHelperActiveSession"];
+      action_required:
+        | components["schemas"]["PrivilegedHelperActionRequired"]
+        | null;
+      detail_code?: string;
+      /** @description Authorized phone metadata returned to desktop owner sessions for Settings management. */
+      authorized_phones?: components["schemas"]["PrivilegedHelperAuthorizedPhone"][];
+    };
+    PrivilegedHelperToggleRequest: {
+      enabled: boolean;
+    };
+    PrivilegedHelperAuditEntry: {
+      /** Format: int64 */
+      seq: number;
+      timestamp: components["schemas"]["Timestamp"];
+      event: string;
+      phone_id?: string;
+      phone_name?: string;
+      session_id?: string;
+      desktop_context?: components["schemas"]["PrivilegedDesktopContext"];
+      reason?: string;
+      caller_pid?: number;
+      caller_path?: string;
+      prev_hash: string;
+      entry_hash: string;
+    };
+    PrivilegedHelperAuditPage: {
+      items: components["schemas"]["PrivilegedHelperAuditEntry"][];
+      /** @description True when every returned entry passes sequential SHA-256 hash-chain verification. */
+      chain_valid: boolean;
+    };
     LocalComputerEnrollmentCreateRequest: {
       computer_id?: components["schemas"]["Id"];
       /** @description SHA-256 of the local Daemon Ed25519 public key in base64url. When supplied, TeamHub renews a live Computer already bound to this Daemon Identity for the same owner and rejects claims by another owner with 409 DAEMON_IDENTITY_IN_USE. */
@@ -9799,6 +10031,8 @@ export interface components {
     };
     BrowserTakeoverState: {
       takeover: components["schemas"]["BrowserTakeover"] | null;
+      /** @description Optional summary of the computer's optional system-level privileged remote helper. */
+      privileged_helper?: components["schemas"]["PrivilegedHelperSummary"];
     };
     /** @description Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt. */
     BrowserTakeoverCommand: {
@@ -14709,6 +14943,129 @@ export interface operations {
       503: components["responses"]["ServiceUnavailable"];
     };
   };
+  getLocalComputerPrivilegedHelperStatus: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current privileged helper status, or a graceful not_installed status when absent. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedHelperStatus"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  revokeLocalComputerPrivilegedHelperPhone: {
+    parameters: {
+      query?: {
+        /** @description Target phone ID when invoked by the computer owner on desktop. Ignored for paired phones, which may only self-revoke. */
+        phone_id?: components["schemas"]["Id"];
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Updated privileged helper status after revocation. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedHelperStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  setLocalComputerPrivilegedHelperEnabled: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PrivilegedHelperToggleRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated privileged helper status. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedHelperStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerPrivilegedHelperAuditLog: {
+    parameters: {
+      query?: {
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Recent privileged helper audit entries with hash-chain validity status. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedHelperAuditPage"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
   createLocalComputerEnrollment: {
     parameters: {
       query?: never;
@@ -16049,6 +16406,31 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  closePrivilegedTunnelSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Privileged tunnel session terminated (or already inactive). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   getBrowserTakeover: {

@@ -79,6 +79,9 @@ components:
           nullable: true
           allOf:
             - $ref: "#/components/schemas/BrowserTakeover"
+        privileged_helper:
+          description: Optional summary of the computer's optional system-level privileged remote helper.
+          $ref: "./privileged-helper.yaml#/components/schemas/PrivilegedHelperSummary"
     BrowserTakeoverCommand:
       type: object
       additionalProperties: false

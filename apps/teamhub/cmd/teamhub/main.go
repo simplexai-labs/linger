@@ -17,16 +17,23 @@ func main() {
 	// browser verification also uses the flag to reach its disposable test
 	// adapter.
 	composioBaseURL := flag.String("composio-base-url", "", "Composio-compatible API origin (default TEAMHUB_COMPOSIO_BASE_URL; empty is the Composio API)")
+	privilegedHelperEndpoint := flag.String("privileged-helper-endpoint", "", "Optional local IPC endpoint override for the privileged remote helper")
 	flag.Parse()
 	// Only a flag the caller actually set overrides the environment, and the
 	// edit lands inside config.Load before validation, so an invalid value
 	// fails startup exactly like an invalid environment variable.
 	composioBaseURLOverride := ""
 	composioBaseURLSet := false
+	privilegedHelperOverride := ""
+	privilegedHelperSet := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "composio-base-url" {
+		switch f.Name {
+		case "composio-base-url":
 			composioBaseURLOverride = *composioBaseURL
 			composioBaseURLSet = true
+		case "privileged-helper-endpoint":
+			privilegedHelperOverride = *privilegedHelperEndpoint
+			privilegedHelperSet = true
 		}
 	})
 	signals, stop := shutdownSignals()
@@ -36,6 +43,9 @@ func main() {
 	cfg, err := config.Load(func(c *config.Config) {
 		if composioBaseURLSet {
 			c.ExternalApps.ComposioBaseURL = composioBaseURLOverride
+		}
+		if privilegedHelperSet {
+			c.Mobile.PrivilegedHelperEndpoint = privilegedHelperOverride
 		}
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,37 @@ type relayLink struct {
 	nudge      chan struct{}
 }
 
+// PrivilegedTunnelRequest carries the metadata a phone sent when opening an
+// opaque nested Noise_IK privileged tunnel stream over frameSocket.
+type PrivilegedTunnelRequest struct {
+	Phone      Phone
+	RoomID     string
+	ComputerID string
+	TakeoverID string
+	Trigger    string
+}
+
+// PrivilegedTunnelRejection describes a structured HTTP-style rejection sent
+// back before closing a privileged-tunnel stream.
+type PrivilegedTunnelRejection struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (r *PrivilegedTunnelRejection) Error() string {
+	if r.Message != "" {
+		return r.Code + ": " + r.Message
+	}
+	return r.Code
+}
+
+// PrivilegedTunnelOpener authorizes room/computer ownership and returns a raw
+// opaque byte stream to the local privileged remote helper.
+type PrivilegedTunnelOpener interface {
+	OpenPrivilegedTunnel(ctx context.Context, req PrivilegedTunnelRequest) (net.Conn, error)
+}
+
 // Config is everything the Gateway needs; the app builds it from config.
 type Config struct {
 	Key          StaticKey
@@ -86,6 +118,9 @@ type Config struct {
 	// VoiceBridgeURL is the Voice Bridge websocket on Node Services.
 	VoiceBridgeURL   string
 	VoiceBridgeToken string
+	// PrivilegedTunnel authorizes and opens opaque local IPC streams to the
+	// optional privileged remote helper.
+	PrivilegedTunnel PrivilegedTunnelOpener
 }
 
 // Gateway owns every live phone session.
@@ -95,6 +130,7 @@ type Gateway struct {
 	lanAddress       string
 	voiceBridgeURL   string
 	voiceBridgeToken string
+	privilegedTunnel PrivilegedTunnelOpener
 	handler          http.Handler
 	phones           Phones
 	logger           *slog.Logger
@@ -133,7 +169,8 @@ func New(cfg Config, handler http.Handler, phones Phones, logger *slog.Logger) *
 	return &Gateway{
 		key: cfg.Key, computerName: cfg.ComputerName, lanAddress: cfg.LANAddress,
 		relays: append([]Relay(nil), cfg.Relays...), voiceBridgeURL: cfg.VoiceBridgeURL,
-		voiceBridgeToken: cfg.VoiceBridgeToken, handler: handler, phones: phones,
+		voiceBridgeToken: cfg.VoiceBridgeToken, privilegedTunnel: cfg.PrivilegedTunnel,
+		handler: handler, phones: phones,
 		logger: logger, sessions: map[*session]struct{}{}, links: map[string]*relayLink{},
 		pairing:                  newRateLimiter(pairingPerMinute, time.Minute),
 		relayMonitorInterval:     defaultRelayMonitorInterval,

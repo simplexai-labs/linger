@@ -121,6 +121,10 @@ func (a *App) removePairedPhone(c *gin.Context) {
 	if a.mobileGateway != nil {
 		a.mobileGateway.Disconnect(phoneID)
 	}
+	if a.privilegedHelper != nil {
+		// Best-effort instant privilege reduction when a paired phone is removed.
+		_, _ = a.privilegedHelper.RevokePhone(c.Request.Context(), "", phoneID)
+	}
 	c.Status(http.StatusNoContent)
 }
 

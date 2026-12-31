@@ -61,6 +61,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/permissionreview"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/personalinsight"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/personalprofile"
+	privhelperipc "github.com/simplexai-labs/linger/apps/teamhub/internal/privhelper/ipc"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/realtime"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
@@ -194,6 +195,7 @@ type App struct {
 	sessions                       *account.Sessions
 	pairedPhones                   *pairedphone.Service
 	mobileGateway                  *mobilegateway.Gateway
+	privilegedHelper               *privhelperipc.Client
 	mobileRelays                   *mobilerelay.Service
 	mobileRelayEnvironment         string
 	mobileRelayLinksOff            bool
@@ -280,6 +282,8 @@ type Deps struct {
 	// VerifyPassword replaces login's password check, so a test can hold a
 	// login while it hashes.
 	VerifyPassword func(password, encoded string) (bool, error)
+	// PrivilegedHelper replaces the local privileged remote helper IPC client in tests.
+	PrivilegedHelper *privhelperipc.Client
 }
 
 // Worker names one part of the background work StartWorkers starts.
@@ -599,6 +603,7 @@ func (a *App) registerFeatures(ctx context.Context, cfg config.Config, deps Deps
 	a.registerCollaboration(core.runtimeState)
 	a.registerAgentTools(cfg, deps, agentAuthorization, core.models)
 	a.registerAccounts(deps)
+	a.privilegedHelper = deps.PrivilegedHelper
 	a.registerMobile(cfg.Mobile)
 	a.registerVoiceService()
 	if err := a.registerIMChannels(cfg); err != nil {

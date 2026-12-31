@@ -330,6 +330,9 @@ components:
           maxItems: 100
           items:
             $ref: "#/components/schemas/LocalComputerWorkspaceGrant"
+        privileged_helper:
+          description: Optional summary of the computer's optional system-level privileged remote helper. Omitted by older servers or remote computers.
+          $ref: "./privileged-helper.yaml#/components/schemas/PrivilegedHelperSummary"
     LocalComputerPage:
       type: object
       additionalProperties: false
