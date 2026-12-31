@@ -604,10 +604,6 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 // preserve_voice, cached_facts, lifecycle restore apply_staged, and
 // /v1/runtimes/<id>/activity).
 func (t *Tool) SupportsKitHTTPEngineAutoUpdate() bool {
-	return t.supportsEngineUpgradeVersion(3)
-}
-
-func (t *Tool) supportsEngineUpgradeVersion(minor int) bool {
 	if t == nil {
 		return false
 	}
@@ -616,14 +612,14 @@ func (t *Tool) supportsEngineUpgradeVersion(minor int) bool {
 		if !ok {
 			continue
 		}
-		if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, minor); known {
+		if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 3); known {
 			return atLeast
 		}
 	}
 	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
 		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
 		if doc, ok := readToolManifest(compatPath); ok {
-			if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, minor); known {
+			if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 3); known {
 				return atLeast
 			}
 		}

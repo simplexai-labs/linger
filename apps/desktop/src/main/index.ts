@@ -20,11 +20,7 @@ import {
 } from "electron";
 
 import { lingerHome } from "@linger/local-installation/home";
-import {
-  ENV_DESKTOP_UPDATE_CHANNEL,
-  ENV_LOCALMODELS_UPDATE_CHANNEL,
-  isValidSemver,
-} from "@linger/local-installation/localmodels-active";
+import { isValidSemver } from "@linger/local-installation/localmodels-active";
 
 import { matchLanguage, translator } from "../i18n/language.js";
 import { syncAboutPanelVersion } from "./about-panel.js";
@@ -38,7 +34,7 @@ import { ChangelogClient } from "./changelog.js";
 import { CredentialStore } from "./computer-credential.js";
 import {
   ComputerDaemonModule,
-  RUNTIME_PATHS,
+  buildDesktopDaemonEnv,
   probeDaemonBrowserTakeoverBridgeSupport,
   protectWithDaemon,
   spawnDaemon,
@@ -1617,41 +1613,15 @@ async function daemonEnv(
   appVersion?: string,
 ): Promise<Record<string, string>> {
   const login = await loginShell;
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(
-    withLoginShell(process.env as Record<string, string>, login),
-  )) {
-    if (value === undefined || /^(ELECTRON_|LINGER_)/i.test(name)) continue;
-    env[name] = value;
-  }
-  for (const name of Object.values(RUNTIME_PATHS)) {
-    const value = process.env[name];
-    if (value) env[name] = value;
-  }
-  env.LINGER_CLI_NODE_PATH = process.execPath;
-  if (appVersion && isValidSemver(appVersion)) {
-    env.LINGER_APP_VERSION = appVersion;
-  }
-  const kitFeedUrl = process.env.LINGER_LOCALMODELS_KIT_FEED_URL?.trim();
-  if (kitFeedUrl) {
-    env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
-  }
-  const kitAutoUpdate = process.env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE?.trim();
-  if (kitAutoUpdate) {
-    env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE = kitAutoUpdate;
-  }
-  const kitUpdateChannel = process.env[ENV_LOCALMODELS_UPDATE_CHANNEL]?.trim();
-  if (kitUpdateChannel) {
-    env[ENV_LOCALMODELS_UPDATE_CHANNEL] = kitUpdateChannel;
-  }
-  const desktopUpdateChannel = process.env[ENV_DESKTOP_UPDATE_CHANNEL]?.trim();
-  if (desktopUpdateChannel) {
-    env[ENV_DESKTOP_UPDATE_CHANNEL] = desktopUpdateChannel;
-  }
-  if (toolsNodePath) env.LINGER_TOOLS_NODE_PATH = toolsNodePath;
   const toolsDir = computerToolsDirectory();
-  if (existsSync(toolsDir)) env.LINGER_COMPUTER_TOOLS_DIR = toolsDir;
-  return env;
+  return buildDesktopDaemonEnv({
+    appVersion,
+    execPath: process.execPath,
+    login,
+    processEnv: process.env,
+    toolsDir: existsSync(toolsDir) ? toolsDir : undefined,
+    toolsNodePath,
+  });
 }
 
 interface UserDataMove {

@@ -45,6 +45,7 @@ import {
   DAEMON_STOP_GRACE_MS,
   DAEMON_STOP_TIMEOUT_MS,
   TOKEN_ENV,
+  buildDesktopDaemonEnv,
   connectionState,
   daemonConfig,
   daemonEnvironment,
@@ -482,6 +483,45 @@ describe("ComputerDaemonModule", () => {
       state_directory: "/home/me/.linger/runtime/localmodels/state",
       base_directory: "/home/me/.linger/runtime/localmodels/models",
     });
+  });
+
+  it("forwards LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE through desktop daemonEnv while stripping other LINGER_/ELECTRON_ vars", () => {
+    const disabledZero = buildDesktopDaemonEnv({
+      appVersion: "0.2.10",
+      execPath: "/Applications/Linger.app/Contents/MacOS/Linger",
+      login: { PATH: "/usr/bin" },
+      processEnv: {
+        ELECTRON_RUN_AS_NODE: "1",
+        HOME: "/Users/me",
+        LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE: "0",
+        LINGER_LOCALMODELS_KIT_AUTO_UPDATE: "0",
+        LINGER_UNRELATED_SECRET: "strip-me",
+        PATH: "/usr/local/bin",
+      },
+    });
+    expect(disabledZero.LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE).toBe("0");
+    expect(disabledZero.LINGER_LOCALMODELS_KIT_AUTO_UPDATE).toBe("0");
+    expect(disabledZero.LINGER_APP_VERSION).toBe("0.2.10");
+    expect(disabledZero.LINGER_UNRELATED_SECRET).toBeUndefined();
+    expect(disabledZero.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+    const disabledFalse = buildDesktopDaemonEnv({
+      execPath: "/Applications/Linger.app/Contents/MacOS/Linger",
+      login: undefined,
+      processEnv: {
+        LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE: " false ",
+      },
+    });
+    expect(disabledFalse.LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE).toBe("false");
+
+    const blankValue = buildDesktopDaemonEnv({
+      execPath: "/Applications/Linger.app/Contents/MacOS/Linger",
+      login: undefined,
+      processEnv: {
+        LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE: "   ",
+      },
+    });
+    expect(blankValue.LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE).toBeUndefined();
   });
 
   it("takes Windows runtime paths and replaces inherited names in any case", () => {

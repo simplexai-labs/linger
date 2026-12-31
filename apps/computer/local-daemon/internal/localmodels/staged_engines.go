@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,16 +61,6 @@ func readEngineState[T any](path string) map[string]T {
 	return entries
 }
 
-func (l *Library) stagedEngines() map[string]stagedEngine {
-	tool := l.currentTool()
-	if tool == nil || tool.StateDirectory == "" {
-		return make(map[string]stagedEngine)
-	}
-	l.engines.stagedMu.Lock()
-	defer l.engines.stagedMu.Unlock()
-	return readEngineState[stagedEngine](filepath.Join(tool.StateDirectory, "staged-engines.json"))
-}
-
 func (l *Library) setStagedEngine(id, version string) {
 	tool := l.currentTool()
 	if tool == nil || tool.StateDirectory == "" {
@@ -95,6 +86,7 @@ func (l *Library) setStagedEngine(id, version string) {
 func engineDrift(model wire.LocalModel) (engineTarget, bool) {
 	update := model.EngineUpdate
 	if !ValidModelID(model.ID) || update == nil || !update.Available || !update.Upgradeable ||
+		strings.TrimSpace(update.BlockedReason) != "" ||
 		update.TargetVersion == "" || update.TargetVersion == update.InstalledVersion ||
 		(update.ReusesWeights != nil && !*update.ReusesWeights) {
 		return engineTarget{}, false
@@ -249,14 +241,18 @@ func (l *Library) applyStaged(ctx context.Context, tool *Tool, gen uint64, targe
 		l.mu.Lock()
 		delete(l.engines.ready, target)
 		l.mu.Unlock()
+		l.deferEngineSwitch(target)
 		return false
 	case err != nil || exitCode != 0 || out.lastError != nil || result == nil || result.OK == nil || !*result.OK:
 		code := ""
 		if out.lastError != nil {
 			code = out.lastError.effectiveCode()
 		}
-		if isPrefetchBusyCode(code) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return false
+		}
+		if isPrefetchBusyCode(code) {
+			return true
 		}
 		if out.modelDone != nil || deterministicEngineFailure(code) {
 			l.recordEngineOutcome(target, engineRejected)
@@ -298,8 +294,10 @@ func (l *Library) reconcileStagedEngines() map[string]stagedEngine {
 				delete(entries, id)
 				continue
 			}
-			if update := row.EngineUpdate; update != nil && (update.InstalledVersion == receipt.TargetVersion ||
-				update.TargetVersion != "" && update.TargetVersion != receipt.TargetVersion) {
+			update := row.EngineUpdate
+			if update == nil || !update.Available ||
+				update.InstalledVersion == receipt.TargetVersion ||
+				(update.TargetVersion != "" && update.TargetVersion != receipt.TargetVersion) {
 				delete(entries, id)
 			}
 		}

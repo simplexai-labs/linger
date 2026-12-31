@@ -13,6 +13,16 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+func (l *Library) stagedEngines() map[string]stagedEngine {
+	tool := l.currentTool()
+	if tool == nil || tool.StateDirectory == "" {
+		return make(map[string]stagedEngine)
+	}
+	l.engines.stagedMu.Lock()
+	defer l.engines.stagedMu.Unlock()
+	return readEngineState[stagedEngine](filepath.Join(tool.StateDirectory, "staged-engines.json"))
+}
+
 func TestIdleSwitchRebindsKitHTTPChatBeforeWaitingCallersProceed(t *testing.T) {
 	h := newKitHTTPTestHarness(t, "1.3")
 	const (
@@ -1449,4 +1459,236 @@ func TestUnpublishedRecoveryPollingNonPiModelAndKitUpdaterClose(t *testing.T) {
 			t.Fatalf("expected 0 unpublished entries after post-switch Refresh on library ctx, got %d", unpublishedLeft)
 		}
 	})
+}
+
+func TestIdleSwitchBusyDefersFullCooldownWithoutRebind(t *testing.T) {
+	for _, busyCode := range []string{"BUSY", "LOCK_BUSY"} {
+		t.Run(busyCode, func(t *testing.T) {
+			h := newKitHTTPTestHarness(t, "1.3")
+			const (
+				modelID = "qwen3-4b"
+				piModel = "localmodels-lib-qwen3/qwen3-4b"
+			)
+			staged := true
+			h.setLoadedModelStatus(modelID, piModel, testKitInstanceOld, "b4000", "b5000", &staged)
+			zero := 0
+			h.activityResp[modelID] = KitRuntimeActivity{
+				ModelID: modelID, Checked: true, Idle: true, ActiveRequests: &zero, BusySlots: &zero,
+			}
+
+			var (
+				teardownCount atomic.Int32
+				publishCount  atomic.Int32
+				runtimeCount  atomic.Int32
+				returnBusy    atomic.Bool
+			)
+			returnBusy.Store(true)
+			h.onAction = func(_ map[string]any, _ string, _ <-chan struct{}) ([]json.RawMessage, int) {
+				if returnBusy.Load() {
+					return []json.RawMessage{
+						json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"error","code":"` + busyCode + `","message":"busy"}`),
+					}, 1
+				}
+				stagedAfter := false
+				h.setLoadedModelStatus(modelID, piModel, testKitInstanceNew, "b5000", "b5000", &stagedAfter)
+				return []json.RawMessage{
+					json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"model_done","model_id":"qwen3-4b","ok":true,"was_loaded":true}`),
+					json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true,"upgraded":["qwen3-4b"]}`),
+				}, 0
+			}
+
+			now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			lib := New(Options{
+				ToolHandle:     h.handle,
+				StateDirectory: h.stateDir,
+				IdleUnloadTTL:  -1,
+				Now:            func() time.Time { return now },
+				Publish: func(_ wire.LocalModelsSnapshot) {
+					publishCount.Add(1)
+				},
+				BeforeModelTeardown: func() {
+					teardownCount.Add(1)
+				},
+				RuntimeChanged: func() {
+					runtimeCount.Add(1)
+				},
+			})
+			defer lib.Close()
+			h.attach(lib)
+			lib.setEngineMaintenanceRunning(true)
+			lib.Refresh(t.Context())
+			publishesBefore := publishCount.Load()
+
+			lib.setStagedEngine(modelID, "b5000")
+			now = now.Add(6 * time.Minute)
+			lib.sweepIdleEngines(t.Context(), t.Context())
+
+			h.mu.Lock()
+			actionsAfterBusy := len(h.actionReqs)
+			h.mu.Unlock()
+			if actionsAfterBusy != 1 {
+				t.Fatalf("expected 1 upgrade_engine action call, got %d", actionsAfterBusy)
+			}
+			if publishCount.Load() != publishesBefore {
+				t.Fatalf("busy deferral must skip rebindSwitchedEngine Refresh: publishes %d -> %d", publishesBefore, publishCount.Load())
+			}
+			if runtimeCount.Load() != 0 {
+				t.Fatalf("busy deferral must skip RuntimeChanged, got %d", runtimeCount.Load())
+			}
+			if receipts := lib.stagedEngines(); receipts[modelID].TargetVersion != "b5000" {
+				t.Fatalf("busy deferral must keep staged receipt, got %+v", receipts)
+			}
+			if lib.engineUpgradeBlocked(engineTarget{modelID, "b5000"}) {
+				t.Fatal("busy deferral must not reject or backoff-block the target")
+			}
+
+			// Sweeping 30s and 4m later must NOT retry during the 5m cooldown.
+			now = now.Add(30 * time.Second)
+			lib.sweepIdleEngines(t.Context(), t.Context())
+			now = now.Add(4 * time.Minute)
+			lib.sweepIdleEngines(t.Context(), t.Context())
+			h.mu.Lock()
+			actionsDuringCooldown := len(h.actionReqs)
+			h.mu.Unlock()
+			if actionsDuringCooldown != 1 || teardownCount.Load() != 1 {
+				t.Fatalf("busy target retried during cooldown: actions=%d teardowns=%d", actionsDuringCooldown, teardownCount.Load())
+			}
+
+			// Once the full 5m cooldown elapses, the switch runs and succeeds.
+			returnBusy.Store(false)
+			now = now.Add(1 * time.Minute)
+			lib.sweepIdleEngines(t.Context(), t.Context())
+			h.mu.Lock()
+			actionsAfterCooldown := len(h.actionReqs)
+			h.mu.Unlock()
+			if actionsAfterCooldown != 2 {
+				t.Fatalf("expected retry after full cooldown, got %d actions", actionsAfterCooldown)
+			}
+		})
+	}
+}
+
+func TestIdleSwitchNonVoiceSkippedDefersFullCooldownEvenWhenStatusKeepsStagedReady(t *testing.T) {
+	h := newKitHTTPTestHarness(t, "1.3")
+	const (
+		modelID = "qwen3-4b"
+		piModel = "localmodels-lib-qwen3/qwen3-4b"
+	)
+	staged := true
+	h.setLoadedModelStatus(modelID, piModel, testKitInstanceOld, "b4000", "b5000", &staged)
+	zero := 0
+	h.activityResp[modelID] = KitRuntimeActivity{
+		ModelID: modelID, Checked: true, Idle: true, ActiveRequests: &zero, BusySlots: &zero,
+	}
+
+	var teardownCount atomic.Int32
+	h.onAction = func(_ map[string]any, _ string, _ <-chan struct{}) ([]json.RawMessage, int) {
+		// Kit skips for a non-voice reason while disk status continues to report staged_ready: true.
+		return []json.RawMessage{
+			json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"model_done","model_id":"qwen3-4b","ok":true,"status":"skipped","reason":"POLICY_DEFERRED"}`),
+			json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true,"skipped":["qwen3-4b"],"details":[{"model_id":"qwen3-4b","status":"skipped","reason":"POLICY_DEFERRED"}]}`),
+		}, 0
+	}
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	lib := New(Options{
+		ToolHandle:     h.handle,
+		StateDirectory: h.stateDir,
+		IdleUnloadTTL:  -1,
+		Now:            func() time.Time { return now },
+		BeforeModelTeardown: func() {
+			teardownCount.Add(1)
+		},
+	})
+	defer lib.Close()
+	h.attach(lib)
+	lib.setEngineMaintenanceRunning(true)
+	lib.Refresh(t.Context())
+	lib.setStagedEngine(modelID, "b5000")
+
+	now = now.Add(6 * time.Minute)
+	lib.sweepIdleEngines(t.Context(), t.Context())
+
+	if len(lib.stagedEngines()) != 0 {
+		t.Fatalf("expected non-voice skipped to clear staged-engines.json, got %+v", lib.stagedEngines())
+	}
+
+	// Even though post-switch Refresh saw staged_ready: true again, sweeping
+	// 30s and 4m later must NOT re-trigger apply_staged or teardown.
+	now = now.Add(30 * time.Second)
+	lib.sweepIdleEngines(t.Context(), t.Context())
+	now = now.Add(4 * time.Minute)
+	lib.sweepIdleEngines(t.Context(), t.Context())
+
+	h.mu.Lock()
+	actionsDuringCooldown := len(h.actionReqs)
+	h.mu.Unlock()
+	if actionsDuringCooldown != 1 || teardownCount.Load() != 1 {
+		t.Fatalf("non-voice skipped retried during cooldown: actions=%d teardowns=%d", actionsDuringCooldown, teardownCount.Load())
+	}
+
+	// After the full 5m cooldown elapses, the next sweep can attempt again.
+	now = now.Add(1 * time.Minute)
+	lib.sweepIdleEngines(t.Context(), t.Context())
+	h.mu.Lock()
+	actionsAfterCooldown := len(h.actionReqs)
+	h.mu.Unlock()
+	if actionsAfterCooldown != 2 {
+		t.Fatalf("expected retry after full cooldown, got %d actions", actionsAfterCooldown)
+	}
+}
+
+func TestReconcileStagedEnginesClearsAbsentOrUnavailableUpdate(t *testing.T) {
+	t.Run("omitted engine_update", func(t *testing.T) {
+		h := newKitHTTPTestHarness(t, "1.3")
+		const modelID = "qwen3-4b"
+		h.setStatus([]byte(`{"schema":"` + statusSchema + `","tool_version":"0.2.10rc3","observed_at":"2026-12-27T12:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","gpus":[]},"pools":[],"models":[{"id":"qwen3-4b","name":"qwen3-4b","quant":"Q4_K_M","fit":"gpu","pool":"gpu:0","context_tokens":32768,"download_bytes":1000,"memory_bytes":2000,"engine":"llama.cpp","state":"loaded","availability":{"downloadable":true,"loadable":true}}]}`))
+		lib := New(Options{ToolHandle: h.handle, StateDirectory: h.stateDir, IdleUnloadTTL: -1})
+		defer lib.Close()
+		h.attach(lib)
+		lib.Refresh(t.Context())
+		lib.setStagedEngine(modelID, "b5000")
+
+		if receipts := lib.reconcileStagedEngines(); len(receipts) != 0 {
+			t.Fatalf("expected stale receipt cleared when engine_update is omitted, got %+v", receipts)
+		}
+		if receipts := lib.stagedEngines(); len(receipts) != 0 {
+			t.Fatalf("expected staged-engines.json cleared on disk, got %+v", receipts)
+		}
+	})
+
+	t.Run("available false with empty installed_version", func(t *testing.T) {
+		h := newKitHTTPTestHarness(t, "1.3")
+		const modelID = "qwen3-4b"
+		h.setStatus([]byte(`{"schema":"` + statusSchema + `","tool_version":"0.2.10rc3","observed_at":"2026-12-27T12:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","gpus":[]},"pools":[],"models":[{"id":"qwen3-4b","name":"qwen3-4b","quant":"Q4_K_M","fit":"gpu","pool":"gpu:0","context_tokens":32768,"download_bytes":1000,"memory_bytes":2000,"engine":"llama.cpp","state":"loaded","availability":{"downloadable":true,"loadable":true},"engine_update":{"available":false,"upgradeable":false}}]}`))
+		lib := New(Options{ToolHandle: h.handle, StateDirectory: h.stateDir, IdleUnloadTTL: -1})
+		defer lib.Close()
+		h.attach(lib)
+		lib.Refresh(t.Context())
+		lib.setStagedEngine(modelID, "b5000")
+
+		if receipts := lib.reconcileStagedEngines(); len(receipts) != 0 {
+			t.Fatalf("expected stale receipt cleared when engine_update.available is false, got %+v", receipts)
+		}
+	})
+}
+
+func TestEngineDriftRejectsBlockedReason(t *testing.T) {
+	model := wire.LocalModel{
+		ID: "qwen3-4b",
+		EngineUpdate: &wire.LocalModelEngineUpdate{
+			Available:        true,
+			Upgradeable:      true,
+			InstalledVersion: "b4000",
+			TargetVersion:    "b5000",
+			BlockedReason:    "cuda_driver_update_required",
+		},
+	}
+	if target, ok := engineDrift(model); ok {
+		t.Fatalf("expected engineDrift to reject blocked_reason, got %+v", target)
+	}
+	model.EngineUpdate.BlockedReason = "   "
+	if target, ok := engineDrift(model); !ok || target.version != "b5000" {
+		t.Fatalf("expected whitespace-only blocked_reason to allow drift, got (%+v, %v)", target, ok)
+	}
 }

@@ -117,7 +117,11 @@ func UnrecognizedKitAutoUpdateEnv(environment map[string]string) string {
 }
 
 func parseKitAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool, invalidRaw string) {
-	raw, ok := artifact.LookupEnv(environment, KitAutoUpdateEnvVar)
+	return parseBoolAutoUpdateEnv(environment, KitAutoUpdateEnvVar)
+}
+
+func parseBoolAutoUpdateEnv(environment map[string]string, envVar string) (enabled bool, forced bool, invalidRaw string) {
+	raw, ok := artifact.LookupEnv(environment, envVar)
 	if !ok {
 		return true, false, ""
 	}
@@ -820,19 +824,11 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 }
 
 // ParseEngineAutoUpdateEnv parses LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE,
-// reporting the resolved preference (default true) and whether it was
-// explicitly set in environment.
+// returning (value, true) when set to a recognized boolean token, or
+// (true, false) when unset, empty, or unrecognized.
 func ParseEngineAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool) {
-	raw, ok := artifact.LookupEnv(environment, EngineAutoUpdateEnvVar)
-	if !ok {
-		return true, false
-	}
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "0", "false", "no", "off":
-		return false, true
-	default:
-		return true, true
-	}
+	enabled, forced, _ = parseBoolAutoUpdateEnv(environment, EngineAutoUpdateEnvVar)
+	return enabled, forced
 }
 
 func engineAutoUpdateEnabled(environment map[string]string) bool {

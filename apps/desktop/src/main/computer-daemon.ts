@@ -13,7 +13,9 @@ import { finished } from "node:stream";
 import { promisify } from "node:util";
 
 import {
+  ENV_DESKTOP_UPDATE_CHANNEL,
   ENV_LOCALMODELS_UPDATE_CHANNEL,
+  isValidSemver,
   resolveConfiguredKitChannel,
   type KitChannel,
 } from "@linger/local-installation/localmodels-active";
@@ -37,6 +39,7 @@ import {
   ensureDevLocalmodelsDirectories,
 } from "./dev-localmodels.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
+import { withLoginShell } from "./shell-env.js";
 import {
   SYSTEM_PERMISSION_IDS,
   type SystemPermissions,
@@ -323,6 +326,71 @@ export const RUNTIME_PATHS = {
   pi: "LINGER_PI_PATH",
   antigravity: "LINGER_ANTIGRAVITY_PATH",
 } as const;
+
+export interface DesktopDaemonEnvOptions {
+  readonly appVersion?: string;
+  readonly execPath: string;
+  readonly login: Readonly<Record<string, string>> | undefined;
+  readonly processEnv: Readonly<Record<string, string | undefined>>;
+  readonly toolsDir?: string;
+  readonly toolsNodePath?: string;
+}
+
+/**
+ * Builds the daemon child's environment from the Desktop process and login
+ * shell environments, stripping app-internal ELECTRON_/LINGER_ variables while
+ * forwarding explicit runtime paths and localmodels update controls.
+ */
+export function buildDesktopDaemonEnv(
+  options: DesktopDaemonEnvOptions,
+): Record<string, string> {
+  const definedProcessEnv: Record<string, string> = {};
+  for (const [name, value] of Object.entries(options.processEnv)) {
+    if (value !== undefined) definedProcessEnv[name] = value;
+  }
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(
+    withLoginShell(definedProcessEnv, options.login),
+  )) {
+    if (value === undefined || /^(ELECTRON_|LINGER_)/i.test(name)) continue;
+    env[name] = value;
+  }
+  for (const name of Object.values(RUNTIME_PATHS)) {
+    const value = options.processEnv[name];
+    if (value) env[name] = value;
+  }
+  env.LINGER_CLI_NODE_PATH = options.execPath;
+  if (options.appVersion && isValidSemver(options.appVersion)) {
+    env.LINGER_APP_VERSION = options.appVersion;
+  }
+  const kitFeedUrl = options.processEnv.LINGER_LOCALMODELS_KIT_FEED_URL?.trim();
+  if (kitFeedUrl) {
+    env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
+  }
+  const kitAutoUpdate =
+    options.processEnv.LINGER_LOCALMODELS_KIT_AUTO_UPDATE?.trim();
+  if (kitAutoUpdate) {
+    env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE = kitAutoUpdate;
+  }
+  const engineAutoUpdate =
+    options.processEnv.LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE?.trim();
+  if (engineAutoUpdate) {
+    env.LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE = engineAutoUpdate;
+  }
+  const kitUpdateChannel =
+    options.processEnv[ENV_LOCALMODELS_UPDATE_CHANNEL]?.trim();
+  if (kitUpdateChannel) {
+    env[ENV_LOCALMODELS_UPDATE_CHANNEL] = kitUpdateChannel;
+  }
+  const desktopUpdateChannel =
+    options.processEnv[ENV_DESKTOP_UPDATE_CHANNEL]?.trim();
+  if (desktopUpdateChannel) {
+    env[ENV_DESKTOP_UPDATE_CHANNEL] = desktopUpdateChannel;
+  }
+  if (options.toolsNodePath) env.LINGER_TOOLS_NODE_PATH = options.toolsNodePath;
+  if (options.toolsDir) env.LINGER_COMPUTER_TOOLS_DIR = options.toolsDir;
+  return env;
+}
 
 // The daemon's environment: the app's, with the runtime the local server's
 // installer set up (its executables and profiles: CODEX_HOME,
