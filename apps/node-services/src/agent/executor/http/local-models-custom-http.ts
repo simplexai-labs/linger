@@ -182,7 +182,8 @@ export const parseCustomSearchRequest = (
       value.hub !== "huggingface" &&
       value.hub !== "modelscope") ||
     (value.query !== undefined &&
-      (typeof value.query !== "string" || value.query.length > 256)) ||
+      (typeof value.query !== "string" ||
+        Array.from(value.query).length > 256)) ||
     (value.format !== undefined &&
       value.format !== "compatible" &&
       value.format !== "gguf" &&

@@ -216,9 +216,11 @@ export function useAddModelFlow({
   const searchWarningKind: AddModelSearchWarningKind | undefined =
     useMemo(() => {
       if (rankedResults.length > 0) return undefined;
-      const warnings = searchQuery.data?.warnings ?? [];
-      if (warnings.length === 0) return undefined;
-      return warnings.some((warning) => warning.code === "RATE_LIMITED")
+      const failureWarnings = (searchQuery.data?.warnings ?? []).filter(
+        (warning) => warning.code !== "HUB_FALLBACK",
+      );
+      if (failureWarnings.length === 0) return undefined;
+      return failureWarnings.some((warning) => warning.code === "RATE_LIMITED")
         ? "rate_limited"
         : "degraded";
     }, [rankedResults.length, searchQuery.data?.warnings]);

@@ -477,6 +477,7 @@ describe("Agent Management local-models action route", () => {
     // Control characters, Windows drive prefixes, and overlong queries/tokens are rejected at HTTP boundary.
     for (const [route, payload] of [
       [`${base}/search`, { query: "a".repeat(257) }],
+      [`${base}/search`, { query: "\u{1F600}".repeat(257) }],
       [`${base}/search`, { query: "qwen", token: "x".repeat(4097) }],
       [`${base}/probe`, { target: "bartowski/Qwen\x00" }],
       [
@@ -504,6 +505,14 @@ describe("Agent Management local-models action route", () => {
       });
       expect(res.status).toBe(400);
     }
+
+    // Non-BMP Unicode queries are counted by code points (200 emoji = 400 UTF-16 units <= 256 code points).
+    const emojiOkRes = await app.request(`${base}/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: "\u{1F600}".repeat(200) }),
+    });
+    expect(emojiOkRes.status).toBe(200);
 
     // LOCAL_MODELS_CUSTOM_EXPIRED maps to HTTP 503.
     probeCustomLocalModel.mockRejectedValueOnce(

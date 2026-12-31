@@ -257,12 +257,22 @@ describe("AddModelModal Download exception scenarios", () => {
       revision: "master",
     });
 
+    expect(
+      parseAddModelInput("https://huggingface.co/models/owner/repo"),
+    ).toMatchObject({
+      fromUrl: true,
+      hub: "huggingface",
+      mode: "repo",
+      repoId: "owner/repo",
+    });
+
     for (const reserved of [
       "https://huggingface.co/datasets/org/my-dataset",
       "https://huggingface.co/spaces/org/demo",
       "https://huggingface.co/docs/transformers/index",
       "https://huggingface.co/collections/org/list",
       "https://huggingface.co/organizations/org/settings",
+      "https://huggingface.co/models/foo",
     ]) {
       expect(parseAddModelInput(reserved)).toEqual({
         mode: "search",
@@ -417,6 +427,32 @@ describe("AddModelModal Download exception scenarios", () => {
     ).toBeVisible();
     expect(
       screen.queryByText(translate(cm.noSearchResults)),
+    ).not.toBeInTheDocument();
+  });
+
+  it("treats informational HUB_FALLBACK warning as normal empty search results rather than a search error", async () => {
+    setupModal({
+      onSearch: () =>
+        Response.json({
+          results: [],
+          warnings: [
+            {
+              code: "HUB_FALLBACK",
+              detail: "fell back",
+              hub: "huggingface",
+            },
+          ],
+        }),
+    });
+
+    expect(
+      await screen.findByText(translate(cm.noSearchResults)),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(translate(cm.searchFailed)),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(translate(cm.searchRateLimited)),
     ).not.toBeInTheDocument();
   });
 
@@ -737,6 +773,47 @@ describe("AddModelModal Download exception scenarios", () => {
 
     finishDownload();
     await waitFor(() => expect(ctx.onClose).toHaveBeenCalledOnce());
+
+    // Rapid double-click on ProbeGuardrailCard ready Download button also fires only one request.
+    cleanup();
+    let finishReadyDownload!: () => void;
+    const readyCtx = setupModal({
+      initialInput: "https://huggingface.co/unsloth/First-Model-GGUF",
+      onDownload: () =>
+        new Promise<Response>((resolve) => {
+          finishReadyDownload = () =>
+            resolve(
+              Response.json(
+                {
+                  action: "custom_download",
+                  computer_id: "computer-mac",
+                  model_id: "custom:hf:first",
+                },
+                { status: 202 },
+              ),
+            );
+        }),
+      onProbe: () =>
+        Response.json(
+          makeProbeReady("unsloth/First-Model-GGUF", "First-Model-GGUF", [
+            makeVariant({
+              id: "Q4_K_M",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(4),
+            }),
+          ]),
+        ),
+    });
+
+    const readyBtn = await screen.findByRole("button", { name: "Download" });
+    fireEvent.click(readyBtn);
+    fireEvent.click(readyBtn);
+    await waitFor(() => expect(readyCtx.downloads).toHaveLength(1));
+    expect(readyBtn).toBeDisabled();
+
+    finishReadyDownload();
+    await waitFor(() => expect(readyCtx.onClose).toHaveBeenCalledOnce());
   });
 
   it("preserves fileName and revision when unlocking a gated file URL and trims access tokens", async () => {
@@ -797,19 +874,9 @@ describe("AddModelModal Download exception scenarios", () => {
 
   it("aborts in-flight probe on offline transition and clears stale downloadError on tab switch", async () => {
     let probeAborted = false;
-    let firstDownloadFail = true;
     const ctx = setupModal({
-      initialInput: "https://huggingface.co/openbmb/MiniCPM-o-5_5-GGUF",
-      onDownload: () => {
-        if (firstDownloadFail) {
-          firstDownloadFail = false;
-          return teamHubErrorResponse(409, "LOCAL_MODEL_JOB_RUNNING", "busy");
-        }
-        return Response.json(
-          { action: "custom_download", computer_id: "computer-mac" },
-          { status: 202 },
-        );
-      },
+      onDownload: () =>
+        teamHubErrorResponse(409, "LOCAL_MODEL_JOB_RUNNING", "busy"),
       onProbe: (req, signal) => {
         if (req.target.includes("Slow-Repo")) {
           return new Promise<Response>((_resolve, reject) => {
@@ -830,16 +897,36 @@ describe("AddModelModal Download exception scenarios", () => {
           ]),
         );
       },
+      onSearch: () =>
+        Response.json({
+          results: [
+            {
+              compatible: true,
+              downloads: 12000,
+              format: "gguf",
+              gated: false,
+              hub: "huggingface",
+              likes: 40,
+              owner: "openbmb",
+              repo_id: "openbmb/MiniCPM-o-5_5-GGUF",
+              title: "MiniCPM-o-5_5-GGUF",
+              url: "https://huggingface.co/openbmb/MiniCPM-o-5_5-GGUF",
+            },
+          ],
+          warnings: [],
+        }),
     });
 
-    // Trigger download error, then clear & switch tab -> stale downloadError clears.
-    const dlBtn = await screen.findByRole("button", { name: "Download" });
-    fireEvent.click(dlBtn);
+    // Trigger download error from search-row auto-download while inspection stays idle (SegmentedTabs remains visible),
+    // then switch directly to From this computer WITHOUT clicking clearInput -> stale downloadError clears.
+    const rowBtn = await screen.findByRole("button", {
+      name: "Download MiniCPM-o-5_5",
+    });
+    fireEvent.click(rowBtn);
     expect(
       await screen.findByText(translate(m.refusalJobRunning)),
     ).toBeVisible();
 
-    fireEvent.click(screen.getByLabelText(translate(cm.clearInput)));
     fireEvent.click(
       screen.getByRole("tab", { name: translate(cm.tabFromComputer) }),
     );

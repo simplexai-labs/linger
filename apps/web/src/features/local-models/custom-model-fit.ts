@@ -24,6 +24,7 @@ const RESERVED_HF_PREFIXES = new Set([
   "collections",
   "datasets",
   "docs",
+  "models",
   "organizations",
   "spaces",
 ]);
