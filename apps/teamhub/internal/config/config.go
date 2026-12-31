@@ -219,6 +219,9 @@ type PermissionReviewConfig struct {
 type MobileConfig struct {
 	BrowserTakeoverSocket string
 	BrowserTakeoverSecret string
+	// PrivilegedHelperEndpoint overrides the platform default local IPC socket/pipe
+	// for the optional privileged remote helper. Empty uses the OS fixed path.
+	PrivilegedHelperEndpoint string
 	// StaticKeySecret is the computer's X25519 private key, derived from
 	// LINGER_SECRET_SEED; the Gateway is off without it.
 	StaticKeySecret []byte

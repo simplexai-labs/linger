@@ -11,6 +11,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilerelay"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
+	privhelperipc "github.com/simplexai-labs/linger/apps/teamhub/internal/privhelper/ipc"
 )
 
 // registerMobile builds the Paired Phones store and, when the deployment has a
@@ -18,6 +19,9 @@ import (
 // which New builds after the features, so it resolves it per request. Its
 // Relay nodes come from the stored list once the workers start.
 func (a *App) registerMobile(cfg config.MobileConfig) {
+	if a.privilegedHelper == nil {
+		a.privilegedHelper = privhelperipc.NewClient(cfg.PrivilegedHelperEndpoint)
+	}
 	var reviewInvite *pairedphone.ReviewInvite
 	if cfg.ReviewInvite.Token != "" {
 		parsed, err := pairedphone.NewReviewInvite(
@@ -50,6 +54,7 @@ func (a *App) registerMobile(cfg config.MobileConfig) {
 		LANAddress:       cfg.LANAddress,
 		VoiceBridgeURL:   voiceBridgeURL(a.cfg.NodeServicesURL),
 		VoiceBridgeToken: a.cfg.NodeServicesInternalToken,
+		PrivilegedTunnel: appPrivilegedTunnelOpener{app: a},
 	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.handler.ServeHTTP(w, r)
 	}), a.pairedPhones, a.logger)

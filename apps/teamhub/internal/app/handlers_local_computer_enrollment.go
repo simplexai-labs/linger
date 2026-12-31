@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -93,6 +94,19 @@ func (a *App) listLocalComputers(c *gin.Context) {
 	if err != nil {
 		a.internalError(c, "list Local Computers", err)
 		return
+	}
+	if a.privilegedHelper != nil && len(items) > 0 {
+		phoneID, _ := mobilegateway.PhoneID(c.Request.Context())
+		if st, stErr := a.privilegedHelperStatus(c.Request.Context(), "", phoneID); stErr == nil {
+			summary := privilegedHelperSummaryFromIPC(st)
+			for i := range items {
+				if (st.ComputerID != "" && items[i].ComputerId == st.ComputerID) || (st.ComputerID == "" && len(items) == 1) {
+					sCopy := summary
+					items[i].PrivilegedHelper = &sCopy
+					break
+				}
+			}
+		}
 	}
 	c.JSON(http.StatusOK, httpapi.LocalComputerPage{Items: items})
 }

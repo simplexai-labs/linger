@@ -2125,6 +2125,133 @@ paths:
           $ref: '../components/common.yaml#/components/responses/BadGateway'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/status:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerPrivilegedHelperStatus
+      summary: Read the installation, authorization, and runtime status of the optional system-level privileged remote helper.
+      responses:
+        '200':
+          description: Current privileged helper status, or a graceful not_installed status when absent.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '../components/privileged-helper.yaml#/components/schemas/PrivilegedHelperStatus'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/phone-authorization:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - name: phone_id
+        in: query
+        required: false
+        description: Target phone ID when invoked by the computer owner on desktop. Ignored for paired phones, which may only self-revoke.
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    delete:
+      tags: [Local Computers]
+      operationId: revokeLocalComputerPrivilegedHelperPhone
+      summary: Immediately revoke a paired phone's privileged helper authorization and terminate its active privileged session without an administrator password.
+      responses:
+        '200':
+          description: Updated privileged helper status after revocation.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '../components/privileged-helper.yaml#/components/schemas/PrivilegedHelperStatus'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/enabled:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    put:
+      tags: [Local Computers]
+      operationId: setLocalComputerPrivilegedHelperEnabled
+      summary: Pause or resume the installed privileged remote helper from a desktop owner session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/privileged-helper.yaml#/components/schemas/PrivilegedHelperToggleRequest'
+      responses:
+        '200':
+          description: Updated privileged helper status.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '../components/privileged-helper.yaml#/components/schemas/PrivilegedHelperStatus'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/privileged-helper/audit-log:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerPrivilegedHelperAuditLog
+      summary: Read recent entries from the tamper-evident hash-chained privileged helper audit log.
+      responses:
+        '200':
+          description: Recent privileged helper audit entries with hash-chain validity status.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '../components/privileged-helper.yaml#/components/schemas/PrivilegedHelperAuditPage'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/tenants/{tenantId}/local-computer-enrollments:
     parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -3132,6 +3259,29 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/rooms/{roomId}/privileged-tunnel/{sessionId}:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    delete:
+      tags: [Messages]
+      operationId: closePrivilegedTunnelSession
+      summary: Emergency teardown of an active privileged remote helper tunnel session.
+      responses:
+        '204':
+          description: Privileged tunnel session terminated (or already inactive).
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/rooms/{roomId}/browser-takeover:
     parameters:
       - $ref: '#/components/parameters/RoomId'

@@ -95,10 +95,18 @@ var (
 )
 
 func (a *App) writeTakeoverBridgeError(c *gin.Context, status int, bridgeErr takeoverBridgeError, defaultCode, defaultMessage string) {
+	a.writeTakeoverBridgeErrorWithHelper(c, status, bridgeErr, defaultCode, defaultMessage, "", "")
+}
+
+func (a *App) writeTakeoverBridgeErrorWithHelper(c *gin.Context, status int, bridgeErr takeoverBridgeError, defaultCode, defaultMessage, computerID, phoneID string) {
 	code := strings.TrimSpace(bridgeErr.Code)
 	switch status {
 	case http.StatusConflict:
 		if msg, ok := takeoverConflictErrorMessages[code]; ok {
+			if isPrivilegedBoundaryConflict(code) && computerID != "" {
+				a.writeErrorWithDetails(c, status, code, msg, a.privilegedHelperConflictDetails(c.Request.Context(), computerID, phoneID))
+				return
+			}
 			a.writeError(c, status, code, msg)
 			return
 		}
@@ -153,9 +161,13 @@ func (a *App) browserTakeover(c *gin.Context) {
 	switch status {
 	case http.StatusOK:
 		if req.Command == nil {
-			if state, ok := result.(*httpapi.BrowserTakeoverState); ok && state != nil && state.Takeover != nil &&
-				(state.Takeover.OriginatedFromObserve == nil || !*state.Takeover.OriginatedFromObserve) {
-				a.attachTakeoverDecisionID(ctx, runs[0].TenantID, state.Takeover)
+			if state, ok := result.(*httpapi.BrowserTakeoverState); ok && state != nil {
+				if state.Takeover != nil && (state.Takeover.OriginatedFromObserve == nil || !*state.Takeover.OriginatedFromObserve) {
+					a.attachTakeoverDecisionID(ctx, runs[0].TenantID, state.Takeover)
+				}
+				if a.privilegedHelper != nil && runs[0].ComputerID != "" {
+					state.PrivilegedHelper = a.privilegedHelperSummary(ctx, runs[0].ComputerID, phoneID)
+				}
 			}
 		} else if !bridgeErr.OriginatedFromObserve && (req.Command.Action == httpapi.BrowserTakeoverReturn || req.Command.Action == httpapi.BrowserTakeoverCancel) {
 			if err := a.settleTakeoverCardAfterCommand(ctx, req.ID, runs[0].OwnerActorID, req.Command.Action); err != nil {
@@ -178,7 +190,7 @@ func (a *App) browserTakeover(c *gin.Context) {
 	case http.StatusForbidden:
 		a.writeError(c, status, "BROWSER_TAKEOVER_DENIED", "Reopen the request on your paired phone")
 	case http.StatusConflict:
-		a.writeTakeoverBridgeError(c, status, bridgeErr, "BROWSER_TAKEOVER_CONFLICT", "Check the latest page before acting")
+		a.writeTakeoverBridgeErrorWithHelper(c, status, bridgeErr, "BROWSER_TAKEOVER_CONFLICT", "Check the latest page before acting", runs[0].ComputerID, phoneID)
 	case http.StatusGone, http.StatusNotFound:
 		a.writeTakeoverBridgeError(c, http.StatusGone, bridgeErr, "BROWSER_TAKEOVER_GONE", "This page is no longer available")
 	default:
@@ -417,31 +429,43 @@ func doTakeoverBridgeRequest(
 }
 
 func callTakeoverBridgeJPEG(ctx context.Context, cfg config.MobileConfig, path string, req any) (*takeoverBridgeJPEG, int) {
+	frame, status, _ := callTakeoverBridgeJPEGWithError(ctx, cfg, path, req)
+	return frame, status
+}
+
+func callTakeoverBridgeJPEGWithError(ctx context.Context, cfg config.MobileConfig, path string, req any) (*takeoverBridgeJPEG, int, takeoverBridgeError) {
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return nil, http.StatusBadRequest
+		return nil, http.StatusBadRequest, takeoverBridgeError{}
 	}
 	response, cancel, status := doTakeoverBridgeRequest(ctx, cfg, http.MethodPost, path, bytes.NewReader(payload), 8*time.Second, "", "")
 	if response == nil {
-		return nil, status
+		return nil, status, takeoverBridgeError{}
 	}
 	defer cancel()
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotModified {
 		return &takeoverBridgeJPEG{
 			ETag: strings.TrimSpace(response.Header.Get("ETag")),
-		}, http.StatusNotModified
+		}, http.StatusNotModified, takeoverBridgeError{}
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, response.StatusCode
+		var bridgeErr takeoverBridgeError
+		if response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusGone {
+			raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+			if len(raw) > 0 {
+				_ = json.Unmarshal(raw, &bridgeErr)
+			}
+		}
+		return nil, response.StatusCode, bridgeErr
 	}
 	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
 	if contentType != "image/jpeg" {
-		return nil, http.StatusServiceUnavailable
+		return nil, http.StatusServiceUnavailable, takeoverBridgeError{}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, liveViewportMaxFrameBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > liveViewportMaxFrameBytes {
-		return nil, http.StatusServiceUnavailable
+		return nil, http.StatusServiceUnavailable, takeoverBridgeError{}
 	}
 	return &takeoverBridgeJPEG{
 		JPEG:    raw,
@@ -449,7 +473,7 @@ func callTakeoverBridgeJPEG(ctx context.Context, cfg config.MobileConfig, path s
 		Width:   strings.TrimSpace(response.Header.Get("X-Frame-Width")),
 		Height:  strings.TrimSpace(response.Header.Get("X-Frame-Height")),
 		Version: strings.TrimSpace(response.Header.Get("X-Frame-Version")),
-	}, http.StatusOK
+	}, http.StatusOK, takeoverBridgeError{}
 }
 
 func callTakeoverCover(ctx context.Context, cfg config.MobileConfig, req takeoverCoverBridgeRequest) (*takeoverCoverBridgeResponse, int) {

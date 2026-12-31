@@ -5801,6 +5801,168 @@ func (e PluginSource) Valid() bool {
 	}
 }
 
+// Defines values for PrivilegedDesktopContext.
+const (
+	PrivilegedDesktopContextDefault       PrivilegedDesktopContext = "default"
+	PrivilegedDesktopContextLockScreen    PrivilegedDesktopContext = "lock_screen"
+	PrivilegedDesktopContextSecurityAgent PrivilegedDesktopContext = "security_agent"
+	PrivilegedDesktopContextWinlogon      PrivilegedDesktopContext = "winlogon"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedDesktopContext enum.
+func (e PrivilegedDesktopContext) Valid() bool {
+	switch e {
+	case PrivilegedDesktopContextDefault:
+		return true
+	case PrivilegedDesktopContextLockScreen:
+		return true
+	case PrivilegedDesktopContextSecurityAgent:
+		return true
+	case PrivilegedDesktopContextWinlogon:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedHelperActionRequired.
+const (
+	PrivilegedHelperActionApproveLoginItem    PrivilegedHelperActionRequired = "approve_login_item"
+	PrivilegedHelperActionAuthorizePhone      PrivilegedHelperActionRequired = "authorize_phone"
+	PrivilegedHelperActionEnableScreenSharing PrivilegedHelperActionRequired = "enable_screen_sharing"
+	PrivilegedHelperActionEnableToggle        PrivilegedHelperActionRequired = "enable_toggle"
+	PrivilegedHelperActionGrantTCC            PrivilegedHelperActionRequired = "grant_tcc"
+	PrivilegedHelperActionInstall             PrivilegedHelperActionRequired = "install"
+	PrivilegedHelperActionUpgradeHelper       PrivilegedHelperActionRequired = "upgrade_helper"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedHelperActionRequired enum.
+func (e PrivilegedHelperActionRequired) Valid() bool {
+	switch e {
+	case PrivilegedHelperActionApproveLoginItem:
+		return true
+	case PrivilegedHelperActionAuthorizePhone:
+		return true
+	case PrivilegedHelperActionEnableScreenSharing:
+		return true
+	case PrivilegedHelperActionEnableToggle:
+		return true
+	case PrivilegedHelperActionGrantTCC:
+		return true
+	case PrivilegedHelperActionInstall:
+		return true
+	case PrivilegedHelperActionUpgradeHelper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedHelperMode.
+const (
+	PrivilegedHelperModeMacOSDriverKitHID        PrivilegedHelperMode = "macos_driverkit_hid"
+	PrivilegedHelperModeMacOSScreenSharingBridge PrivilegedHelperMode = "macos_screensharing_bridge"
+	PrivilegedHelperModeNativeSystemService      PrivilegedHelperMode = "native_system_service"
+	PrivilegedHelperModeNone                     PrivilegedHelperMode = "none"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedHelperMode enum.
+func (e PrivilegedHelperMode) Valid() bool {
+	switch e {
+	case PrivilegedHelperModeMacOSDriverKitHID:
+		return true
+	case PrivilegedHelperModeMacOSScreenSharingBridge:
+		return true
+	case PrivilegedHelperModeNativeSystemService:
+		return true
+	case PrivilegedHelperModeNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedHelperPlatform.
+const (
+	PrivilegedHelperPlatformDarwin  PrivilegedHelperPlatform = "darwin"
+	PrivilegedHelperPlatformLinux   PrivilegedHelperPlatform = "linux"
+	PrivilegedHelperPlatformWindows PrivilegedHelperPlatform = "windows"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedHelperPlatform enum.
+func (e PrivilegedHelperPlatform) Valid() bool {
+	switch e {
+	case PrivilegedHelperPlatformDarwin:
+		return true
+	case PrivilegedHelperPlatformLinux:
+		return true
+	case PrivilegedHelperPlatformWindows:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedHelperState.
+const (
+	PrivilegedHelperStateActivePrivilegedSession PrivilegedHelperState = "active_privileged_session"
+	PrivilegedHelperStateError                   PrivilegedHelperState = "error"
+	PrivilegedHelperStateInstalledDisabled       PrivilegedHelperState = "installed_disabled"
+	PrivilegedHelperStateNeedsOSPermission       PrivilegedHelperState = "needs_os_permission"
+	PrivilegedHelperStateNeedsPhoneAuth          PrivilegedHelperState = "needs_phone_auth"
+	PrivilegedHelperStateNotInstalled            PrivilegedHelperState = "not_installed"
+	PrivilegedHelperStateReady                   PrivilegedHelperState = "ready"
+	PrivilegedHelperStateUpgradeRequired         PrivilegedHelperState = "upgrade_required"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedHelperState enum.
+func (e PrivilegedHelperState) Valid() bool {
+	switch e {
+	case PrivilegedHelperStateActivePrivilegedSession:
+		return true
+	case PrivilegedHelperStateError:
+		return true
+	case PrivilegedHelperStateInstalledDisabled:
+		return true
+	case PrivilegedHelperStateNeedsOSPermission:
+		return true
+	case PrivilegedHelperStateNeedsPhoneAuth:
+		return true
+	case PrivilegedHelperStateNotInstalled:
+		return true
+	case PrivilegedHelperStateReady:
+		return true
+	case PrivilegedHelperStateUpgradeRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedHelperVerifierMode.
+const (
+	PrivilegedHelperVerifierModeDeveloperID        PrivilegedHelperVerifierMode = "developer_id"
+	PrivilegedHelperVerifierModeNone               PrivilegedHelperVerifierMode = "none"
+	PrivilegedHelperVerifierModeSHA256Pinned       PrivilegedHelperVerifierMode = "sha256_pinned"
+	PrivilegedHelperVerifierModeWinVerifyTrustCert PrivilegedHelperVerifierMode = "winverifytrust_cert"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedHelperVerifierMode enum.
+func (e PrivilegedHelperVerifierMode) Valid() bool {
+	switch e {
+	case PrivilegedHelperVerifierModeDeveloperID:
+		return true
+	case PrivilegedHelperVerifierModeNone:
+		return true
+	case PrivilegedHelperVerifierModeSHA256Pinned:
+		return true
+	case PrivilegedHelperVerifierModeWinVerifyTrustCert:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReferenceSegmentTargetType.
 const (
 	ReferenceSegmentTargetTypeAgent ReferenceSegmentTargetType = "agent"
@@ -8550,7 +8712,8 @@ type BrowserTakeoverResult struct {
 
 // BrowserTakeoverState defines model for BrowserTakeoverState.
 type BrowserTakeoverState struct {
-	Takeover *BrowserTakeover `json:"takeover"`
+	PrivilegedHelper *PrivilegedHelperSummary `json:"privileged_helper,omitempty"`
+	Takeover         *BrowserTakeover         `json:"takeover"`
 }
 
 // ByokEndpointInput A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service.
@@ -10398,7 +10561,8 @@ type LocalComputer struct {
 	LocalPlugins *[]LocalComputerPlugin `json:"local_plugins,omitempty"`
 
 	// Platform Last native host platform reported by this Computer. Omission preserves an existing observation; unknown legacy Computers omit this field.
-	Platform *LocalComputerPlatform `json:"platform,omitempty"`
+	Platform         *LocalComputerPlatform   `json:"platform,omitempty"`
+	PrivilegedHelper *PrivilegedHelperSummary `json:"privileged_helper,omitempty"`
 
 	// RecommendedVersion Recommended Computer release. This is advisory and does not prevent legacy execution.
 	RecommendedVersion *string `json:"recommended_version,omitempty"`
@@ -13586,6 +13750,137 @@ type PocketNoteUpdateRequest struct {
 	Text PocketNoteText `json:"text"`
 }
 
+// PrivilegedDesktopContext defines model for PrivilegedDesktopContext.
+type PrivilegedDesktopContext string
+
+// PrivilegedHelperActionRequired defines model for PrivilegedHelperActionRequired.
+type PrivilegedHelperActionRequired string
+
+// PrivilegedHelperActiveSession defines model for PrivilegedHelperActiveSession.
+type PrivilegedHelperActiveSession struct {
+	Active         bool                      `json:"active"`
+	DesktopContext *PrivilegedDesktopContext `json:"desktop_context,omitempty"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
+
+	// PhoneId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	PhoneId   *Id     `json:"phone_id,omitempty"`
+	PhoneName *string `json:"phone_name,omitempty"`
+	SessionId *string `json:"session_id,omitempty"`
+
+	// StartedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	StartedAt *Timestamp `json:"started_at,omitempty"`
+}
+
+// PrivilegedHelperAuditEntry defines model for PrivilegedHelperAuditEntry.
+type PrivilegedHelperAuditEntry struct {
+	CallerPath     *string                   `json:"caller_path,omitempty"`
+	CallerPid      *int                      `json:"caller_pid,omitempty"`
+	DesktopContext *PrivilegedDesktopContext `json:"desktop_context,omitempty"`
+	EntryHash      string                    `json:"entry_hash"`
+	Event          string                    `json:"event"`
+	PhoneId        *string                   `json:"phone_id,omitempty"`
+	PhoneName      *string                   `json:"phone_name,omitempty"`
+	PrevHash       string                    `json:"prev_hash"`
+	Reason         *string                   `json:"reason,omitempty"`
+	Seq            int64                     `json:"seq"`
+	SessionId      *string                   `json:"session_id,omitempty"`
+
+	// Timestamp UTC timestamp in RFC 3339 format with an explicit offset.
+	Timestamp Timestamp `json:"timestamp"`
+}
+
+// PrivilegedHelperAuditPage defines model for PrivilegedHelperAuditPage.
+type PrivilegedHelperAuditPage struct {
+	// ChainValid True when every returned entry passes sequential SHA-256 hash-chain verification.
+	ChainValid bool                         `json:"chain_valid"`
+	Items      []PrivilegedHelperAuditEntry `json:"items"`
+}
+
+// PrivilegedHelperAuthorizedPhone defines model for PrivilegedHelperAuthorizedPhone.
+type PrivilegedHelperAuthorizedPhone struct {
+	// AuthorizedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	AuthorizedAt Timestamp `json:"authorized_at"`
+
+	// PhoneId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	PhoneId           Id     `json:"phone_id"`
+	PhoneName         string `json:"phone_name"`
+	PubkeyFingerprint string `json:"pubkey_fingerprint"`
+}
+
+// PrivilegedHelperCapabilities defines model for PrivilegedHelperCapabilities.
+type PrivilegedHelperCapabilities struct {
+	ElevatedWindows     bool `json:"elevated_windows"`
+	LockScreen          bool `json:"lock_screen"`
+	ScreenSharingBridge bool `json:"screen_sharing_bridge"`
+	SecurityAgent       bool `json:"security_agent"`
+	SendSas             bool `json:"send_sas"`
+	UacSecureDesktop    bool `json:"uac_secure_desktop"`
+}
+
+// PrivilegedHelperMode defines model for PrivilegedHelperMode.
+type PrivilegedHelperMode string
+
+// PrivilegedHelperPlatform defines model for PrivilegedHelperPlatform.
+type PrivilegedHelperPlatform string
+
+// PrivilegedHelperState defines model for PrivilegedHelperState.
+type PrivilegedHelperState string
+
+// PrivilegedHelperStatus defines model for PrivilegedHelperStatus.
+type PrivilegedHelperStatus struct {
+	ActionRequired       *PrivilegedHelperActionRequired `json:"action_required"`
+	ActiveSession        PrivilegedHelperActiveSession   `json:"active_session"`
+	AuthorizedPhoneCount int                             `json:"authorized_phone_count"`
+
+	// AuthorizedPhones Authorized phone metadata returned to desktop owner sessions for Settings management.
+	AuthorizedPhones *[]PrivilegedHelperAuthorizedPhone `json:"authorized_phones,omitempty"`
+	Capabilities     PrivilegedHelperCapabilities       `json:"capabilities"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// CurrentPhoneAuthorized True when the calling paired phone is present in the root/SYSTEM authorized phone store.
+	CurrentPhoneAuthorized bool    `json:"current_phone_authorized"`
+	DetailCode             *string `json:"detail_code,omitempty"`
+	EnabledByUser          bool    `json:"enabled_by_user"`
+
+	// HelperPubkeyFingerprint First 8 lowercase hex characters of SHA-256 over the raw helper static public key.
+	HelperPubkeyFingerprint *string `json:"helper_pubkey_fingerprint,omitempty"`
+
+	// HelperStaticPubkeyB64 Standard base64-encoded 32-byte X25519 static public key of the local Privileged Helper for inner Noise_IK handshakes. Omitted when not installed.
+	HelperStaticPubkeyB64 *string                      `json:"helper_static_pubkey_b64,omitempty"`
+	HelperVersion         string                       `json:"helper_version"`
+	Mode                  PrivilegedHelperMode         `json:"mode"`
+	Platform              PrivilegedHelperPlatform     `json:"platform"`
+	ProtocolCompatible    bool                         `json:"protocol_compatible"`
+	ProtocolVersion       int                          `json:"protocol_version"`
+	State                 PrivilegedHelperState        `json:"state"`
+	VerifierMode          PrivilegedHelperVerifierMode `json:"verifier_mode"`
+}
+
+// PrivilegedHelperSummary defines model for PrivilegedHelperSummary.
+type PrivilegedHelperSummary struct {
+	ActionRequired              *PrivilegedHelperActionRequired `json:"action_required"`
+	HelperInstalled             bool                            `json:"helper_installed"`
+	HelperState                 PrivilegedHelperState           `json:"helper_state"`
+	HelperStaticPubkeyB64       *string                         `json:"helper_static_pubkey_b64,omitempty"`
+	Mode                        PrivilegedHelperMode            `json:"mode"`
+	PhoneAuthorized             bool                            `json:"phone_authorized"`
+	Platform                    PrivilegedHelperPlatform        `json:"platform"`
+	SupportsSas                 bool                            `json:"supports_sas"`
+	SupportsScreenSharingBridge bool                            `json:"supports_screen_sharing_bridge"`
+}
+
+// PrivilegedHelperToggleRequest defines model for PrivilegedHelperToggleRequest.
+type PrivilegedHelperToggleRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// PrivilegedHelperVerifierMode defines model for PrivilegedHelperVerifierMode.
+type PrivilegedHelperVerifierMode string
+
 // ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 type ProfileSetupDecisionView struct {
 	// Apps Connected App keys a profile_setup_apps card offers first.
@@ -16411,6 +16706,17 @@ type GetLocalComputerModelRequestMetricsParams struct {
 	ModelLabel         *string `form:"model_label,omitempty" json:"model_label,omitempty"`
 }
 
+// GetLocalComputerPrivilegedHelperAuditLogParams defines parameters for GetLocalComputerPrivilegedHelperAuditLog.
+type GetLocalComputerPrivilegedHelperAuditLogParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// RevokeLocalComputerPrivilegedHelperPhoneParams defines parameters for RevokeLocalComputerPrivilegedHelperPhone.
+type RevokeLocalComputerPrivilegedHelperPhoneParams struct {
+	// PhoneId Target phone ID when invoked by the computer owner on desktop. Ignored for paired phones, which may only self-revoke.
+	PhoneId *Id `form:"phone_id,omitempty" json:"phone_id,omitempty"`
+}
+
 // ListPocketNotesParams defines parameters for ListPocketNotes.
 type ListPocketNotesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -16890,6 +17196,9 @@ type TestLocalComputerModelSourceJSONRequestBody = ByokTestRequest
 
 // ActOnLocalComputerPermissionJSONRequestBody defines body for ActOnLocalComputerPermission for application/json ContentType.
 type ActOnLocalComputerPermissionJSONRequestBody = ComputerPermissionAction
+
+// SetLocalComputerPrivilegedHelperEnabledJSONRequestBody defines body for SetLocalComputerPrivilegedHelperEnabled for application/json ContentType.
+type SetLocalComputerPrivilegedHelperEnabledJSONRequestBody = PrivilegedHelperToggleRequest
 
 // ActOnLocalComputerRuntimeSetupJSONRequestBody defines body for ActOnLocalComputerRuntimeSetup for application/json ContentType.
 type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest

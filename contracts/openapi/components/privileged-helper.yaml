@@ -1,0 +1,323 @@
+components:
+  schemas:
+    PrivilegedHelperPlatform:
+      type: string
+      enum: [darwin, windows, linux]
+      x-enum-varnames:
+        [
+          PrivilegedHelperPlatformDarwin,
+          PrivilegedHelperPlatformWindows,
+          PrivilegedHelperPlatformLinux,
+        ]
+    PrivilegedHelperMode:
+      type: string
+      enum:
+        [
+          none,
+          macos_screensharing_bridge,
+          native_system_service,
+          macos_driverkit_hid,
+        ]
+      x-enum-varnames:
+        [
+          PrivilegedHelperModeNone,
+          PrivilegedHelperModeMacOSScreenSharingBridge,
+          PrivilegedHelperModeNativeSystemService,
+          PrivilegedHelperModeMacOSDriverKitHID,
+        ]
+    PrivilegedHelperState:
+      type: string
+      enum:
+        [
+          not_installed,
+          installed_disabled,
+          ready,
+          active_privileged_session,
+          needs_phone_auth,
+          needs_os_permission,
+          upgrade_required,
+          error,
+        ]
+      x-enum-varnames:
+        [
+          PrivilegedHelperStateNotInstalled,
+          PrivilegedHelperStateInstalledDisabled,
+          PrivilegedHelperStateReady,
+          PrivilegedHelperStateActivePrivilegedSession,
+          PrivilegedHelperStateNeedsPhoneAuth,
+          PrivilegedHelperStateNeedsOSPermission,
+          PrivilegedHelperStateUpgradeRequired,
+          PrivilegedHelperStateError,
+        ]
+    PrivilegedHelperVerifierMode:
+      type: string
+      enum: [none, developer_id, winverifytrust_cert, sha256_pinned]
+      x-enum-varnames:
+        [
+          PrivilegedHelperVerifierModeNone,
+          PrivilegedHelperVerifierModeDeveloperID,
+          PrivilegedHelperVerifierModeWinVerifyTrustCert,
+          PrivilegedHelperVerifierModeSHA256Pinned,
+        ]
+    PrivilegedHelperActionRequired:
+      type: string
+      enum:
+        [
+          install,
+          enable_toggle,
+          authorize_phone,
+          approve_login_item,
+          enable_screen_sharing,
+          upgrade_helper,
+          grant_tcc,
+        ]
+      nullable: true
+      x-enum-varnames:
+        [
+          PrivilegedHelperActionInstall,
+          PrivilegedHelperActionEnableToggle,
+          PrivilegedHelperActionAuthorizePhone,
+          PrivilegedHelperActionApproveLoginItem,
+          PrivilegedHelperActionEnableScreenSharing,
+          PrivilegedHelperActionUpgradeHelper,
+          PrivilegedHelperActionGrantTCC,
+        ]
+    PrivilegedDesktopContext:
+      type: string
+      enum: [default, winlogon, lock_screen, security_agent]
+      x-enum-varnames:
+        [
+          PrivilegedDesktopContextDefault,
+          PrivilegedDesktopContextWinlogon,
+          PrivilegedDesktopContextLockScreen,
+          PrivilegedDesktopContextSecurityAgent,
+        ]
+    PrivilegedHelperCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          elevated_windows,
+          uac_secure_desktop,
+          lock_screen,
+          send_sas,
+          security_agent,
+          screen_sharing_bridge,
+        ]
+      properties:
+        elevated_windows:
+          type: boolean
+        uac_secure_desktop:
+          type: boolean
+        lock_screen:
+          type: boolean
+        send_sas:
+          type: boolean
+        security_agent:
+          type: boolean
+        screen_sharing_bridge:
+          type: boolean
+    PrivilegedHelperActiveSession:
+      type: object
+      additionalProperties: false
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        session_id:
+          type: string
+          maxLength: 128
+        phone_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        phone_name:
+          type: string
+          maxLength: 120
+        desktop_context:
+          $ref: "#/components/schemas/PrivilegedDesktopContext"
+        started_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    PrivilegedHelperAuthorizedPhone:
+      type: object
+      additionalProperties: false
+      required: [phone_id, phone_name, pubkey_fingerprint, authorized_at]
+      properties:
+        phone_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        phone_name:
+          type: string
+          maxLength: 120
+        pubkey_fingerprint:
+          type: string
+          minLength: 8
+          maxLength: 64
+        authorized_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    PrivilegedHelperStatus:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          computer_id,
+          platform,
+          mode,
+          state,
+          verifier_mode,
+          helper_version,
+          protocol_version,
+          protocol_compatible,
+          enabled_by_user,
+          authorized_phone_count,
+          current_phone_authorized,
+          capabilities,
+          active_session,
+          action_required,
+        ]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        platform:
+          $ref: "#/components/schemas/PrivilegedHelperPlatform"
+        mode:
+          $ref: "#/components/schemas/PrivilegedHelperMode"
+        state:
+          $ref: "#/components/schemas/PrivilegedHelperState"
+        verifier_mode:
+          $ref: "#/components/schemas/PrivilegedHelperVerifierMode"
+        helper_version:
+          type: string
+          maxLength: 64
+        protocol_version:
+          type: integer
+          minimum: 0
+        protocol_compatible:
+          type: boolean
+        enabled_by_user:
+          type: boolean
+        authorized_phone_count:
+          type: integer
+          minimum: 0
+        current_phone_authorized:
+          type: boolean
+          description: True when the calling paired phone is present in the root/SYSTEM authorized phone store.
+        helper_static_pubkey_b64:
+          type: string
+          description: Standard base64-encoded 32-byte X25519 static public key of the local Privileged Helper for inner Noise_IK handshakes. Omitted when not installed.
+          maxLength: 64
+        helper_pubkey_fingerprint:
+          type: string
+          description: First 8 lowercase hex characters of SHA-256 over the raw helper static public key.
+          maxLength: 64
+        capabilities:
+          $ref: "#/components/schemas/PrivilegedHelperCapabilities"
+        active_session:
+          $ref: "#/components/schemas/PrivilegedHelperActiveSession"
+        action_required:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/PrivilegedHelperActionRequired"
+        detail_code:
+          type: string
+          maxLength: 128
+        authorized_phones:
+          type: array
+          maxItems: 64
+          description: Authorized phone metadata returned to desktop owner sessions for Settings management.
+          items:
+            $ref: "#/components/schemas/PrivilegedHelperAuthorizedPhone"
+    PrivilegedHelperSummary:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          helper_installed,
+          helper_state,
+          phone_authorized,
+          platform,
+          mode,
+          supports_sas,
+          supports_screen_sharing_bridge,
+          action_required,
+        ]
+      properties:
+        helper_installed:
+          type: boolean
+        helper_state:
+          $ref: "#/components/schemas/PrivilegedHelperState"
+        phone_authorized:
+          type: boolean
+        platform:
+          $ref: "#/components/schemas/PrivilegedHelperPlatform"
+        mode:
+          $ref: "#/components/schemas/PrivilegedHelperMode"
+        supports_sas:
+          type: boolean
+        supports_screen_sharing_bridge:
+          type: boolean
+        helper_static_pubkey_b64:
+          type: string
+          maxLength: 64
+        action_required:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/PrivilegedHelperActionRequired"
+    PrivilegedHelperToggleRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+    PrivilegedHelperAuditEntry:
+      type: object
+      additionalProperties: false
+      required: [seq, timestamp, event, prev_hash, entry_hash]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+        timestamp:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        event:
+          type: string
+          maxLength: 128
+        phone_id:
+          type: string
+          maxLength: 128
+        phone_name:
+          type: string
+          maxLength: 120
+        session_id:
+          type: string
+          maxLength: 128
+        desktop_context:
+          $ref: "#/components/schemas/PrivilegedDesktopContext"
+        reason:
+          type: string
+          maxLength: 256
+        caller_pid:
+          type: integer
+        caller_path:
+          type: string
+          maxLength: 512
+        prev_hash:
+          type: string
+          maxLength: 128
+        entry_hash:
+          type: string
+          maxLength: 128
+    PrivilegedHelperAuditPage:
+      type: object
+      additionalProperties: false
+      required: [items, chain_valid]
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/PrivilegedHelperAuditEntry"
+        chain_valid:
+          type: boolean
+          description: True when every returned entry passes sequential SHA-256 hash-chain verification.

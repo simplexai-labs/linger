@@ -201,7 +201,7 @@ func (a *App) getLiveViewportFrame(c *gin.Context) {
 		a.writeError(c, http.StatusGone, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
 		return
 	}
-	frame, status := callLiveViewportFrame(ctx, cfg, liveViewportFrameBridgeRequest{
+	frame, status, bridgeErr := callLiveViewportFrameWithError(ctx, cfg, liveViewportFrameBridgeRequest{
 		PhoneID:           phoneID,
 		SessionID:         connectionID,
 		RoomID:            roomID,
@@ -239,7 +239,7 @@ func (a *App) getLiveViewportFrame(c *gin.Context) {
 	case http.StatusNotFound:
 		a.writeError(c, status, "NOT_FOUND", "Live viewport is unavailable")
 	case http.StatusConflict:
-		a.writeError(c, status, "LIVE_VIEWPORT_FRAME_UNAVAILABLE", "Live viewport frame is temporarily unavailable")
+		a.writeTakeoverBridgeErrorWithHelper(c, status, bridgeErr, "LIVE_VIEWPORT_FRAME_UNAVAILABLE", "Live viewport frame is temporarily unavailable", runs[0].ComputerID, phoneID)
 	case http.StatusGone:
 		a.writeError(c, status, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
 	default:
@@ -300,7 +300,7 @@ func (a *App) controlLiveViewport(c *gin.Context) {
 	case http.StatusNotFound:
 		a.writeError(c, status, "NOT_FOUND", "Live viewport is unavailable")
 	case http.StatusConflict:
-		a.writeTakeoverBridgeError(c, status, bridgeErr, "LIVE_VIEWPORT_CONTROL_CONFLICT", "Cannot change viewport control state right now")
+		a.writeTakeoverBridgeErrorWithHelper(c, status, bridgeErr, "LIVE_VIEWPORT_CONTROL_CONFLICT", "Cannot change viewport control state right now", runs[0].ComputerID, phoneID)
 	case http.StatusGone:
 		a.writeTakeoverBridgeError(c, status, bridgeErr, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
 	default:
@@ -335,9 +335,14 @@ func callLiveViewportControl(ctx context.Context, cfg config.MobileConfig, req l
 }
 
 func callLiveViewportFrame(ctx context.Context, cfg config.MobileConfig, req liveViewportFrameBridgeRequest) (*liveViewportFrameBridgeResponse, int) {
-	frame, status := callTakeoverBridgeJPEG(ctx, cfg, "/live-viewport/frame", req)
+	frame, status, _ := callLiveViewportFrameWithError(ctx, cfg, req)
+	return frame, status
+}
+
+func callLiveViewportFrameWithError(ctx context.Context, cfg config.MobileConfig, req liveViewportFrameBridgeRequest) (*liveViewportFrameBridgeResponse, int, takeoverBridgeError) {
+	frame, status, bridgeErr := callTakeoverBridgeJPEGWithError(ctx, cfg, "/live-viewport/frame", req)
 	if frame == nil {
-		return nil, status
+		return nil, status, bridgeErr
 	}
 	return &liveViewportFrameBridgeResponse{
 		JPEG:    frame.JPEG,
@@ -345,5 +350,5 @@ func callLiveViewportFrame(ctx context.Context, cfg config.MobileConfig, req liv
 		Width:   frame.Width,
 		Height:  frame.Height,
 		Version: frame.Version,
-	}, status
+	}, status, bridgeErr
 }
