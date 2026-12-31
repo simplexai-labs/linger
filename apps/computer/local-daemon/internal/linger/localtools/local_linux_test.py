@@ -89,6 +89,11 @@ def make_executable(path, content):
 class LocalLinuxLaunchTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_local_linux()
+        # These launch tests exercise the X11 tool chain regardless of the
+        # session the suite runs in.
+        backend = mock.patch.object(self.mod, "_BACKEND", "x11")
+        backend.start()
+        self.addCleanup(backend.stop)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmpdir.name)
         self.spawned_pids = []
@@ -728,6 +733,11 @@ class _FakePyatspi:
 class LocalLinuxParityTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_local_linux()
+        # This suite pins the X11-branch semantics; the Wayland branch has
+        # its own suite in local_linux_wayland_test.py.
+        backend = mock.patch.object(self.mod, "_BACKEND", "x11")
+        backend.start()
+        self.addCleanup(backend.stop)
         self.valid_keysyms = {
             "Control_L", "Alt_L", "Shift_L", "Super_L", "Super_L", "Super_R",
             "Return", "Escape", "BackSpace", "Delete", "Insert", "Tab", "space",
@@ -786,6 +796,7 @@ class LocalLinuxParityTests(unittest.TestCase):
              mock.patch.object(self.mod, "_window_title", side_effect=lambda wid: titles.get(str(wid), "")), \
              mock.patch.object(self.mod, "_window_geometry", side_effect=lambda wid: geoms.get(str(wid))), \
              mock.patch.object(self.mod, "_window_pid", side_effect=lambda wid: pids.get(str(wid), 0)), \
+             mock.patch.object(self.mod, "_xres_window_pid", return_value=None), \
              mock.patch.object(self.mod, "_x11_client_list_stacking", return_value=[1001, 1002]):
             # 1. Explicit window_id selects exact frame even when neither frame has STATE_ACTIVE.
             res_a = self.mod.main({"kind": "state", "target": "atspi:active", "window_id": "1001"})
@@ -1464,6 +1475,7 @@ class LocalLinuxParityTests(unittest.TestCase):
         with mock.patch.object(self.mod, "pyatspi", _EmptyDesktopPyatspi, create=True), \
              mock.patch.object(self.mod, "_window_exists", return_value=True), \
              mock.patch.object(self.mod, "_window_pid", return_value=9001), \
+             mock.patch.object(self.mod, "_xres_window_pid", return_value=None), \
              mock.patch.object(self.mod, "_window_title", return_value="Example - Google Chrome"), \
              mock.patch.object(self.mod, "_window_wm_class", return_value=("google-chrome", "Google-chrome")), \
              mock.patch.object(self.mod, "active_window", return_value="1001"), \
@@ -1482,6 +1494,7 @@ class LocalLinuxParityTests(unittest.TestCase):
         with mock.patch.object(self.mod, "pyatspi", _EmptyDesktopPyatspi, create=True), \
              mock.patch.object(self.mod, "_window_exists", return_value=True), \
              mock.patch.object(self.mod, "_window_pid", return_value=9001), \
+             mock.patch.object(self.mod, "_xres_window_pid", return_value=None), \
              mock.patch.object(self.mod, "_window_title", return_value="Example - Google Chrome"), \
              mock.patch.object(self.mod, "_window_wm_class", return_value=("google-chrome", "Google-chrome")), \
              mock.patch.object(self.mod, "active_window", return_value="1001"), \

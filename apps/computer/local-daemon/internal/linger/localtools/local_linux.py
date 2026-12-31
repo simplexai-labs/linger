@@ -1,14 +1,17 @@
 """Bundled native X11 driver. Runs as the signed-in user, never via Control API.
 
-It reads windows through AT-SPI and sends input through xdotool. No model code
-or selectors are accepted. Native setTextContents is deliberately excluded: its
+It reads windows through AT-SPI and sends input through xdotool on X11 and
+through kdotool, ydotool, spectacle, and wl-clipboard on KDE Wayland. No model
+code or selectors are accepted. Native setTextContents is deliberately excluded: its
 undo behavior differs from a user replacement in the pinned Mousepad capability
 probe. The Computer owns this process and its selection children as one process
 group. User apps are launched through the user's systemd manager and survive a
 tool session ending.
 """
 import base64
+import array
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -16,6 +19,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -99,6 +103,896 @@ DBUS_MIN_PING_SLICE_MS = 35
 SCREEN_LOCKED_MSG = "SCREEN_LOCKED: the screen is locked, so no input was sent; ask the user to unlock it"
 STALE_RES = {"status": "stale_before_input"}
 AMBIG_ENTRY_RES = {"status": "unsupported", "error": "File chooser has multiple editable fields; target the specific AT-SPI field"}
+
+# ---------------------------------------------------------------------------
+# Display backend selection. The X11 tool chain (xdotool/import/xclip) and
+# the Wayland one (kdotool for windows, ydotool for virtual input, spectacle
+# for capture, wl-clipboard for both selections) are not interchangeable:
+# under a Wayland session xdotool sees only XWayland's stub windows and
+# ImageMagick's `import` is usually absent. The backend is chosen once at
+# import from the session variables; every refusal states which backend was
+# chosen and why. Wayland is chosen only when it is the real session, so X11
+# behavior is preserved unchanged.
+# ---------------------------------------------------------------------------
+
+
+def detect_display_backend(env=None):
+    """Choose the desktop tool chain from session variables, returning
+    (backend, reason) with backend in {"wayland", "x11"}. WAYLAND_DISPLAY is
+    authoritative for a Wayland session, XDG_SESSION_TYPE corroborates it,
+    and anything else falls back explicitly to the X11 driver."""
+    env = os.environ if env is None else env
+    wayland_display = str(env.get("WAYLAND_DISPLAY") or "").strip()
+    session = str(env.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if wayland_display:
+        return "wayland", "WAYLAND_DISPLAY=" + wayland_display
+    if session == "wayland":
+        return "wayland", "XDG_SESSION_TYPE=wayland"
+    if session == "x11":
+        return "x11", "XDG_SESSION_TYPE=x11"
+    if str(env.get("DISPLAY") or "").strip():
+        return "x11", "DISPLAY is set and no Wayland session variable was found"
+    return "x11", "no WAYLAND_DISPLAY, XDG_SESSION_TYPE=wayland, or DISPLAY was found; falling back to the X11 driver"
+
+
+_BACKEND, _BACKEND_REASON = detect_display_backend()
+
+
+def is_wayland():
+    return _BACKEND == "wayland"
+
+
+def backend_note():
+    return "display backend: " + _BACKEND + " (" + _BACKEND_REASON + ")"
+
+
+_WL_TOOLS = ("kdotool", "ydotool", "spectacle", "wl-copy", "wl-paste")
+
+
+def _wayland_tool(name):
+    """Absolute path of a Wayland desktop dependency, including the pip user
+    install location for kdotool, or a refusal naming the backend and the
+    missing dependency."""
+    found = shutil.which(name)
+    if not found and name == "kdotool":
+        candidate = os.path.expanduser("~/.local/bin/kdotool")
+        if os.access(candidate, os.X_OK):
+            found = candidate
+    if not found:
+        raise RuntimeError(backend_note() + "; missing Wayland desktop dependency: " + name)
+    return found
+
+
+def _kdotool(args, check=False, timeout=8):
+    """Run one kdotool subcommand and return its stdout, or "" when it fails,
+    unless check=True, which raises with the CLI's own message."""
+    found = subprocess.run(
+        [_wayland_tool("kdotool"), *(str(item) for item in args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if found.returncode != 0:
+        if check:
+            detail = (found.stderr or found.stdout or "").strip().replace("\n", "; ")
+            raise RuntimeError("kdotool " + " ".join(str(item) for item in args) + " failed: " + (detail or "exit " + str(found.returncode)))
+        return ""
+    return (found.stdout or "").strip()
+
+
+def _ydotool(args, timeout=8):
+    """Run one ydotool input command through the uinput-backed daemon, which
+    is the only pointer/keyboard source a Wayland compositor accepts."""
+    return subprocess.run(
+        [_wayland_tool("ydotool"), *(str(item) for item in args)],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=timeout,
+    )
+
+
+# Enqueue Input Signals (EIS): KWin 6 hands out a compositor-approved input
+# socket through org.kde.KWin.EIS.RemoteDesktop, so keyboard, pointer and
+# wheel injection work on Wayland without the setuid ydotool helper. The
+# wire protocol is small wayland-style framing (object id, length, opcode)
+# over a Unix socket; this client follows the call surface agent-kwin (MIT)
+# drives against the same KWin private interface.
+_EIS_SERVICE = "org.kde.KWin"
+_EIS_PATH = "/org/kde/KWin/EIS/RemoteDesktop"
+_EIS_INTERFACE = "org.kde.KWin.EIS.RemoteDesktop"
+_EIS_CAPS = 0b111111  # pointer, absolute pointer, keyboard, touch, scroll, button
+_EIS_BUTTON_BY_X = {0: 272, 1: 273, 2: 274}  # ydotool click ids to BTN_LEFT/RIGHT/MIDDLE
+
+
+def _eis_enc_str(text):
+    raw = text.encode() + b"\0"
+    return struct.pack("<I", len(raw)) + raw + b"\0" * ((-len(raw)) % 4)
+
+
+class _EisClient:
+    """Minimal EIS client: handshake, seat bind, device emulation, then
+    key/motion/button/wheel injection. Kept alive between actions; the
+    driver reconnects transparently when KWin drops the socket."""
+
+    def __init__(self, fd, cookie, bus):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, 0, fd)
+        self.sock.settimeout(2.0)
+        self.cookie = int(cookie)
+        self.bus = bus
+        self.buf = b""
+        self.fds = []
+        self.obj_iface = {0: "ei_handshake"}
+        self.serial = 0
+        self.seat_caps = {}
+        self.devices = {}
+        self.kbd = self.kbd_dev = None
+        self.ptrabs = self.ptrabs_dev = None
+        self.button_obj = self.button_dev = None
+        self.scroll = self.scroll_dev = None
+        self.connection_id = None
+
+    @classmethod
+    def connect(cls, name):
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        msg = Gio.DBusMessage.new_method_call(_EIS_SERVICE, _EIS_PATH, _EIS_INTERFACE, "connectToEIS")
+        msg.set_body(GLib.Variant("(i)", (_EIS_CAPS,)))
+        reply = bus.send_message_with_reply_sync(msg, Gio.DBusCallFlags.NONE, 5000, None)[0]
+        fd_index, cookie = reply.get_body().unpack()
+        fd = reply.get_unix_fd_list().get(fd_index)
+        if fd < 0:
+            raise RuntimeError("KWin returned no EIS socket")
+        client = cls(os.dup(fd), cookie, bus)
+        client.handshake(name)
+        end = time.monotonic() + 3.0
+        while not client.ready() and time.monotonic() < end:
+            client.recv()
+            for event in client.events():
+                client.handle(*event)
+        if not client.ready():
+            client.close()
+            raise RuntimeError("EIS device negotiation did not complete")
+        return client
+
+    def send(self, obj, opcode, args=b""):
+        self.sock.sendall(struct.pack("<QII", obj, 16 + len(args), opcode) + args)
+
+    def recv(self):
+        try:
+            data, anc, _flags, _addr = self.sock.recvmsg(65536, socket.CMSG_SPACE(16 * 8))
+        except socket.timeout:
+            return False
+        if not data:
+            raise EOFError("KWin closed the EIS socket")
+        self.buf += data
+        if anc:
+            for _level, typ, payload in anc:
+                if typ == socket.SCM_RIGHTS:
+                    fds = array.array("i")
+                    fds.frombytes(payload[: len(payload) - (len(payload) % 4)])
+                    self.fds.extend(fds.tolist())
+        return True
+
+    def events(self):
+        while len(self.buf) >= 16:
+            obj, length, opcode = struct.unpack_from("<QII", self.buf, 0)
+            if len(self.buf) < length:
+                return
+            args = self.buf[16:length]
+            self.buf = self.buf[length:]
+            while self.fds:
+                try:
+                    os.close(self.fds.pop(0))  # keymap fds: the layout tables already match XKB
+                except OSError:
+                    pass
+            yield obj, opcode, args
+
+    def handshake(self, name):
+        self.send(0, 0, struct.pack("<I", 1))       # handshake_version
+        self.send(0, 2, struct.pack("<I", 2))       # context_type sender
+        self.send(0, 3, _eis_enc_str(name))         # name
+        for iface, ver in [
+            ("ei_connection", 1), ("ei_callback", 1), ("ei_pingpong", 1),
+            ("ei_seat", 2), ("ei_device", 3),
+            ("ei_pointer", 1), ("ei_pointer_absolute", 1), ("ei_keyboard", 1),
+            ("ei_touchscreen", 2), ("ei_scroll", 1), ("ei_button", 1),
+        ]:
+            self.send(0, 4, _eis_enc_str(iface) + struct.pack("<I", ver))
+        self.send(0, 1)                            # finish
+
+    @staticmethod
+    def _string(args, offset=0):
+        length = struct.unpack_from("<i", args, offset)[0]
+        return args[offset + 4:offset + 4 + max(length - 1, 0)].decode(errors="replace")
+
+    def handle(self, obj, opcode, args):
+        iface = self.obj_iface.get(obj)
+        if iface == "ei_handshake" and opcode == 2:  # connection(serial, new_id, ver)
+            serial, cid, _ver = struct.unpack_from("<IQI", args, 0)
+            self.serial = serial
+            self.obj_iface[cid] = "ei_connection"
+            self.connection_id = cid
+        elif iface == "ei_connection":
+            if opcode == 1:                          # seat(new_id, ver)
+                sid, _ver = struct.unpack_from("<QI", args, 0)
+                self.obj_iface[sid] = "ei_seat"
+            elif opcode == 3:                        # ping(new_id, ver): answer on its pingpong object
+                pid, _ver = struct.unpack_from("<QI", args, 0)
+                self.obj_iface[pid] = "ei_pingpong"
+                self.send(pid, 0, struct.pack("<Q", 0))
+        elif iface == "ei_seat":
+            if opcode == 2:                          # capability(mask, interface)
+                mask = struct.unpack_from("<Q", args, 0)[0]
+                self.seat_caps[self._string(args, 8)] = mask
+            elif opcode == 3:                        # done: bind every advertised capability
+                capmask = 0
+                for mask in self.seat_caps.values():
+                    capmask |= mask
+                self.send(obj, 1, struct.pack("<Q", capmask))
+            elif opcode == 4:                        # device(new_id, ver)
+                did, ver = struct.unpack_from("<QI", args, 0)
+                self.obj_iface[did] = "ei_device"
+                self.devices[did] = {"ver": ver, "ifaces": {}}
+        elif iface == "ei_device":
+            dev = self.devices.get(obj)
+            if dev is None:
+                return
+            if opcode == 5:                          # interface(new_id, name, ver)
+                nid = struct.unpack_from("<Q", args, 0)[0]
+                short = self._string(args, 8)
+                short = short[3:] if short.startswith("ei_") else short
+                self.obj_iface[nid] = "ei_" + short
+                dev["ifaces"][short] = nid
+                self.wire_role(short, nid, obj)
+            elif opcode == 6:                        # done
+                dev["done"] = True
+                if dev["ver"] >= 3:
+                    self.send(obj, 4)                # ready
+            elif opcode == 7:                        # resumed: ask to start emulating
+                (serial,) = struct.unpack_from("<I", args, 0)
+                self.serial = max(self.serial, serial)
+                self.send(obj, 1, struct.pack("<II", self.serial, 0))
+                dev["emulating"] = True
+            elif opcode in (0, 8):                   # destroyed / paused: stop trusting the device
+                dev["emulating"] = False
+                if opcode == 0:
+                    dev["destroyed"] = True
+
+    def wire_role(self, name, oid, devid):
+        if name == "keyboard":
+            self.kbd, self.kbd_dev = oid, devid
+        elif name == "pointer_absolute":
+            self.ptrabs, self.ptrabs_dev = oid, devid
+        elif name == "button" and self.button_obj is None:
+            self.button_obj, self.button_dev = oid, devid
+        if name in ("scroll", "pointer"):
+            self._pick_scroll()
+
+    def _pick_scroll(self):
+        # KWin only forwards wheel axes that ride on the relative pointer
+        # device, so prefer the scroll interface of the device that also
+        # carries ei_pointer; the absolute pointer device's scroll
+        # interface is accepted only as a fallback.
+        best = None
+        for devid, dev in self.devices.items():
+            iface = dev.get("ifaces", {})
+            scroll = iface.get("scroll")
+            if scroll is None:
+                continue
+            if best is None:
+                best = (scroll, devid)
+            if "pointer" in iface:
+                best = (scroll, devid)
+                break
+        if best is not None:
+            self.scroll, self.scroll_dev = best
+
+    def pump(self, dur=0.05):
+        self.sock.settimeout(dur)
+        try:
+            self.recv()
+        finally:
+            self.sock.settimeout(2.0)
+        for event in self.events():
+            self.handle(*event)
+
+    def ready(self):
+        for devid in (self.kbd_dev, self.ptrabs_dev, self.button_dev):
+            if devid is None or not self.devices.get(devid, {}).get("emulating"):
+                return False
+        return True
+
+    def frame(self, devid):
+        ts = int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1_000_000)
+        self.send(devid, 3, struct.pack("<IQ", self.serial, ts))
+
+    def key(self, keycode, state):
+        self.send(self.kbd, 1, struct.pack("<II", keycode, state))
+        self.frame(self.kbd_dev)
+
+    def key_pairs(self, pairs):
+        for pair in pairs:
+            code, state = pair.split(":")
+            self.key(int(code), int(state))
+            time.sleep(0.008)
+        self.pump(0.05)
+
+    def motion_abs(self, x, y):
+        self.send(self.ptrabs, 1, struct.pack("<ff", float(x), float(y)))
+        self.frame(self.ptrabs_dev)
+        self.pump(0.02)
+
+    def press_button(self, code, state):
+        self.send(self.button_obj, 1, struct.pack("<II", code, state))
+        self.frame(self.button_dev)
+        self.pump(0.02)
+
+    def wheel(self, notches):
+        # KWin forwards continuous scroll pixels (one wheel detent is about
+        # 15 px, the sign matches the driver: positive scrolls down); the
+        # axis only commits once scroll_stop closes the gesture.
+        pixels = 15.0 * int(notches)
+        self.send(self.scroll, 1, struct.pack("<ff", 0.0, pixels))
+        self.frame(self.scroll_dev)
+        self.pump(0.02)
+        self.send(self.scroll, 3, struct.pack("<III", 1, 1, 0))
+        self.frame(self.scroll_dev)
+        self.pump(0.05)
+
+    def close(self):
+        try:
+            if self.connection_id is not None:
+                self.send(self.connection_id, 5, struct.pack("<Q", 0))  # disconnect(serial)
+            self.sock.close()
+        except Exception:
+            pass
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+            msg = Gio.DBusMessage.new_method_call(_EIS_SERVICE, _EIS_PATH, _EIS_INTERFACE, "disconnect")
+            msg.set_body(GLib.Variant("(u)", (self.cookie,)))
+            self.bus.send_message_with_reply_sync(msg, Gio.DBusCallFlags.NONE, 1500, None)
+        except Exception:
+            pass
+
+
+class _EisUnavailable(Exception):
+    pass
+
+
+_eis = None
+_eis_failed_at = -1e9
+
+
+def _eis_client():
+    global _eis, _eis_failed_at
+    if _eis is not None:
+        return _eis
+    if time.monotonic() - _eis_failed_at < 60:
+        raise _EisUnavailable()
+    try:
+        _eis = _EisClient.connect("linger-desktop-driver")
+    except Exception:
+        _eis_failed_at = time.monotonic()
+        raise _EisUnavailable()
+    return _eis
+
+
+def _eis_run(action):
+    """Run one EIS input action; True when injected, False when EIS cannot
+    serve this desktop so the caller falls back to the ydotool path."""
+    global _eis
+    for attempt in (0, 1):
+        try:
+            action(_eis_client())
+            return True
+        except _EisUnavailable:
+            return False
+        except (OSError, EOFError):
+            if _eis is not None:
+                try:
+                    _eis.close()
+                except Exception:
+                    pass
+                _eis = None
+    _eis_failed_at = time.monotonic()
+    return False
+
+
+def _eis_keys(pairs):
+    return _eis_run(lambda client: client.key_pairs(pairs))
+
+
+def _eis_move(x, y):
+    return _eis_run(lambda client: client.motion_abs(x, y))
+
+
+def _eis_press(code, state):
+    return _eis_run(lambda client: client.press_button(code, state))
+
+
+def _eis_wheel(notches):
+    return _eis_run(lambda client: client.wheel(notches))
+
+
+# KWin identifies windows by internalId UUID strings while the Go side
+# validates window_id as a positive integer. Public ids are therefore the
+# low 48 bits of a stable SHA-256 of the UUID: the same UUID always maps to
+# the same integer across restarts, the value stays below 2**53 so any JSON
+# float64 round-trip is exact, and each public id reverse-maps to exactly
+# one KWin UUID, which is what every kdotool call needs.
+def _wayland_uuid(internal_id):
+    text = str(internal_id or "").strip()
+    if not text:
+        return ""
+    if not (text.startswith("{") and text.endswith("}")):
+        text = "{" + text.strip("{}") + "}"
+    return text
+
+
+def _wayland_public_id(internal_id):
+    text = _wayland_uuid(internal_id)
+    if not text:
+        return ""
+    value = int.from_bytes(hashlib.sha256(text.encode("utf-8")).digest()[:6], "big") & ((1 << 48) - 1)
+    return str(max(1, value))
+
+
+_KWIN_WINDOW_SCRIPT = (
+    "var out = workspace.windowList().map(function(w){"
+    "var g = w.clientGeometry || w.geometry || null;"
+    "return {id:w.internalId, cap:w.caption||'', pid:w.pid||0,"
+    "cls:(w.resourceClass?String(w.resourceClass):''),"
+    "app:(w.desktopFileName?String(w.desktopFileName):''),"
+    "x:g?Math.round(g.x):null, y:g?Math.round(g.y):null,"
+    "w:g?Math.round(g.width):0, h:g?Math.round(g.height):0,"
+    "min:!!w.minimized, act:!!w.active,"
+    "shell:!!(w.desktopWindow||w.dock||w.splash)};});"
+    "output_result(JSON.stringify(out));"
+)
+
+_wl_windows = []
+_wl_windows_at = 0.0
+_wl_public_to_internal = {}
+_wl_active_hint = ""
+
+
+def _wayland_window_infos(max_age=0.4):
+    """Enumerate every managed KWin window with pid, class, geometry, active
+    and minimized state in one kwinscript round-trip; cached briefly so one
+    driver action does not pay the KWin round-trip per lookup."""
+    global _wl_windows, _wl_windows_at
+    now = time.monotonic()
+    if _wl_windows and now - _wl_windows_at <= max_age:
+        return _wl_windows
+    raw = _kdotool(["kwinscript", "--inline", _KWIN_WINDOW_SCRIPT])
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        items = []
+    infos = []
+    for item in items if isinstance(items, list) else []:
+        text = _wayland_uuid(item.get("id"))
+        if not text:
+            continue
+        public = _wayland_public_id(text)
+        _wl_public_to_internal[public] = text
+        infos.append({
+            "id": text,
+            "public": public,
+            "cap": str(item.get("cap") or ""),
+            "pid": int(item.get("pid") or 0),
+            "cls": str(item.get("cls") or ""),
+            "app": str(item.get("app") or ""),
+            "x": item.get("x"),
+            "y": item.get("y"),
+            "w": int(item.get("w") or 0),
+            "h": int(item.get("h") or 0),
+            "min": bool(item.get("min")),
+            "act": bool(item.get("act")),
+            "shell": bool(item.get("shell")),
+        })
+    _wl_windows, _wl_windows_at = infos, now
+    return infos
+
+
+def _wayland_window_info(public_id, refresh=True):
+    key = str(public_id or "").strip()
+    if not key:
+        return None
+    for scan in (_wayland_window_infos(0.4), _wayland_window_infos(-1) if refresh else []):
+        for info in scan:
+            if info["public"] == key:
+                return info
+    mapped = _wl_public_to_internal.get(key) or (_wl_active_hint if key == _wayland_public_id(_wl_active_hint) else "")
+    if mapped:
+        name = _kdotool(["getwindowname", mapped])
+        if name:
+            values = dict(token.split("=", 1) for token in _kdotool(["getwindowgeometry", "--shell", mapped]).split() if "=" in token)
+            return {
+                "id": mapped,
+                "public": key,
+                "cap": name,
+                "pid": int(_kdotool(["getwindowpid", mapped]) or 0) if _kdotool(["getwindowpid", mapped]).isdigit() else 0,
+                "cls": "",
+                "app": "",
+                "x": int(values.get("X", 0)),
+                "y": int(values.get("Y", 0)),
+                "w": int(values.get("WIDTH", 0)),
+                "h": int(values.get("HEIGHT", 0)),
+                "min": False,
+                "act": False,
+                "shell": False,
+            }
+    return None
+
+
+def _wayland_internal_id(public_id):
+    key = str(public_id or "").strip()
+    info = _wayland_window_info(key)
+    if info:
+        return info["id"]
+    return _wl_public_to_internal.get(key) or (_wl_active_hint if key == _wayland_public_id(_wl_active_hint) else "")
+
+
+_wl_screen = None
+
+
+def _wayland_screen_box():
+    """Virtual-desktop bounding box (left, top, width, height). Spectacle
+    captures and ydotool pointer moves are all virtual-desktop absolute, so
+    screenshot coordinates must be shifted by the leftmost/topmost origin."""
+    global _wl_screen
+    if _wl_screen is not None:
+        return _wl_screen
+    raw = _kdotool(["kwinscript", "--inline", "output_result(JSON.stringify(workspace.virtualScreenGeometry));"])
+    try:
+        box = json.loads(raw or "{}")
+    except ValueError:
+        box = {}
+    width, height = int(box.get("width") or 0), int(box.get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise RuntimeError(backend_note() + "; KWin reported no virtual screen geometry (is the KWin Input Bridge / kdotool script loaded?)")
+    _wl_screen = (int(box.get("x") or 0), int(box.get("y") or 0), width, height)
+    return _wl_screen
+
+
+def _wayland_pointer():
+    values = dict(token.split("=", 1) for token in _kdotool(["getmouselocation", "--shell"]).split() if "=" in token)
+    return int(values.get("X", 0)), int(values.get("Y", 0))
+
+
+def _wayland_move_to(x, y, max_steps=10):
+    """Move the pointer to a virtual-desktop absolute position. EIS warps
+    absolutely in one message; when EIS is unavailable, ydotool pointer
+    warps are relative to the current position (its absolute mode is not
+    usable), so an absolute move becomes a bounded closed loop that
+    rereads the pointer from KWin after each step."""
+    left, top, width, height = _wayland_screen_box()
+    tx, ty = int(x) + left, int(y) + top
+    if _eis_move(tx, ty):
+        # KWin applies injected motion one frame later; reread once to
+        # confirm the warp landed before the caller clicks at the spot.
+        time.sleep(0.04)
+        cx, cy = _wayland_pointer()
+        if abs(cx - tx) <= 2 and abs(cy - ty) <= 2:
+            return cx, cy
+    for _ in range(max_steps):
+        cx, cy = _wayland_pointer()
+        dx, dy = tx - cx, ty - cy
+        if abs(dx) <= 1 and abs(dy) <= 1:
+            return cx, cy
+        _ydotool(["mousemove", "--", str(max(-240, min(240, dx))), str(max(-240, min(240, dy)))])
+        # KWin applies injected motion one frame later; rereading at once
+        # would return the pre-move position and mask the progress.
+        time.sleep(0.04)
+    return _wayland_pointer()
+
+
+# ydotool consumes raw evdev key codes; the XKB layout decides which code a
+# logical key name maps to. AZERTY needs its own table because codes follow
+# physical positions: ydotool type (or a us table) would send qwerty for
+# what the user calls azerty, so literal text always goes through the
+# clipboard while chords go through this table.
+_EVDEV_MODIFIERS = {
+    "Control_L": 29, "Control_R": 97, "Shift_L": 42, "Shift_R": 54,
+    "Alt_L": 56, "Alt_R": 100, "Super_L": 125, "Super_R": 126,
+}
+_EVDEV_SPECIAL = {
+    "Escape": 1, "Return": 28, "KP_Enter": 96, "BackSpace": 14, "Tab": 15,
+    "space": 57, "Insert": 110, "Delete": 111, "Home": 102, "End": 107,
+    "Prior": 104, "Next": 109, "Up": 103, "Left": 105, "Right": 106,
+    "Down": 108, "Menu": 139, "Print": 210,
+    "F1": 59, "F2": 60, "F3": 61, "F4": 62, "F5": 63, "F6": 64,
+    "F7": 65, "F8": 66, "F9": 67, "F10": 68, "F11": 87, "F12": 88,
+}
+_EVDEV_LETTERS = {
+    "us": {
+        "q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24, "p": 25,
+        "a": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38,
+        "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49, "m": 50,
+    },
+    "azerty": {
+        "a": 16, "z": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24, "p": 25,
+        "q": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38,
+        "m": 39, "w": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
+    },
+}
+_EVDEV_PUNCTUATION = {
+    "us": {
+        "minus": (False, 12), "equal": (False, 13), "plus": (True, 13),
+        "bracketleft": (False, 26), "bracketright": (False, 27), "backslash": (False, 43),
+        "semicolon": (False, 39), "apostrophe": (False, 40), "grave": (False, 41),
+        "comma": (False, 51), "period": (False, 52), "slash": (False, 53),
+        "-": (False, 12), "=": (False, 13), "+": (True, 13), "[": (False, 26),
+        "]": (False, 27), "\\": (False, 43), ";": (False, 39), "'": (False, 40),
+        "`": (False, 41), ",": (False, 51), ".": (False, 52), "/": (False, 53),
+    },
+    # AZERTY punctuation sits on shifted physical keys with names that do
+    # not follow the X11 keysym convention; literal text uses the clipboard.
+    "azerty": {},
+}
+_EVDEV_SPACE = (False, 57)
+
+_keyboard_layout = None
+
+
+def _keyboard_layout_name():
+    """XKB layout the session actually uses, read once from the system
+    configuration; LINGER_XKB_LAYOUT overrides it for tests or odd setups."""
+    global _keyboard_layout
+    if _keyboard_layout is None:
+        chosen = str(os.environ.get("LINGER_XKB_LAYOUT") or "").strip().lower()
+        if not chosen:
+            try:
+                with open("/etc/default/keyboard", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if line.strip().startswith("XKBLAYOUT"):
+                            chosen = line.split("=", 1)[1].strip().strip('"').split(",")[0].strip().lower()
+                            break
+            except OSError:
+                pass
+        if not chosen:
+            try:
+                found = subprocess.run(["localectl", "status"], capture_output=True, text=True, timeout=3)
+                for line in found.stdout.splitlines():
+                    if "X11 Layout" in line:
+                        chosen = line.split(":", 1)[1].strip().lower()
+                        break
+            except Exception:
+                pass
+        _keyboard_layout = "azerty" if chosen in ("fr", "fr_BE", "be", "azerty") else "us"
+    return _keyboard_layout
+
+
+def _wayland_evdev_for(token):
+    """Logical key token to (needs_shift, evdev_code) under the session's XKB
+    layout, or a ValueError naming the key and the layout."""
+    name = str(token or "").strip()
+    if name in _EVDEV_MODIFIERS:
+        return False, _EVDEV_MODIFIERS[name]
+    if name in _EVDEV_SPECIAL:
+        return False, _EVDEV_SPECIAL[name]
+    layout = _keyboard_layout_name()
+    if name == " " or name == "space":
+        return _EVDEV_SPACE
+    entry = _EVDEV_PUNCTUATION[layout].get(name)
+    if entry:
+        return entry
+    if len(name) == 1:
+        if name.isalpha():
+            code = _EVDEV_LETTERS[layout].get(name.lower())
+            if code is not None:
+                return name.isupper(), code
+        elif name.isdigit():
+            # The number row is shifted on AZERTY: 1 sits on physical 2.
+            code = 11 if name == "0" else int(name) + 1
+            return layout != "us", code
+    raise ValueError("unknown key for the Wayland backend: " + repr(name) + " (XKB layout " + layout + "; literal text must go through the clipboard, not key events)")
+
+
+def _wayland_chord_pairs(chord):
+    """A normalized chord like Control_L+a as ydotool key arguments: every
+    key pressed in order, released in reverse, with AZERTY letters prefixed
+    by the Shift press their layout position needs."""
+    parts = [part for part in str(chord or "").split("+") if part]
+    if not parts:
+        raise ValueError("invalid key chord")
+    resolved = [_wayland_evdev_for(part) for part in parts]
+    sequence = []
+    for shift, code in resolved:
+        if shift:
+            sequence.append("42:1")
+        sequence.append(str(code) + ":1")
+    for shift, code in reversed(resolved):
+        sequence.append(str(code) + ":0")
+        if shift:
+            sequence.append("42:0")
+    return sequence
+
+
+def _wayland_release_pairs(chord):
+    parts = [part for part in str(chord or "").split("+") if part]
+    if not parts:
+        return []
+    sequence = []
+    for shift, code in reversed([_wayland_evdev_for(part) for part in parts]):
+        sequence.append(str(code) + ":0")
+        if shift:
+            sequence.append("42:0")
+    return sequence
+
+
+def _wayland_key_exists(name):
+    try:
+        _wayland_evdev_for(name)
+        return True
+    except ValueError:
+        return False
+
+
+# ydotool click takes hexadecimal button codes (0x00 left, 0x01 right,
+# 0x02 middle) with 0x40 as the press-only and 0x80 as the release-only flag.
+_EVDEV_BUTTONS = {"left": 0x00, "middle": 0x02, "right": 0x01}
+_EVDEV_BUTTON_BY_X = {"1": 0x00, "2": 0x02, "3": 0x01}
+
+
+def _desktop_windows_for_pid(pid):
+    """Visible ordinary window ids owned by pid on the current backend."""
+    if is_wayland():
+        return [info["public"] for info in _wayland_window_infos()
+                if int(info.get("pid") or 0) == int(pid) and not info.get("min") and not info.get("shell")]
+    return subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+
+
+def _desktop_activate(window):
+    if is_wayland():
+        _kdotool(["windowactivate", _wayland_internal_id(window)], check=True)
+        return
+    subprocess.run(["xdotool", "windowactivate", "--sync", str(window)], check=True, timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# AT-SPI without the pyatspi Python package. Ubuntu 26.04 ships at-spi2-core
+# and the GI typelibs but no python3-pyatspi, so a small compatibility layer
+# maps the pyatspi API this driver uses onto the gi Atspi 2.0 namespace. It
+# is installed only when the real pyatspi import failed first.
+# ---------------------------------------------------------------------------
+
+_ATSPI_STATE_NAMES = (
+    "ACTIVE", "BUSY", "CHECKABLE", "CHECKED", "COLLAPSED", "COLLAPSIBLE", "DATA", "DEFUNCT",
+    "EDITABLE", "EXPANDABLE", "EXPANDED", "EXTENSIBLE", "FOCUSABLE", "FOCUSED", "HORIZONTAL",
+    "ICONIFIED", "MODAL", "MULTISELECTABLE", "MULTI_LINE", "SELECTABLE", "SELECTED", "SENSITIVE",
+    "SHOWING", "SINGLE", "STATE_DISABLED", "STATE_ENABLED", "VERTICAL", "VISIBLE",
+)
+
+
+def _install_atspi_gi_fallback(error):
+    """Provide the pyatspi namespace this driver uses on top of the gi Atspi
+    typelib, so AT-SPI keeps working when the pyatspi package is absent.
+    Returns the missing-dependency message, or None when AT-SPI is usable."""
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        gi.require_version("Gio", "2.0")
+        gi.require_version("GLib", "2.0")
+        from gi.repository import Atspi, Gio, GLib
+    except Exception as fallback_error:
+        return str(error) + "; gi Atspi fallback unavailable: " + str(fallback_error)
+    if "pyatspi" in sys.modules and getattr(sys.modules.get("pyatspi"), "Registry", None):
+        globals()["Gio"], globals()["GLib"] = Gio, GLib
+        _configure_atspi_timeout()
+        return None
+    import types
+
+    class _Component:
+        def __init__(self, node):
+            self._node = node
+
+        def getExtents(self, coords):
+            window_coords = getattr(Atspi.CoordType, "WINDOW", 1)
+            coord = window_coords if int(coords) == int(window_coords) else Atspi.CoordType.SCREEN
+            return Atspi.Component.get_extents(self._node, coord)
+
+        def grabFocus(self):
+            return bool(Atspi.Component.grab_focus(self._node))
+
+    class _Text:
+        def __init__(self, node):
+            self._node = node
+
+        @property
+        def characterCount(self):
+            return int(Atspi.Text.get_character_count(self._node))
+
+        def getText(self, start, end):
+            return Atspi.Text.get_text(self._node, int(start), int(end))
+
+        def getNSelections(self):
+            return int(Atspi.Text.get_n_selections(self._node))
+
+        def getSelection(self, index):
+            box = Atspi.Text.get_selection(self._node, int(index))
+            return (int(box.start), int(box.end))
+
+    class _Action:
+        def __init__(self, node):
+            self._node = node
+
+        def nActions(self):
+            return int(Atspi.Action.get_n_actions(self._node))
+
+        def getNActions(self):
+            return int(Atspi.Action.get_n_actions(self._node))
+
+        def getActionName(self, index=0):
+            return Atspi.Action.get_action_name(self._node, int(index)) or ""
+
+        def doAction(self, index=0):
+            return bool(Atspi.Action.do_action(self._node, int(index)))
+
+    accessible = Atspi.Accessible
+    if not hasattr(accessible, "getState"):
+        accessible.getState = lambda self: Atspi.Accessible.get_state_set(self)
+    if not hasattr(accessible, "getRoleName"):
+        accessible.getRoleName = lambda self: Atspi.Accessible.get_role_name(self)
+    if not hasattr(accessible, "getChildAtIndex"):
+        accessible.getChildAtIndex = lambda self, index: Atspi.Accessible.get_child_at_index(self, int(index))
+    if not hasattr(accessible, "getAttributes"):
+        accessible.getAttributes = lambda self: Atspi.Accessible.get_attributes(self) or ()
+    if not hasattr(accessible, "getRelationSet"):
+        accessible.getRelationSet = lambda self: Atspi.Accessible.get_relation_set(self) or ()
+    if not hasattr(accessible, "queryComponent"):
+        accessible.queryComponent = lambda self: _Component(self)
+    if not hasattr(accessible, "queryText"):
+        accessible.queryText = lambda self: _Text(self)
+    if not hasattr(accessible, "queryAction"):
+        accessible.queryAction = lambda self: _Action(self)
+    if not isinstance(getattr(accessible, "childCount", None), property):
+        accessible.childCount = property(lambda self: int(Atspi.Accessible.get_child_count(self)))
+    if not isinstance(getattr(accessible, "name", None), property):
+        accessible.name = property(lambda self: Atspi.Accessible.get_name(self) or "")
+    if not isinstance(getattr(accessible, "parent", None), property):
+        accessible.parent = property(lambda self: Atspi.Accessible.get_parent(self))
+    if not isinstance(getattr(accessible, "app", None), property):
+        accessible.app = property(lambda self: Atspi.Accessible.get_application(self))
+    if not hasattr(accessible, "clearCache"):
+        accessible.clearCache = lambda self: None
+    if not hasattr(accessible, "__iter__"):
+        def _iterate(self):
+            for index in range(int(Atspi.Accessible.get_child_count(self))):
+                child = Atspi.Accessible.get_child_at_index(self, index)
+                if child is not None:
+                    yield child
+        accessible.__iter__ = _iterate
+    if not hasattr(Atspi.Relation, "getRelationType"):
+        Atspi.Relation.getRelationType = lambda self: Atspi.Relation.get_relation_type(self)
+    if not hasattr(Atspi.Relation, "getNTargets"):
+        Atspi.Relation.getNTargets = lambda self: int(Atspi.Relation.get_n_targets(self))
+    if not hasattr(Atspi.Relation, "getTarget"):
+        Atspi.Relation.getTarget = lambda self, index: Atspi.Relation.get_target(self, int(index))
+
+    class _Registry:
+        @staticmethod
+        def getDesktop(index=0):
+            return Atspi.get_desktop(int(index))
+
+    shim = types.ModuleType("pyatspi")
+    for name in _ATSPI_STATE_NAMES:
+        value = getattr(Atspi.StateType, name, None)
+        if value is not None:
+            setattr(shim, "STATE_" + name, value)
+    shim.DESKTOP_COORDS = Atspi.CoordType.SCREEN
+    shim.WINDOW_COORDS = Atspi.CoordType.WINDOW
+    shim.Registry = _Registry
+    globals()["pyatspi"] = shim
+    globals()["Gio"], globals()["GLib"] = Gio, GLib
+    _configure_atspi_timeout()
+    return None
 
 
 def _dbus_call(conn, canc, deadline, bus, path, iface, method, params=None, sig=None, flags=0, min_ms=20):
@@ -414,8 +1308,19 @@ def gnome_overview_active():
 
 
 def active_window():
-    """The active X11 window, or "" when the desktop has none (e.g. right
-    after a GNOME login) or GNOME Shell's Activities Overview is open."""
+    """The active desktop window id on the current backend (an X11 window id
+    or the public id of KWin's active window), or "" when the desktop has
+    none (e.g. right after a login) or GNOME Shell's Activities Overview is
+    open."""
+    if is_wayland():
+        global _wl_active_hint
+        internal = _wayland_uuid(_kdotool(["getactivewindow"]))
+        if not internal:
+            return ""
+        _wl_active_hint = internal
+        public = _wayland_public_id(internal)
+        _wl_public_to_internal[public] = internal
+        return public
     if gnome_overview_active():
         return ""
     found = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True, timeout=5)
@@ -428,6 +1333,9 @@ def active_pid():
     window = active_window()
     if not window:
         return ""
+    if is_wayland():
+        pid = _window_pid(window)
+        return str(pid) if pid > 0 else ""
     found = subprocess.run(["xdotool", "getwindowpid", window], capture_output=True, text=True, timeout=5)
     return found.stdout.strip() if found.returncode == 0 else ""
 
@@ -439,8 +1347,14 @@ def enabled(state):
 
 
 def window_origin(window):
-    """The screen position of an X11 window's content: the window position
-    plus the client-side shadow GTK draws inside it (_GTK_FRAME_EXTENTS)."""
+    """The screen position of a desktop window's content: on X11 the window
+    position plus the client-side shadow GTK draws inside it
+    (_GTK_FRAME_EXTENTS); on Wayland KWin already reports the client area."""
+    if is_wayland():
+        info = _wayland_window_info(window)
+        if info is None or info.get("x") is None:
+            raise RuntimeError("no Wayland window geometry for window_id " + str(window))
+        return int(info["x"]), int(info["y"])
     geometry = dict(line.split("=", 1) for line in command(["xdotool", "getwindowgeometry", "--shell", window]).decode().split())
     left = top = 0
     ext = _with_x11(lambda x11, dpy: _x11_read_ulong_list(x11, dpy, window, b"_GTK_FRAME_EXTENTS", 6), None)
@@ -1030,7 +1944,7 @@ def main(request):
             pid = _safe_app_pid(active[0])
             if pid <= 0:
                 raise RuntimeError("No single active desktop window")
-            win_ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+            win_ids = _desktop_windows_for_pid(pid)
             if not win_ids:
                 raise RuntimeError("No single active desktop window")
             active_win = _pick_best_x11_window(win_ids)
@@ -1038,7 +1952,7 @@ def main(request):
                 raise RuntimeError("Active desktop window is ambiguous")
             # A read never moves focus; only input claims the window.
             if request["kind"] not in ("state", "observe"):
-                subprocess.run(["xdotool", "windowactivate", "--sync", active_win], check=True, timeout=5)
+                _desktop_activate(active_win)
     else:
         pid = int(parts[1])
         current_active = active_window()
@@ -1046,7 +1960,7 @@ def main(request):
             active_win = current_active
         else:
             try:
-                found_ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+                found_ids = _desktop_windows_for_pid(pid)
                 if found_ids:
                     active_win = _pick_best_x11_window(found_ids)
             except Exception:
@@ -1440,7 +2354,7 @@ try:
     _configure_atspi_timeout()
     missing = None
 except Exception as error:
-    missing = str(error)
+    missing = _install_atspi_gi_fallback(error)
 
 
 rpc_id = None
@@ -1507,6 +2421,7 @@ def normalize_key(chord):
         "meta": "Control_L",
     }
     dedup_modifiers = frozenset(("Control_L", "Alt_L", "Shift_L", "Super_L"))
+    resolve_key = _wayland_key_exists if is_wayland() else _x11_keysym
     parts = split_key_combo(chord)
     is_chord = len(parts) > 1
     normalized = []
@@ -1524,9 +2439,9 @@ def normalize_key(chord):
             # ctrl+shift+a.
             key = key.lower()
         # Key names are case-sensitive in X11: f5 is F5, insert is Insert.
-        resolved = next((name for name in (key, key.capitalize(), key.upper()) if name and _x11_keysym(name)), None)
+        resolved = next((name for name in (key, key.capitalize(), key.upper()) if name and resolve_key(name)), None)
         if not resolved:
-            raise ValueError("unknown X11 key: " + part)
+            raise ValueError("unknown key for this display backend: " + part)
         if is_chord and idx < len(parts) - 1 and resolved in dedup_modifiers and resolved in normalized:
             continue
         normalized.append(resolved)
@@ -1549,10 +2464,26 @@ def command(args, **kwargs):
 def release_input():
     global held_button, held_keys
     if held_button:
-        subprocess.run(["xdotool", "mouseup", held_button], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if is_wayland():
+            try:
+                if not _eis_press(_EIS_BUTTON_BY_X.get(_EVDEV_BUTTON_BY_X.get(str(held_button), 0x00), 272), 0):
+                    _ydotool(["click", "0x%02x" % (0x80 | _EVDEV_BUTTON_BY_X.get(str(held_button), 0x00))])
+            except Exception:
+                pass
+        else:
+            subprocess.run(["xdotool", "mouseup", held_button], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
         held_button = None
     if held_keys:
-        subprocess.run(["xdotool", "keyup", "--", *held_keys], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if is_wayland():
+            for chord in held_keys:
+                try:
+                    pairs = _wayland_release_pairs(chord)
+                    if not _eis_keys(pairs):
+                        _ydotool(["key", *pairs])
+                except Exception:
+                    pass
+        else:
+            subprocess.run(["xdotool", "keyup", "--", *held_keys], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
         held_keys = []
 
 
@@ -1568,6 +2499,20 @@ def desktop_key(*keys, clear_modifiers=False):
     global held_keys
     held_keys = list(keys)
     try:
+        if is_wayland():
+            # The Wayland backends have no keysym lookup and release nothing
+            # on their own, so every chord is an explicit press/release
+            # sequence over evdev codes (held_keys covers crash cleanup).
+            # EIS is the compositor-approved channel; ydotool remains the
+            # fallback for KWin builds without the EIS interface.
+            for chord in keys:
+                pairs = _wayland_chord_pairs(chord)
+                if not _eis_keys(pairs):
+                    _ydotool(["key", *pairs])
+            # Each chord already released every key it pressed, so a normal
+            # completion leaves nothing for release_input() to clean up.
+            held_keys = []
+            return
         result = subprocess.run(["xdotool", "key", *(["--clearmodifiers"] if clear_modifiers else []), "--", *keys], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
         if b"No such key name" in result.stdout:
             raise ValueError("unknown key")
@@ -1579,7 +2524,14 @@ def desktop_click(x, y):
     global held_button
     held_button = "1"
     try:
-        command(["xdotool", "mousemove", str(x), str(y), "click", "1"])
+        if is_wayland():
+            _wayland_move_to(x, y)
+            if not _eis_press(_EIS_BUTTON_BY_X[0], 1) or not _eis_press(_EIS_BUTTON_BY_X[0], 0):
+                _ydotool(["click", "0x%02x" % _EVDEV_BUTTONS["left"]])
+            # A full click already pressed and released either way.
+            held_button = None
+        else:
+            command(["xdotool", "mousemove", str(x), str(y), "click", "1"])
     finally:
         release_input()
 
@@ -1693,6 +2645,9 @@ def _x11_window_has_any_atom(wid, prop_name, atom_names):
 
 
 def _window_is_shell(wid):
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        return bool(info and info.get("shell"))
     return _x11_window_has_any_atom(wid, b"_NET_WM_WINDOW_TYPE", (
         b"_NET_WM_WINDOW_TYPE_DESKTOP",
         b"_NET_WM_WINDOW_TYPE_DOCK",
@@ -1701,12 +2656,18 @@ def _window_is_shell(wid):
 
 
 def _window_is_hidden(wid):
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        return bool(info and info.get("min"))
     return _x11_window_has_any_atom(wid, b"_NET_WM_STATE", (b"_NET_WM_STATE_HIDDEN",))
 
 
 def _window_pid(wid):
     if not wid:
         return 0
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        return int(info["pid"]) if info and int(info.get("pid") or 0) > 0 else 0
     vals = _with_x11(lambda x11, dpy: _x11_read_ulong_list(x11, dpy, wid, b"_NET_WM_PID", 6), [])
     if vals and vals[0] > 0:
         return int(vals[0])
@@ -1722,6 +2683,9 @@ def _window_pid(wid):
 def _window_title(wid):
     if not wid:
         return ""
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        return info["cap"] if info else ""
     def _read(x11, dpy):
         u8, nm = x11.XInternAtom(dpy, b"UTF8_STRING", 1), x11.XInternAtom(dpy, b"_NET_WM_NAME", 1)
         if u8 and nm:
@@ -1744,6 +2708,12 @@ def _window_title(wid):
 def _window_wm_class(wid):
     if not wid:
         return "", ""
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        if not info:
+            return "", ""
+        cls, app = str(info.get("cls") or ""), str(info.get("app") or "")
+        return (app or cls, cls or app)
     raw = _with_x11(lambda x11, dpy: _x11_read_string_prop(x11, dpy, wid, 67, 31, "latin1"), "")
     parts = [p for p in raw.split("\x00") if p]
     return (parts[0], parts[1]) if len(parts) >= 2 else ((parts[0], parts[0]) if parts else ("", ""))
@@ -2108,6 +3078,9 @@ def stage_clipboard_text(value):
 
 
 def read_clipboard_bytes():
+    if is_wayland():
+        obs = subprocess.run([_wayland_tool("wl-paste"), "-n"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+        return obs.stdout if obs.returncode == 0 else None
     obs = subprocess.run(["xclip", "-selection", "clipboard", "-out"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
     return obs.stdout if obs.returncode == 0 else None
 
@@ -2298,6 +3271,11 @@ def _handle_x11_file_chooser_action(request, active_win, pid):
 def _window_geometry(wid):
     if not wid:
         return None
+    if is_wayland():
+        info = _wayland_window_info(wid)
+        if info is not None and info.get("x") is not None:
+            return int(info["x"]), int(info["y"]), int(info["w"]), int(info["h"])
+        return None
     def _read(x11, dpy):
         c = ctypes
         root, child = c.c_ulong(), c.c_ulong()
@@ -2348,7 +3326,10 @@ def _atspi_app_names():
 
 
 def _enumerate_x11_windows():
-    """Return top-level X11 window IDs in bottom-to-top order."""
+    """Return top-level desktop window IDs in bottom-to-top order (public
+    KWin ids on Wayland, X11 window ids on X11)."""
+    if is_wayland():
+        return [int(info["public"]) for info in _wayland_window_infos() if not info.get("shell")]
     wids = _x11_client_list_stacking()
     if wids:
         return list(dict.fromkeys(wids))
@@ -2418,6 +3399,8 @@ def list_x11_windows():
 
 
 def _window_exists(wid):
+    if is_wayland():
+        return _wayland_window_info(wid) is not None
     found = subprocess.run(["xdotool", "getwindowgeometry", str(wid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     return found.returncode == 0
 
@@ -2450,7 +3433,10 @@ def focus_x11_window(wid_str, expected_pid_str=""):
     begin_input()
     if active_window() == wid_clean:
         return wid_clean.encode()
-    subprocess.run(["xdotool", "windowactivate", wid_clean], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    if is_wayland():
+        _kdotool(["windowactivate", _wayland_internal_id(wid_clean)], check=True)
+    else:
+        subprocess.run(["xdotool", "windowactivate", wid_clean], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
     deadline = time.monotonic() + FOCUS_SETTLE_TIMEOUT
     while True:
         current = active_window()
@@ -2487,6 +3473,8 @@ def window_is_terminal(window):
     res_name, res_class = _window_wm_class(window)
     if res_name or res_class:
         return any(_TERMINAL_CLASS_RE.search(part) for part in (res_name, res_class) if part)
+    if is_wayland():
+        return False
     terminals = subprocess.run(["xdotool", "search", "--class", TERMINAL_CLASSES], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5).stdout.split()
     return window in terminals
 
@@ -2525,17 +3513,25 @@ def paste_text(value, send_keys=True):
             value, final_return = value[:-1], True
     clear_clipboards()
     for selection in selections:
-        # -quiet stays in the foreground: no detached selection owner escapes
-        # the Computer-owned process tree. It stays alive until replacement or
+        # On X11 xclip -quiet stays in the foreground: no detached selection
+        # owner escapes the Computer-owned process tree. On Wayland wl-copy
+        # -f is the equivalent: the owning child stays under this driver and
+        # clear_clipboards() ends it. It stays alive until replacement or
         # cleanup.
-        owner = subprocess.Popen(["xclip", "-quiet", "-selection", selection, "-in"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if is_wayland():
+            owner = subprocess.Popen([_wayland_tool("wl-copy"), "-f"] + (["-p"] if selection == "primary" else []), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            owner = subprocess.Popen(["xclip", "-quiet", "-selection", selection, "-in"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         owner.stdin.write(value.encode("utf-8"))
         owner.stdin.close()
         clipboards.append(owner)
     deadline = time.monotonic() + 3
     for selection in selections:
         while True:
-            observed = subprocess.run(["xclip", "-selection", selection, "-out"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+            if is_wayland():
+                observed = subprocess.run([_wayland_tool("wl-paste"), "-n"] + (["-p"] if selection == "primary" else []), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+            else:
+                observed = subprocess.run(["xclip", "-selection", selection, "-out"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
             if observed.returncode == 0 and observed.stdout == value.encode("utf-8"):
                 break
             if time.monotonic() > deadline:
@@ -2910,10 +3906,25 @@ def launch_error(mode="open"):
 def native_action(name, args):
     global outcome, held_button, held_keys
     if name == "probe":
+        if is_wayland():
+            for executable in _WL_TOOLS:
+                if not shutil.which(executable) and not (executable == "kdotool" and os.access(os.path.expanduser("~/.local/bin/kdotool"), os.X_OK)):
+                    raise ValueError(backend_note() + "; missing Wayland desktop dependency: " + executable)
+            if not os.environ.get("WAYLAND_DISPLAY"):
+                raise ValueError(backend_note() + "; a Wayland session must export WAYLAND_DISPLAY")
+            if _kdotool(["get_desktop"]) == "":
+                raise ValueError(backend_note() + "; kdotool cannot reach KWin (enable System Settings > Wayland > Input Devices, or start the kdotool KWin script plugin)")
+            socket_path = os.environ.get("YDOTOOL_SOCKET") or f"/run/user/{os.getuid()}/.ydotool_socket"
+            if not os.path.exists(socket_path):
+                raise ValueError(backend_note() + "; ydotool daemon socket is missing (start it with systemctl --user start ydotool)")
+            _wayland_screen_box()
+            if missing:
+                raise ValueError("Local Linux AT-SPI is unavailable: " + missing)
+            return b"ready"
         if os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            raise ValueError("Local Linux desktop requires the signed-in user's X11 session; Wayland is not supported")
+            raise ValueError("Local Linux desktop could not use a Wayland session with the X11 tool chain (" + backend_note() + "); install kdotool, ydotool, spectacle and wl-clipboard for Wayland support")
         if not os.environ.get("DISPLAY"):
-            raise ValueError("Local Linux desktop requires DISPLAY; start the Computer from the signed-in user's X11 session")
+            raise ValueError("Local Linux desktop requires DISPLAY; start the Computer from the signed-in user's X11 session (" + backend_note() + ")")
         for executable in ["xdotool", "import", "xclip"]:
             if not shutil.which(executable):
                 raise ValueError("Local Linux desktop dependency is missing: " + executable)
@@ -2930,6 +3941,24 @@ def native_action(name, args):
         mode = args[0] if args else "open"
         return launch_error(mode).encode("utf-8")
     if name == "screenshot":
+        if is_wayland():
+            # spectacle writes the whole virtual desktop to a file; the
+            # temp file lives only inside this driver's private dir.
+            handle, path = tempfile.mkstemp(prefix="linger-shot-", suffix=".png")
+            os.close(handle)
+            png = b""
+            try:
+                subprocess.run([_wayland_tool("spectacle"), "-b", "-n", "-o", path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+                with open(path, "rb") as handle:
+                    png = handle.read()
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            if not png.startswith(b"\x89PNG") or len(png) < 100:
+                raise RuntimeError("spectacle produced no PNG")
+            return png
         return command(["import", "-window", "root", "png:-"])
     if name == "accessibility":
         # GNOME's switch, off by default: Firefox and Chrome then expose no
@@ -2963,6 +3992,9 @@ def native_action(name, args):
             window = active_window()
         if not window or name == "active-window":
             return window.encode()
+        if is_wayland():
+            info = _wayland_window_info(window)
+            return (info["cap"] if info else "").encode("utf-8")
         return command(["xdotool", "getwindowname", window])
     if name == "semantic-ui":
         answer(args[0])
@@ -3003,11 +4035,36 @@ def native_action(name, args):
         if len(args[0].encode()) > 65536: raise ValueError("text exceeds 64 KiB")
         begin_input(); paste_text(args[0])
     elif name in {"click", "move", "drag"}:
-        width, height = map(int, command(["xdotool", "getdisplaygeometry"]).split())
+        if is_wayland():
+            left, top, width, height = _wayland_screen_box()
+        else:
+            width, height = map(int, command(["xdotool", "getdisplaygeometry"]).split())
         coordinates = list(map(int, args[:4] if name == "drag" else args[:2]))
         if len(coordinates) != (4 if name == "drag" else 2): raise ValueError("missing coordinates")
         if any(x < 0 or x >= (width if i % 2 == 0 else height) for i, x in enumerate(coordinates)):
             raise ValueError("coordinates are outside the screenshot")
+        if is_wayland():
+            button_code = {"left": _EVDEV_BUTTONS["left"], "middle": _EVDEV_BUTTONS["middle"], "right": _EVDEV_BUTTONS["right"]}.get(args[2] if (name == "click" and len(args) == 3) else "left")
+            if name == "click" and button_code is None: raise ValueError("invalid button")
+            begin_input()
+            # A full ydotool click code presses and releases itself, so only
+            # a drag needs the held-button safety release.
+            held_button = "1" if name == "drag" else None
+            try:
+                _wayland_move_to(coordinates[0], coordinates[1])
+                if name == "click":
+                    if not _eis_press(_EIS_BUTTON_BY_X[button_code], 1) or not _eis_press(_EIS_BUTTON_BY_X[button_code], 0):
+                        _ydotool(["click", "0x%02x" % button_code])
+                elif name == "drag":
+                    if not _eis_press(_EIS_BUTTON_BY_X[0], 1):
+                        _ydotool(["click", "0x%02x" % (0x40 | _EVDEV_BUTTONS["left"])])
+                    time.sleep(0.15)
+                    for n in range(1, 21):
+                        _wayland_move_to(round(coordinates[0] + (coordinates[2] - coordinates[0]) * n / 20), round(coordinates[1] + (coordinates[3] - coordinates[1]) * n / 20), max_steps=2)
+                        time.sleep(0.02)
+            finally:
+                release_input()
+            return b""
         argv = ["xdotool", "mousemove", str(coordinates[0]), str(coordinates[1])]
         if name == "click":
             button = {"left": "1", "middle": "2", "right": "3"}.get(args[2] if len(args) == 3 else "left")
@@ -3052,13 +4109,25 @@ def native_action(name, args):
         # the top bar or another window would scroll nothing the Agent sees.
         window = active_window()
         if window:
-            geometry = dict(line.split("=", 1) for line in command(["xdotool", "getwindowgeometry", "--shell", window]).decode().split())
-            pointer = dict(line.split("=", 1) for line in command(["xdotool", "getmouselocation", "--shell"]).decode().split())
-            left, top, width, height = (int(geometry[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
-            x, y = int(pointer["X"]), int(pointer["Y"])
-            if not (left <= x < left + width and top <= y < top + height):
-                begin_input(); command(["xdotool", "mousemove", str(left + width // 2), str(top + height // 2)])
-        begin_input(); command(["xdotool", "click", "--repeat", str(count), "4" if direction == "up" else "5"])
+            geometry = _window_geometry(window)
+            if geometry is not None:
+                left, top, width, height = geometry
+                x, y = _wayland_pointer() if is_wayland() else (lambda values: (int(values["X"]), int(values["Y"])))(dict(line.split("=", 1) for line in command(["xdotool", "getmouselocation", "--shell"]).decode().split()))
+                if not (left <= x < left + width and top <= y < top + height):
+                    begin_input()
+                    if is_wayland():
+                        _wayland_move_to(left + width // 2, top + height // 2)
+                    else:
+                        command(["xdotool", "mousemove", str(left + width // 2), str(top + height // 2)])
+        begin_input()
+        if is_wayland():
+            # Wheel deltas: EIS discrete scroll or ydotool axis counts;
+            # positive is away from the user (scroll down), negative
+            # towards (scroll up).
+            if not _eis_wheel(-count if direction == "up" else count):
+                _ydotool(["mousemove", "-w", "--", "0", str(-count if direction == "up" else count)])
+        else:
+            command(["xdotool", "click", "--repeat", str(count), "4" if direction == "up" else "5"])
     else:
         raise ValueError("unsupported native desktop command")
     outcome = "confirmed"

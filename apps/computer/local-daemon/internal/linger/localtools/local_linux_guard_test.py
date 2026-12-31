@@ -103,19 +103,41 @@ class GnomeOverviewActiveTests(unittest.TestCase):
 class ActiveWindowTests(unittest.TestCase):
     def test_active_window_returns_empty_when_overview_active_even_if_x11_reports_window(self):
         gedit_reply = subprocess.CompletedProcess([], 0, stdout="16777348\n", stderr="")
-        with mock.patch.object(local_linux, "gnome_overview_active", return_value=True), \
+        with mock.patch.object(local_linux, "_BACKEND", "x11"), \
+             mock.patch.object(local_linux, "gnome_overview_active", return_value=True), \
              mock.patch.object(local_linux.subprocess, "run", return_value=gedit_reply) as run_mock:
             self.assertEqual(local_linux.active_window(), "")
             run_mock.assert_not_called()
 
     def test_active_window_normalizes_x11_none_and_returns_window_when_overview_inactive(self):
-        with mock.patch.object(local_linux, "gnome_overview_active", return_value=False):
+        with mock.patch.object(local_linux, "_BACKEND", "x11"), \
+             mock.patch.object(local_linux, "gnome_overview_active", return_value=False):
             with mock.patch.object(local_linux.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="0\n", stderr="")):
                 self.assertEqual(local_linux.active_window(), "")
             with mock.patch.object(local_linux.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="")):
                 self.assertEqual(local_linux.active_window(), "")
             with mock.patch.object(local_linux.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="16777348\n", stderr="")):
                 self.assertEqual(local_linux.active_window(), "16777348")
+
+    def test_wayland_active_window_maps_kwin_uuid_to_stable_public_id(self):
+        uuid = "{7bce1d1f-0000-4000-8000-0000000000aa}"
+        expected = local_linux._wayland_public_id(uuid)
+        with mock.patch.object(local_linux, "_BACKEND", "wayland"), \
+             mock.patch.object(local_linux, "_wl_active_hint", ""), \
+             mock.patch.object(local_linux, "_kdotool", return_value=uuid) as kdotool_mock:
+            window = local_linux.active_window()
+            self.assertEqual(window, expected)
+            self.assertTrue(window.isdigit() and int(window) > 0)
+            self.assertLess(int(window), 2 ** 53)
+            kdotool_mock.assert_called_once_with(["getactivewindow"])
+
+    def test_wayland_active_window_without_active_kwin_window_is_empty(self):
+        with mock.patch.object(local_linux, "_BACKEND", "wayland"), \
+             mock.patch.object(local_linux, "_kdotool", return_value="") as kdotool_mock:
+            self.assertEqual(local_linux.active_window(), "")
+            self.assertEqual(local_linux.active_pid(), "")
+            kdotool_mock.assert_called()
+
 
 
 

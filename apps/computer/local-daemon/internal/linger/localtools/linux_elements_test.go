@@ -373,10 +373,13 @@ func TestLinuxRightClickElementRejectedAndOpenDialogStopsBatch(t *testing.T) {
 func TestNativeLinuxProgramFitsLinuxKernelMaxArgStrlen(t *testing.T) {
 	// Linux kernels enforce MAX_ARG_STRLEN (PAGE_SIZE * 32 = 131072 bytes on 4 KiB
 	// pages) for each argv entry, and linux_native.go spawns python3 -u -c with
-	// nativeLinuxProgram as one argument. Keep headroom below 131072 bytes.
+	// nativeLinuxProgramArg() as one argument: the driver source travels as a
+	// gzip+base64 bootstrap so the argv entry stays under the kernel limit even
+	// when the source itself passes 126 KiB. Keep headroom below 131072 bytes.
 	const maxEmbeddedLinuxArgBytes = 128 * 1024
 	const safeCeilingBytes = 126 * 1024
-	if len(nativeLinuxProgram) >= maxEmbeddedLinuxArgBytes || len(nativeLinuxProgram) > safeCeilingBytes {
-		t.Fatalf("embedded local_linux.py is %d bytes (safe ceiling %d, Linux MAX_ARG_STRLEN %d)", len(nativeLinuxProgram), safeCeilingBytes, maxEmbeddedLinuxArgBytes)
+	programArg := nativeLinuxProgramArg()
+	if len(programArg) >= maxEmbeddedLinuxArgBytes || len(programArg) > safeCeilingBytes {
+		t.Fatalf("embedded local_linux.py bootstrap is %d bytes (safe ceiling %d, Linux MAX_ARG_STRLEN %d)", len(programArg), safeCeilingBytes, maxEmbeddedLinuxArgBytes)
 	}
 }
