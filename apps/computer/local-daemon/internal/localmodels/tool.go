@@ -110,17 +110,22 @@ type Tool struct {
 
 // Action is one owner-chosen library action. Model is empty only for
 // refresh and custom_download; UnloadFirst and Force are only for load;
-// DeferUntilIdle, ForceTerminate, and StageOnly are only for upgrade_engine;
-// CustomDownload is only for custom_download.
+// DeferUntilIdle, ForceTerminate, StageOnly, ApplyStaged, PreserveVoice, and
+// CachedFacts are only for upgrade_engine; CustomDownload is only for
+// custom_download.
 type Action struct {
-	Name           string                              `json:"action,omitempty"`
-	Model          string                              `json:"model,omitempty"`
-	UnloadFirst    []string                            `json:"unload_first,omitempty"`
-	Force          bool                                `json:"force,omitempty"`
-	DeferUntilIdle bool                                `json:"-"`
-	ForceTerminate bool                                `json:"-"`
-	StageOnly      bool                                `json:"stage_only,omitempty"`
-	CustomDownload *wire.LocalModelCustomDownloadInput `json:"-"`
+	Name                string                              `json:"action,omitempty"`
+	Model               string                              `json:"model,omitempty"`
+	UnloadFirst         []string                            `json:"unload_first,omitempty"`
+	Force               bool                                `json:"force,omitempty"`
+	DeferUntilIdle      bool                                `json:"-"`
+	ForceTerminate      bool                                `json:"-"`
+	StageOnly           bool                                `json:"stage_only,omitempty"`
+	ApplyStaged         bool                                `json:"apply_staged,omitempty"`
+	PreserveVoice       bool                                `json:"preserve_voice,omitempty"`
+	CachedFacts         bool                                `json:"cached_facts,omitempty"`
+	CustomDownload      *wire.LocalModelCustomDownloadInput `json:"-"`
+	engineTargetVersion string
 }
 
 // Action names, as the Runner Gateway sends them.
@@ -160,6 +165,15 @@ func (t Tool) arguments(action Action) []string {
 		args = append(args, "upgrade", "--model", action.Model)
 		if action.StageOnly {
 			args = append(args, "--stage-only")
+		}
+		if action.ApplyStaged {
+			args = append(args, "--apply-staged")
+		}
+		if action.PreserveVoice {
+			args = append(args, "--preserve-voice")
+		}
+		if action.CachedFacts {
+			args = append(args, "--cached-facts")
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
 	default:

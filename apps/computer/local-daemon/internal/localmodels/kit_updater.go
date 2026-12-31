@@ -188,6 +188,7 @@ type KitUpdaterOptions struct {
 	DesktopPublicKey          ed25519.PublicKey
 	ActiveInferenceCount      func() int
 	DisableBackgroundPrefetch bool
+	EngineAutoUpdateOverride  *bool
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
 	PrepareBundled            func(context.Context) (*Tool, error)
@@ -332,6 +333,8 @@ type KitUpdater struct {
 	progressInterval          time.Duration
 	now                       func() time.Time
 	logger                    *slog.Logger
+	engineAutoEnabled         bool
+	stageRequested            chan struct{}
 	prepareBundled            func(context.Context) (*Tool, error)
 	prepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
 
@@ -473,6 +476,10 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	origin := handle.ActiveOrigin()
 	devMode := origin == KitOriginDev || IsDevLocalModelsEnvironment(envCopy)
 	disabled := devMode || toolsRoot == ""
+	engineEnabled := engineAutoUpdateEnabled(envCopy)
+	if opts.EngineAutoUpdateOverride != nil {
+		engineEnabled = *opts.EngineAutoUpdateOverride
+	}
 
 	bundledVersion := strings.TrimSpace(opts.BundledVersion)
 	if bundledVersion == "" && bundledTool != nil {
@@ -520,6 +527,8 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		desktopPublicKey:          opts.DesktopPublicKey,
 		activeInferenceCountFn:    opts.ActiveInferenceCount,
 		disableBackgroundPrefetch: opts.DisableBackgroundPrefetch,
+		engineAutoEnabled:         engineEnabled && !devMode && !opts.DisableBackgroundPrefetch,
+		stageRequested:            make(chan struct{}, 1),
 		maxCatalogModelsCap:       opts.MaxCatalogModelsCap,
 		feedBaseURL:               feedBase,
 		updateChannel:             ResolveConfiguredKitChannel(opts.UpdateChannel, envCopy),
@@ -574,6 +583,9 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	if curTool == nil {
 		handle.updater = u
 	}
+	if u.library != nil {
+		u.library.setEngineAutoUpdateConfigured(u.engineAutoEnabled)
+	}
 	return u
 }
 
@@ -619,25 +631,49 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	return snap
 }
 
-// Start begins background channel polling and, when enabled, silent
-// stable-channel thin-kit auto-updates. Calling Start more than once is a no-op.
+// Start begins background channel polling, silent stable-channel thin-kit
+// auto-updates, and Kit-HTTP-native engine auto-update maintenance when
+// enabled. Calling Start more than once is a no-op.
 func (u *KitUpdater) Start(ctx context.Context) {
-	if u == nil || u.disabled || !u.autoCheckEnabled {
+	if u == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	u.mu.Lock()
-	if u.started || u.closed {
+	if u.started || u.closed || ((!u.autoCheckEnabled || u.disabled) && (!u.engineAutoEnabled || u.library == nil)) {
 		u.mu.Unlock()
 		return
 	}
 	u.started = true
-	u.wg.Add(1)
+	startMaintenance := u.engineAutoEnabled && u.library != nil
+	startPoll := u.autoCheckEnabled && !u.disabled
+	if startMaintenance {
+		u.wg.Add(1)
+	}
+	if startPoll {
+		u.wg.Add(1)
+	}
 	u.mu.Unlock()
 
-	go func() {
-		defer u.wg.Done()
-		u.runPollLoop(ctx)
-	}()
+	if startMaintenance {
+		u.library.setEngineMaintenanceRunning(true)
+		go func() {
+			defer u.wg.Done()
+			defer u.library.setEngineMaintenanceRunning(false)
+			u.runEngineMaintenance(ctx)
+		}()
+	}
+	if startPoll {
+		go func() {
+			defer u.wg.Done()
+			u.runPollLoop(ctx)
+		}()
+	}
 }
 
 // Close stops background polling, cancels any in-flight check, apply, or
@@ -1257,13 +1293,19 @@ func resolveCheckChannels(requested, configuredChannel string) ([]string, error)
 // Apply downloads, verifies, smoke-tests, and activates the available signed
 // localmodels kit in-place without restarting the Daemon. If no recent verified
 // candidate is cached, Apply runs a check first.
-func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdateStatus, error) {
+func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (status KitUpdateStatus, err error) {
 	if u == nil {
 		return KitUpdateStatus{State: KitUpdateStateDisabled}, ErrKitUpdateDisabled
 	}
 	if err := u.acquireOp(); err != nil {
 		return u.Status(), err
 	}
+	defer func() {
+		if err == nil && u.toolHandle.Current() != nil {
+			u.Start(u.ctx)
+		}
+		u.requestEngineStaging()
+	}()
 	defer u.releaseOp()
 	return u.applyLocked(ctx, opts)
 }
@@ -1466,7 +1508,12 @@ func (u *KitUpdater) activateStagedKit(
 	forceRetry bool,
 	autoUpdate bool,
 ) (KitUpdateStatus, error) {
-	u.library.CancelBackgroundEnginePrefetch()
+	if u.library != nil {
+		if err := u.library.CancelBackgroundEnginePrefetch(ctx); err != nil {
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus("engine_prefetch_busy", err.Error(), curVer, curOrig), err
+		}
+	}
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForActiveJobs(ctx, deadline); err != nil {
@@ -1503,7 +1550,9 @@ func (u *KitUpdater) activateStagedKit(
 			continue
 		}
 
+		releaseFence := u.beginKitSwitchFence()
 		status, err := u.commitActivationLocked(ctx, cand, staged, forceRetry, autoUpdate, autoUpdate)
+		releaseFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -1957,7 +2006,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	if newTool == nil || !newTool.installed() || strings.TrimSpace(newTool.BaseDirectory) == "" {
 		return nil
 	}
-	_, _, err := verifyKitCandidate(verifyCtx, newTool, u.environment, policy, u.now())
+	_, _, _, err := verifyKitCandidate(verifyCtx, newTool, u.environment, policy, u.now())
 	if ctx.Err() != nil {
 		return &liveVerifyAbortError{code: "canceled", err: ctx.Err()}
 	}
@@ -1978,7 +2027,12 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
-	u.library.CancelBackgroundEnginePrefetch()
+	if u.library != nil {
+		if err := u.library.CancelBackgroundEnginePrefetch(opCtx); err != nil {
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus("engine_prefetch_busy", err.Error(), curVer, curOrig), err
+		}
+	}
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForActiveJobs(opCtx, deadline); err != nil {
@@ -2002,7 +2056,9 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 			continue
 		}
 
+		releaseFence := u.beginKitSwitchFence()
 		status, err := u.commitRollbackLocked(opCtx)
+		releaseFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -2010,6 +2066,25 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 			u.refreshVoiceLibrariesAsync()
 		}
 		return status, err
+	}
+}
+
+func (u *KitUpdater) beginKitSwitchFence() func() {
+	if u == nil || u.library == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	u.library.mu.Lock()
+	u.library.kitSwitchDone = done
+	u.library.mu.Unlock()
+	return func() {
+		u.library.mu.Lock()
+		if u.library.kitSwitchDone == done {
+			u.library.kitSwitchDone = nil
+		}
+		u.library.wakeChangedLocked()
+		u.library.mu.Unlock()
+		close(done)
 	}
 }
 

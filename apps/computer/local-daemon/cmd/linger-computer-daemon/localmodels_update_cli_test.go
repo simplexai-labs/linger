@@ -615,6 +615,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 		resolveLingerAppVersion(rawEnv),
 		resolveKitFeedURL(rawEnv),
 		resolveKitAutoUpdateOverride(rawEnv),
+		resolveEngineAutoUpdateOverride(rawEnv),
 		providerEnv,
 		nil,
 		nil,
@@ -1322,6 +1323,7 @@ func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
 		"0.2.8",
 		"",
 		nil,
+		nil,
 		map[string]string{},
 		nil,
 		nil,
@@ -1347,6 +1349,7 @@ func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
 		"0.2.8",
 		"",
 		nil,
+		nil,
 		map[string]string{},
 		nil,
 		nil,
@@ -1360,5 +1363,81 @@ func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
 	headlessStatus := headlessUpdater.Status()
 	if !headlessStatus.AutoCheckEnabled || !headlessStatus.AutoUpdateEnabled {
 		t.Fatalf("expected AutoCheckEnabled=true and AutoUpdateEnabled=true in standalone headless mode, got %+v", headlessStatus)
+	}
+}
+
+func TestEngineAutoUpdateEnvOverrideSurvivesRuntimeEnvironmentStripping(t *testing.T) {
+	root := t.TempDir()
+	lmState := filepath.Join(root, "state")
+	lmBase := filepath.Join(root, "models")
+	modDir := filepath.Join(root, "modules")
+	pkgDir := filepath.Join(modDir, "localmodels")
+	for _, dir := range []string{lmState, lmBase, pkgDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pyPath := filepath.Join(root, "python3")
+	if err := os.WriteFile(pyPath, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	compat := `{"cliContract":"5.0","capabilities":{"engineUpgrade":"1.3"}}`
+	if err := os.WriteFile(filepath.Join(pkgDir, "compatibility.json"), []byte(compat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := &localmodels.Tool{
+		Python:          pyPath,
+		ModuleDirectory: modDir,
+		StateDirectory:  lmState,
+		BaseDirectory:   lmBase,
+	}
+	handle := localmodels.NewToolHandle(tool)
+
+	rawEnv := map[string]string{
+		localmodels.EngineAutoUpdateEnvVar: "false",
+	}
+	providerEnv := computerconfig.RuntimeEnvironment(rawEnv, "")
+	if _, leaked := providerEnv[localmodels.EngineAutoUpdateEnvVar]; leaked {
+		t.Fatalf("expected RuntimeEnvironment to strip %s", localmodels.EngineAutoUpdateEnvVar)
+	}
+
+	engineOverride := resolveEngineAutoUpdateOverride(rawEnv)
+	if engineOverride == nil || *engineOverride {
+		t.Fatalf("resolveEngineAutoUpdateOverride = %v, want false", engineOverride)
+	}
+
+	lib := localmodels.New(localmodels.Options{
+		StateDirectory:           lmState,
+		ToolHandle:               handle,
+		Environment:              providerEnv,
+		EngineAutoUpdateOverride: engineOverride,
+		IdleUnloadTTL:            -1,
+	})
+	defer lib.Close()
+
+	opts := buildDaemonKitUpdaterOptions(
+		computerconfig.Config{ComputerID: "comp-opt-out"},
+		"",
+		handle,
+		tool,
+		lmState,
+		"0.2.10",
+		"",
+		resolveKitAutoUpdateOverride(rawEnv),
+		engineOverride,
+		providerEnv,
+		lib,
+		nil,
+		nil,
+	)
+	if opts.EngineAutoUpdateOverride == nil || *opts.EngineAutoUpdateOverride {
+		t.Fatalf("opts.EngineAutoUpdateOverride = %v, want false", opts.EngineAutoUpdateOverride)
+	}
+	updater := localmodels.NewKitUpdater(opts)
+	defer updater.Close()
+	updater.Start(t.Context())
+
+	if lib.EngineAutoUpdateEnabled() {
+		t.Fatal("expected Library.EngineAutoUpdateEnabled() == false when LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE=false")
 	}
 }

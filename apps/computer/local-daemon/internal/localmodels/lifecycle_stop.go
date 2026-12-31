@@ -296,6 +296,9 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 	lockCtx, lockCancel := context.WithTimeout(ctx, timeout)
 	defer lockCancel()
 
+	if err := l.CancelBackgroundEnginePrefetch(lockCtx); err != nil && lockCtx.Err() != nil {
+		return StopResult{OK: false, Errors: []string{fmt.Sprintf("cancel background engine prefetch: %v", err)}}, err
+	}
 	l.waitPreLaunch(lockCtx)
 	if err := lockCtx.Err(); err != nil {
 		return StopResult{OK: false, Errors: []string{fmt.Sprintf("wait for in-flight localmodels launches: %v", err)}}, err
@@ -1585,6 +1588,8 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 	l.publishMu.Lock()
 	l.mu.Lock()
 	l.specs = nil
+	hadUnpublished := len(l.engines.unpublished) > 0
+	clear(l.engines.unpublished)
 	l.healthURLs = make(map[string]cachedHealthEndpoint)
 	clear(l.piInstances)
 	l.syncKitProcessLocked()
@@ -1616,12 +1621,17 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 			published = &copied
 			l.lastProgress = l.now()
 		}
+	} else if hadUnpublished {
+		l.wakeChangedLocked()
 	}
 	l.mu.Unlock()
 	if published != nil {
-		l.publish(*published)
+		l.queueSnapshotLocked(*published)
 	}
 	l.publishMu.Unlock()
+	if published != nil {
+		l.waitForSnapshotDelivery(l.ctx)
+	}
 
 	if hadLoaded {
 		l.runtimeChanged()

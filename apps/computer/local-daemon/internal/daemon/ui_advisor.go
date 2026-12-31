@@ -105,6 +105,9 @@ func (d *Daemon) invokeUIAdvisor(ctx context.Context, spec provider.OperationSpe
 		// Hold the use lease before checking health so an idle sweeper tick
 		// cannot start unloading the model between IsLoadedHealthy and Invoke.
 		releaseLease := d.acquireLocalModelUse("pi", leaseTarget)
+		if releaseLease == nil {
+			return "", provider.ErrUIAdvisorKVUnsafe
+		}
 		defer releaseLease()
 		if !d.isLocalModelLoadedHealthy(advCtx, "pi", leaseTarget) {
 			return "", provider.ErrUIAdvisorKVUnsafe

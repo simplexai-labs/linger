@@ -18,6 +18,9 @@ const (
 	// KitAutoUpdateEnvVar explicitly forces silent localmodels kit auto-updates
 	// on ("1"/"true") or off ("0"/"false"/"off"/"disabled").
 	KitAutoUpdateEnvVar = "LINGER_LOCALMODELS_KIT_AUTO_UPDATE"
+	// EngineAutoUpdateEnvVar disables automatic background engine maintenance
+	// when set to "0", "false", "no", or "off" (defaults to enabled).
+	EngineAutoUpdateEnvVar = "LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE"
 
 	// AutoUpdatePrefsSchema identifies <toolsRoot>/auto-update.json documents.
 	AutoUpdatePrefsSchema = "linger.localmodels-auto-update/v1"
@@ -114,7 +117,11 @@ func UnrecognizedKitAutoUpdateEnv(environment map[string]string) string {
 }
 
 func parseKitAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool, invalidRaw string) {
-	raw, ok := artifact.LookupEnv(environment, KitAutoUpdateEnvVar)
+	return parseBoolAutoUpdateEnv(environment, KitAutoUpdateEnvVar)
+}
+
+func parseBoolAutoUpdateEnv(environment map[string]string, envVar string) (enabled bool, forced bool, invalidRaw string) {
+	raw, ok := artifact.LookupEnv(environment, envVar)
 	if !ok {
 		return true, false, ""
 	}
@@ -653,6 +660,7 @@ func (u *KitUpdater) restoreAvailableAfterAutoOptOut(cand *verifiedKitCandidate,
 }
 
 func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
+	defer u.requestEngineStaging()
 	if u == nil {
 		return
 	}
@@ -813,4 +821,17 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		"version", appliedStatus.CurrentVersion,
 		"previous_version", appliedStatus.PreviousVersion,
 	)
+}
+
+// ParseEngineAutoUpdateEnv parses LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE,
+// returning (value, true) when set to a recognized boolean token, or
+// (true, false) when unset, empty, or unrecognized.
+func ParseEngineAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool) {
+	enabled, forced, _ = parseBoolAutoUpdateEnv(environment, EngineAutoUpdateEnvVar)
+	return enabled, forced
+}
+
+func engineAutoUpdateEnabled(environment map[string]string) bool {
+	enabled, _ := ParseEngineAutoUpdateEnv(environment)
+	return enabled
 }

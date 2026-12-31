@@ -3719,7 +3719,7 @@ func TestOfflineKitUpdateRecovery(t *testing.T) {
 			if tc == "first install" {
 				feed = "https://example.test"
 			}
-			opts := buildDaemonKitUpdaterOptions(computer, path, h, nil, state, "0.2.6", feed, nil, nil, nil, nil, nil)
+			opts := buildDaemonKitUpdaterOptions(computer, path, h, nil, state, "0.2.6", feed, nil, nil, nil, nil, nil, nil)
 			if opts.ToolsRoot != tools || opts.BaseDirectory != base || opts.StateDirectory != state {
 				t.Fatalf("lost recovery paths: %q %q %q", opts.ToolsRoot, opts.BaseDirectory, opts.StateDirectory)
 			}

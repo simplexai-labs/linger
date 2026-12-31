@@ -1950,3 +1950,35 @@ func TestKitUpdaterShutdownCancelNeverBlacklistsHealthyRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestParseEngineAutoUpdateEnv(t *testing.T) {
+	cases := []struct {
+		name        string
+		env         map[string]string
+		wantEnabled bool
+		wantForced  bool
+	}{
+		{name: "unset", env: nil, wantEnabled: true, wantForced: false},
+		{name: "empty", env: map[string]string{EngineAutoUpdateEnvVar: ""}, wantEnabled: true, wantForced: false},
+		{name: "whitespace", env: map[string]string{EngineAutoUpdateEnvVar: "   "}, wantEnabled: true, wantForced: false},
+		{name: "zero", env: map[string]string{EngineAutoUpdateEnvVar: "0"}, wantEnabled: false, wantForced: true},
+		{name: "false", env: map[string]string{EngineAutoUpdateEnvVar: "false"}, wantEnabled: false, wantForced: true},
+		{name: "off", env: map[string]string{EngineAutoUpdateEnvVar: "OFF"}, wantEnabled: false, wantForced: true},
+		{name: "no", env: map[string]string{EngineAutoUpdateEnvVar: "no"}, wantEnabled: false, wantForced: true},
+		{name: "disabled", env: map[string]string{EngineAutoUpdateEnvVar: " disabled "}, wantEnabled: false, wantForced: true},
+		{name: "one", env: map[string]string{EngineAutoUpdateEnvVar: "1"}, wantEnabled: true, wantForced: true},
+		{name: "true", env: map[string]string{EngineAutoUpdateEnvVar: "true"}, wantEnabled: true, wantForced: true},
+		{name: "on", env: map[string]string{EngineAutoUpdateEnvVar: "on"}, wantEnabled: true, wantForced: true},
+		{name: "yes", env: map[string]string{EngineAutoUpdateEnvVar: "YES"}, wantEnabled: true, wantForced: true},
+		{name: "enabled", env: map[string]string{EngineAutoUpdateEnvVar: "enabled"}, wantEnabled: true, wantForced: true},
+		{name: "unrecognized", env: map[string]string{EngineAutoUpdateEnvVar: "maybe"}, wantEnabled: true, wantForced: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotEnabled, gotForced := ParseEngineAutoUpdateEnv(tc.env)
+			if gotEnabled != tc.wantEnabled || gotForced != tc.wantForced {
+				t.Fatalf("ParseEngineAutoUpdateEnv(%v) = (%v, %v), want (%v, %v)", tc.env, gotEnabled, gotForced, tc.wantEnabled, tc.wantForced)
+			}
+		})
+	}
+}

@@ -236,30 +236,31 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 
 // verifyKitCandidate runs the installed transport in isolation. It cannot
 // retire the working child or publish transient credentials into Pi.
-func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, map[engineTarget]bool, error) {
 	candidate := New(Options{Tool: tool, Environment: env, IdleUnloadTTL: -1})
 	defer candidate.Close()
 	raw, code, err := candidate.libraryStatus(ctx, tool, candidate.toolHandle.Generation())
 	if err != nil {
-		return wire.LocalModelsSnapshot{}, nil, err
+		return wire.LocalModelsSnapshot{}, nil, nil, err
 	}
 	if code != 0 {
-		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("post-swap live status exited %d", code)
+		return wire.LocalModelsSnapshot{}, nil, nil, fmt.Errorf("post-swap live status exited %d", code)
 	}
-	snapshot, parsed, err := mapStatusWithPolicy(raw, now, policy)
+	stagedReady := make(map[engineTarget]bool)
+	snapshot, parsed, err := mapStatusWithPolicyAndStaging(raw, now, policy, stagedReady)
 	if err != nil {
-		return snapshot, nil, err
+		return snapshot, nil, nil, err
 	}
 	// Only this goroutine uses the private candidate, with no idle sweeper.
 	if child := candidate.kitProcess; child != nil && child.client != nil && child.client.chat {
 		specs := specsFromSnapshot(tool.StateDirectory, snapshot, parsed)
 		bound, err := child.client.bindChat(slices.Clone(specs), nil)
 		if err != nil {
-			return snapshot, nil, err
+			return snapshot, nil, nil, err
 		}
 		if !child.client.offersChat(ctx, bound...) {
-			return snapshot, nil, errors.New("candidate Kit does not serve a loaded model")
+			return snapshot, nil, nil, errors.New("candidate Kit does not serve a loaded model")
 		}
 	}
-	return snapshot, parsed, nil
+	return snapshot, parsed, stagedReady, nil
 }

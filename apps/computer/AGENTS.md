@@ -360,7 +360,23 @@
     `Refresh` and `runtimeChanged()` on completion, and preserves
     `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
     rollback (clearing stale notices whenever `engine_update` is absent or no
-    longer available).
+    longer available). On Kits advertising `capabilities.engineUpgrade >= 1.3`
+    with an active local non-remote Kit and `LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE`
+    not disabled (`engine_upgrade_policy.go`, `engine_activity.go`,
+    `staged_engines.go`, `library_engine_prefetch.go`,
+    `library_engine_idle_switch.go`, `library_snapshot_delivery.go`),
+    `KitUpdater` runs background Kit-HTTP-native `--stage-only` pre-warming
+    (persisting `staged-engines.json` and `engine-upgrade-rejected.json`
+    backoff/suppression and cancelling immediately on user actions, inference
+    leases, Kit swaps, or switches to remote HTTPS Kits), passes
+    `apply_staged: true` on managed startup `POST /v1/library/lifecycle`
+    `restore`, and applies staged upgrades on idle loaded models after a
+    5-minute cooldown and fail-closed `GET /v1/runtimes/<id>/activity` probe
+    via `POST /v1/library/actions` (`apply_staged`, `preserve_voice`,
+    `cached_facts`), rebinding Kit HTTP `X-LocalModels-Instance` headers via
+    full `Refresh` before releasing waiting `EnsureLoaded`/`AcquireUse`
+    callers; older `1.2` Kits, remote HTTPS Kits, and dormant (`TOOL_INACTIVE`)
+    Kits fail closed and omit `engine_auto_update_enabled`.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. Each command
     uses one temporary supervised server, including hardware inspection.

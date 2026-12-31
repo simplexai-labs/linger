@@ -27,6 +27,7 @@ type lifecycleRequest struct {
 	Busy            []string `json:"busy,omitempty"`
 	FoundationsRoot string   `json:"foundations_root,omitempty"`
 	KeepController  bool     `json:"keep_controller,omitempty"`
+	ApplyStaged     bool     `json:"apply_staged,omitempty"`
 }
 
 // The supervisor and the offline Desktop quit path use the same private
@@ -179,6 +180,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 	}
 	l.mu.Unlock()
 	req, selected := buildManagedRestoreRequest(tool.StateDirectory, source, planID, activeBusy)
+	req.ApplyStaged = l.engineAutoUpdatePolicyAllows(tool, source)
 	var client *KitClient
 	if selected {
 		defer l.holdKit()()
