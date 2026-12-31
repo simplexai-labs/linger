@@ -1353,7 +1353,7 @@ func (l *Library) finishRefreshLocked(
 				rawSpecs, err = client.bindChat(rawSpecs, snapshot.Models)
 			}
 			if err != nil {
-				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle)
+				return l.commitIfUnstopped(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle, &startStopGen)
 			}
 		}
 		l.mu.Lock()
@@ -1387,7 +1387,7 @@ func (l *Library) finishRefreshLocked(
 				syncProfile()
 			}
 			if bindingFailed {
-				return l.commit(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle)
+				return l.commitIfUnstopped(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle, &startStopGen)
 			}
 		}
 	} else {
@@ -1917,9 +1917,18 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 }
 
 func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
+	return l.commitIfUnstopped(snapshot, postSettle, nil)
+}
+
+func (l *Library) commitIfUnstopped(snapshot wire.LocalModelsSnapshot, postSettle bool, startStopGen *uint64) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
+	if startStopGen != nil && (l.stoppingCount > 0 || l.stopGen != *startStopGen) {
+		current := l.currentSnapshotLocked()
+		l.mu.Unlock()
+		return current
+	}
 	published := l.commitLocked(snapshot, postSettle)
 	l.mu.Unlock()
 	l.publish(published)
@@ -2647,6 +2656,24 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	answered := false
 	accepted := false
 	jobModelID := action.Model
+	registeredJobID := ""
+	registerJobLocked := func(id string) {
+		if id == "" || registeredJobID != "" || l.closed || l.ctx.Err() != nil {
+			return
+		}
+		if existing, exists := l.jobs[id]; exists && existing != active {
+			return
+		}
+		l.jobs[id], registeredJobID = active, id
+		delete(l.causes, id)
+	}
+	unregisterJobLocked := func() {
+		if registeredJobID != "" && l.jobs[registeredJobID] == active {
+			delete(l.jobs, registeredJobID)
+		}
+		registeredJobID = ""
+	}
+	defer func() { l.mu.Lock(); unregisterJobLocked(); l.mu.Unlock() }()
 	secretToken := ""
 	if action.CustomDownload != nil {
 		secretToken = action.CustomDownload.Token
@@ -2672,10 +2699,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 						invalidated = append(invalidated, l.cancelPrefixWarmupLocked(unloadModel)...)
 					}
 				}
-				if jobModelID != "" {
-					l.jobs[jobModelID] = active
-					delete(l.causes, jobModelID)
-				}
+				registerJobLocked(jobModelID)
 				l.mu.Unlock()
 				if action.Name == ActionLoad {
 					l.notifyBeforeModelTeardown()
@@ -2692,6 +2716,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			if candidate := event.modelID(); ValidModelID(candidate) {
 				jobModelID = candidate
 			}
+		}
+		if accepted && registeredJobID == "" && jobModelID != "" {
+			l.mu.Lock()
+			registerJobLocked(jobModelID)
+			l.mu.Unlock()
 		}
 		switch event.Event {
 		case "progress":
@@ -2767,8 +2796,8 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		return
 	}
 	l.mu.Lock()
+	unregisterJobLocked()
 	if jobModelID != "" {
-		delete(l.jobs, jobModelID)
 		l.downloadTracker.clear(jobModelID)
 		l.jobEnded[jobModelID] = l.commits
 		if action.Name == ActionLoad && final != nil && final.Event == "result" {
@@ -2826,10 +2855,19 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 // minutes, so recovery must not wait for its next phase.
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
+	stopping, startStopGen := l.stopState()
+	if stopping {
+		l.refreshMu.Unlock()
+		return
+	}
 	readAfterSettle := l.settled()
 	tool, gen := l.toolHandle.Snapshot()
 	snapshot, parsedSpecs := l.read(l.ctx, tool, gen)
 	if l.ctx.Err() != nil {
+		l.refreshMu.Unlock()
+		return
+	}
+	if stopping, stopGenNow := l.stopState(); stopping || stopGenNow != startStopGen {
 		l.refreshMu.Unlock()
 		return
 	}
@@ -2849,6 +2887,12 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	}
 	l.publishMu.Lock()
 	l.mu.Lock()
+	if l.ctx.Err() != nil || l.stoppingCount > 0 || l.stopGen != startStopGen {
+		l.mu.Unlock()
+		l.publishMu.Unlock()
+		l.refreshMu.Unlock()
+		return
+	}
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	if event.Phase != "load" && event.Phase != "warm" {
 		applyProgressWithTracker(&snapshot, event, l.downloadTracker, l.now())

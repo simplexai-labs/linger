@@ -1600,3 +1600,90 @@ func TestUnknownCatalogReasonsDoNotReachGateway(t *testing.T) {
 		t.Fatalf("unsafe recommendation reasons: %v", got)
 	}
 }
+
+func TestPhaseStartedFencedByStopAll(t *testing.T) {
+	const customID = "custom.hf.bartowski--smollm2-135m:Q4_K_M"
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "loaded"), model(customID, "absent")))
+	fake.write("stack-down-all.json", map[string]any{
+		"schema": stackDownSchema, "scope": "all", "ok": true,
+		"parts": []any{map[string]any{"name": testModel, "task": "library", "action": "stopped"}},
+	})
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	lib.Refresh(t.Context())
+	fake.write("status-wait", true)
+	gate := filepath.Join(fake.state, "status-wait")
+	done := make(chan struct{})
+	t.Cleanup(func() { _ = os.Remove(gate); <-done })
+	go func() {
+		defer close(done)
+		lib.phaseStarted(libraryEvent{Schema: eventSchema, Event: "progress", Model: json.RawMessage(`"` + customID + `"`), Phase: "download", Done: 1, Total: 100})
+	}()
+	waitFor(t, "phaseStarted read entered", func() bool { _, err := os.Stat(filepath.Join(fake.state, "status-entered")); return err == nil })
+	if _, err := lib.StopAll(t.Context(), StopOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(gate)
+	<-done
+	if row := modelState(*lib.Snapshot(), testModel); row == nil || row.State != "idle" {
+		t.Fatalf("post-stop %s = %+v, want idle", testModel, row)
+	}
+}
+
+func TestSuperviseJobTracksLateDynamicModelID(t *testing.T) {
+	const customID = "custom.hf.bartowski--smollm2-135m:Q4_K_M"
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(customID, "absent")))
+	fake.write("wait-cancel", true)
+	fake.script("cancel", fakeScript{MarkCancelled: true, Exit: 1, Lines: []fakeLine{
+		{WaitFile: "wait-cancel", Line: errorLine(customID, "INVALID_STATE", "")},
+	}})
+	lib := newLibrary(t, fake, &recorder{}, 10*time.Millisecond)
+	lib.Refresh(t.Context())
+	events, ended, answer, supDone := make(chan libraryEvent, 4), make(chan jobTailResult, 1), newPendingAnswer(), make(chan struct{})
+	var closeOnce sync.Once
+	finishJob := func(code int) { closeOnce.Do(func() { close(events); ended <- jobTailResult{exitCode: code} }) }
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(fake.state, "wait-cancel")); finishJob(0); <-supDone })
+	go func() {
+		defer close(supDone)
+		lib.superviseJob(Action{Name: ActionCustomDownload}, events, ended, answer, false)
+	}()
+
+	events <- libraryEvent{Schema: eventSchema, Event: "progress", Phase: "download", Done: 0, Total: 100}
+	if id, ref, ok := answer.awaitModel(t.Context(), soon()); !ok || ref != nil || id != "" {
+		t.Fatalf("first answer = (%q, %+v, %v), want (\"\", nil, true)", id, ref, ok)
+	}
+	events <- libraryEvent{Schema: eventSchema, Event: "progress", Model: json.RawMessage(`"` + customID + `"`), Phase: "download", Done: 25, Total: 100}
+	waitFor(t, "late progress applied", func() bool {
+		row := modelState(*lib.Snapshot(), customID)
+		return row != nil && row.State == "downloading" && row.Download != nil && row.Download.DoneBytes == 25
+	})
+	lib.mu.Lock()
+	active, adopted := lib.jobs[customID], lib.isAdoptedJobLocked(modelState(*lib.current, customID))
+	lib.mu.Unlock()
+	if active == nil || adopted {
+		t.Fatalf("late job state: active=%v adopted=%v, want non-nil and false", active != nil, adopted)
+	}
+	if snap := lib.Refresh(t.Context()); modelState(snap, customID).State != "downloading" {
+		t.Fatalf("Refresh lost downloading state: %+v", modelState(snap, customID))
+	}
+	cancelDone := make(chan *wire.LocalModelActionRefusal, 1)
+	go func() {
+		ref, _ := lib.Act(t.Context(), Action{Name: ActionCancel, Model: customID}, soon())
+		cancelDone <- ref
+	}()
+	waitFor(t, "cancel reached fake tool", func() bool { _, err := os.Stat(filepath.Join(fake.state, "cancelled")); return err == nil })
+	events <- libraryEvent{Schema: eventSchema, Event: "error", Model: json.RawMessage(`"` + customID + `"`), Code: "CANCELLED"}
+	finishJob(130)
+	<-supDone
+	_ = os.Remove(filepath.Join(fake.state, "wait-cancel"))
+	if ref := <-cancelDone; ref != nil {
+		t.Fatalf("cancel after late registration refused: %+v", ref)
+	}
+	lib.mu.Lock()
+	remaining := lib.jobs[customID]
+	lib.mu.Unlock()
+	if remaining != nil {
+		t.Fatalf("orphan job remained in l.jobs[%q] after exit", customID)
+	}
+}
