@@ -56,6 +56,13 @@ function makeDownlinkAudioFrame(
   return buf;
 }
 
+async function syncWithClient(socket: WebSocket): Promise<void> {
+  await new Promise<void>((resolve) => {
+    socket.once("pong", () => resolve());
+    socket.ping();
+  });
+}
+
 async function startMockServer(options?: {
   autoReady?: boolean;
   readyPayload?: Record<string, unknown>;
@@ -1937,22 +1944,26 @@ describe("PolystrataLiveSession", () => {
     await collector.waitForCount(4);
 
     // Client resolves the fast tool immediately before Round 1 turn.eos arrives.
+    // unit.commit must be deferred until Round 1 turn.eos arrives.
     session.sendToolResults([{ callId: "fast-1", output: '{"ok":true}' }], {
       reply: true,
     });
-    await server.waitForFrames(3);
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
     expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
       type: "input.tool_result",
       tool_call_id: "fast-1",
       content: '{"ok":true}',
     });
+
+    // Round 1 turn.eos triggers the deferred unit.commit; trailing Round 1 audio
+    // still streams filler PCM while completion signals are ignored.
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    await server.waitForFrames(3);
     expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
       type: "unit.commit",
     });
-
-    // Trailing Round 1 completion/audio/state frames arrive after sendToolResults.
-    // Filler 0x11 PCM still streams smoothly, while completion signals are ignored.
-    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
     socket.send(
       JSON.stringify({
         type: "tts.audio",
@@ -2198,10 +2209,21 @@ describe("PolystrataLiveSession", () => {
     session.sendToolResults([{ callId: "chain-1", output: '{"step":1}' }], {
       reply: true,
     });
-    await server.waitForFrames(3);
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "chain-1",
+      content: '{"step":1}',
+    });
 
-    // Trailing Unit 1 frames arrive after first commit.
+    // Unit 1 turn.eos triggers the deferred first unit.commit; trailing Unit 1 frames are ignored.
     socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    await server.waitForFrames(3);
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
     socket.send(
       JSON.stringify({
         type: "tts.audio",
@@ -2240,10 +2262,21 @@ describe("PolystrataLiveSession", () => {
     session.sendToolResults([{ callId: "chain-2", output: '{"step":2}' }], {
       reply: true,
     });
-    await server.waitForFrames(5);
+    await server.waitForFrames(4);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(4);
+    expect(JSON.parse(server.received[3]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "chain-2",
+      content: '{"step":2}',
+    });
 
-    // Trailing Unit 2 frames arrive after second commit and must also be ignored.
+    // Unit 2 turn.eos triggers the deferred second unit.commit; trailing Unit 2 frames are ignored.
     socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    await server.waitForFrames(5);
+    expect(JSON.parse(server.received[4]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
     socket.send(
       JSON.stringify({
         type: "tts.audio",
@@ -2329,5 +2362,672 @@ describe("PolystrataLiveSession", () => {
 
     await session.close();
     await collector.waitDone();
+  });
+
+  it("defers unit.commit until final unit turn.eos in multi-unit Round 1 with fast tool", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Unit 0 emits opening text and a fast tool call before Round 1 finishes on Unit 1.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 0,
+        channel: "speak",
+        text: "Checking ",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 0,
+        tool_call_id: "multi-unit-1",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    await collector.waitForCount(4);
+
+    session.sendToolResults(
+      [{ callId: "multi-unit-1", output: '{"ok":true}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "multi-unit-1",
+      content: '{"ok":true}',
+    });
+
+    // Unit 0 keeps speaking while Unit 1 completes Round 1 with turn.eos(1).
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 0,
+        action: "speak",
+        acoustic_queued: true,
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "your schedule.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    await server.waitForFrames(3);
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+
+    // Trailing Unit 1 audio/state frames arrive after floor is frozen at 1.
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [111, -111]));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 1,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await syncWithClient(socket);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(0);
+    expect(
+      collector.events.filter((event) => event.type === "transcript_completed"),
+    ).toHaveLength(1);
+
+    // Round 2 on Unit 2 completes inside the same ps-turn-1 without a spurious turn.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: " You are free at 3 PM.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [222, -222]));
+    await collector.waitForCount(11);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Checking ", update: false },
+      {
+        type: "function_calls",
+        calls: [
+          { callId: "multi-unit-1", name: "list_calendar", arguments: "{}" },
+        ],
+        update: false,
+      },
+      { type: "text_delta", text: "your schedule.", update: false },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([111, -111]) },
+      { type: "text_delta", text: " You are free at 3 PM.", update: false },
+      { type: "audio_delta", pcm: new Int16Array([222, -222]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("defers unit.commit when a fast first tool resolves before a second tool.call arrives", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // First tool call arrives and resolves before the second tool.call is emitted.
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "c1",
+        name: "list_calendar",
+        arguments: { day: "today" },
+      }),
+    );
+    await collector.waitForCount(3);
+
+    session.sendToolResults([{ callId: "c1", output: '{"events":[]}' }], {
+      reply: true,
+    });
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "c1",
+      content: '{"events":[]}',
+    });
+
+    // Second tool call arrives followed by turn.eos(1); unit.commit must still wait for c2.
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "c2",
+        name: "list_calendar",
+        arguments: { day: "tomorrow" },
+      }),
+    );
+    await collector.waitForCount(4);
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+
+    // Resolving c2 sends input.tool_result and a single unit.commit.
+    session.sendToolResults(
+      [{ callId: "c2", output: '{"events":["standup"]}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(4);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(4);
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "c2",
+      content: '{"events":["standup"]}',
+    });
+    expect(JSON.parse(server.received[3]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+
+    // Round 2 on Unit 2 completes cleanly in the same turn.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 2,
+        channel: "speak",
+        text: "Today is free and tomorrow has standup.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 2,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(2, 0, [300, -300]));
+    await collector.waitForCount(9);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "c1",
+            name: "list_calendar",
+            arguments: '{"day":"today"}',
+          },
+        ],
+        update: false,
+      },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "c2",
+            name: "list_calendar",
+            arguments: '{"day":"tomorrow"}',
+          },
+        ],
+        update: false,
+      },
+      {
+        type: "text_delta",
+        text: "Today is free and tomorrow has standup.",
+        update: false,
+      },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([300, -300]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("defers unit.commit until turn.eos when Round 1 omits unit_index so trailing listen does not close Round 2", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Round 1 omits unit_index on all frames.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        channel: "speak",
+        text: "Looking that up.",
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        tool_call_id: "no-idx-1",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    await collector.waitForCount(4);
+
+    session.sendToolResults([{ callId: "no-idx-1", output: '{"ok":true}' }], {
+      reply: true,
+    });
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "no-idx-1",
+      content: '{"ok":true}',
+    });
+
+    // turn.eos without unit_index triggers unit.commit and resets sawTurnEos,
+    // so trailing unit.state(listen) without unit_index does not close Round 2.
+    socket.send(JSON.stringify({ type: "turn.eos" }));
+    await server.waitForFrames(3);
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await syncWithClient(socket);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(0);
+    expect(
+      collector.events.filter((event) => event.type === "transcript_completed"),
+    ).toHaveLength(1);
+
+    // Round 2 finishes cleanly in the same ps-turn-1.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        channel: "speak",
+        text: " All clear.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos" }));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await collector.waitForCount(6);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Looking that up.", update: false },
+      {
+        type: "function_calls",
+        calls: [{ callId: "no-idx-1", name: "list_calendar", arguments: "{}" }],
+        update: false,
+      },
+      { type: "text_delta", text: " All clear.", update: false },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("commits silent non-spoken tool calls without turn.eos for both fast and slow results", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    // Turn 1: fast tool result arrives before unit.state(listen) (no turn.eos).
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 0,
+        tool_call_id: "silent-fast",
+        name: "list_calendar",
+        arguments: { mode: "fast" },
+      }),
+    );
+    await collector.waitForCount(3);
+
+    session.sendToolResults(
+      [{ callId: "silent-fast", output: '{"fast":true}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+    expect(JSON.parse(server.received[1]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "silent-fast",
+      content: '{"fast":true}',
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 0,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await server.waitForFrames(3);
+    expect(JSON.parse(server.received[2]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 1,
+        channel: "speak",
+        text: "Fast silent done.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 1 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 1,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(1, 0, [400, -400]));
+    await collector.waitForCount(8);
+
+    // Turn 2: slow tool result arrives after unit.state(listen) (no turn.eos).
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 2,
+        tool_call_id: "silent-slow",
+        name: "list_calendar",
+        arguments: { mode: "slow" },
+      }),
+    );
+    await collector.waitForCount(11);
+
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 2,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(3);
+    expect(
+      collector.events.filter((event) => event.type === "response_finished"),
+    ).toHaveLength(1);
+
+    session.sendToolResults(
+      [{ callId: "silent-slow", output: '{"slow":true}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(5);
+    expect(JSON.parse(server.received[3]!.data.toString("utf8"))).toEqual({
+      type: "input.tool_result",
+      tool_call_id: "silent-slow",
+      content: '{"slow":true}',
+    });
+    expect(JSON.parse(server.received[4]!.data.toString("utf8"))).toEqual({
+      type: "unit.commit",
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 3,
+        channel: "speak",
+        text: "Slow silent done.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 3 }));
+    socket.send(
+      JSON.stringify({
+        type: "tts.audio",
+        unit_index: 3,
+        seq: 0,
+        bytes: 4,
+        samples: 2,
+        eos: true,
+      }),
+    );
+    socket.send(makeDownlinkAudioFrame(3, 0, [500, -500]));
+    await collector.waitForCount(16);
+
+    expect(collector.events).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-1",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "silent-fast",
+            name: "list_calendar",
+            arguments: '{"mode":"fast"}',
+          },
+        ],
+        update: false,
+      },
+      { type: "text_delta", text: "Fast silent done.", update: false },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([400, -400]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-2",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      {
+        type: "function_calls",
+        calls: [
+          {
+            callId: "silent-slow",
+            name: "list_calendar",
+            arguments: '{"mode":"slow"}',
+          },
+        ],
+        update: false,
+      },
+      { type: "text_delta", text: "Slow silent done.", update: false },
+      { type: "audio_started", update: false },
+      { type: "audio_delta", pcm: new Int16Array([500, -500]) },
+      { type: "audio_done" },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+  });
+
+  it("clears armed deferred tool reply commit on cancel() so later turn.eos after barge_in.ack never sends unit.commit", async () => {
+    const server = await startMockServer();
+    servers.push(server);
+    const session = await PolystrataLiveSession.open({
+      url: server.url,
+      setup: baseSetup,
+    });
+    const socket = await server.waitForConnection();
+    const collector = createEventCollector(session);
+
+    socket.send(
+      JSON.stringify({
+        type: "tool.call",
+        unit_index: 1,
+        tool_call_id: "cancel-fast",
+        name: "list_calendar",
+        arguments: {},
+      }),
+    );
+    await collector.waitForCount(3);
+
+    // Arm #pendingToolReplyCommit before Round 1 turn.eos arrives.
+    session.sendToolResults(
+      [{ callId: "cancel-fast", output: '{"ok":true}' }],
+      { reply: true },
+    );
+    await server.waitForFrames(2);
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(2);
+
+    // Cancel while deferred commit is armed.
+    session.cancel({ playedMs: 0 });
+    await collector.waitForCount(4);
+    expect(collector.events[3]).toEqual({
+      type: "response_finished",
+      canceled: true,
+    });
+    await server.waitForFrames(3);
+
+    // After barge_in.ack, a stray turn.eos must NOT trigger unit.commit.
+    socket.send(
+      JSON.stringify({
+        type: "barge_in.ack",
+        played_ms: 0,
+        replayed_tokens: 0,
+        restored: true,
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 2 }));
+    await syncWithClient(socket);
+    expect(server.received).toHaveLength(3);
+
+    // A subsequent normal reply also completes cleanly without any stray unit.commit.
+    socket.send(
+      JSON.stringify({
+        type: "text.delta",
+        unit_index: 3,
+        channel: "speak",
+        text: "Fresh reply.",
+      }),
+    );
+    socket.send(JSON.stringify({ type: "turn.eos", unit_index: 3 }));
+    socket.send(
+      JSON.stringify({
+        type: "unit.state",
+        unit_index: 3,
+        action: "listen",
+        acoustic_queued: false,
+      }),
+    );
+    await collector.waitForCount(8);
+    expect(collector.events.slice(4)).toEqual([
+      {
+        type: "transcript_completed",
+        itemId: "ps-turn-2",
+        text: "(Voice input)",
+        continuationOf: null,
+      },
+      { type: "response_started" },
+      { type: "text_delta", text: "Fresh reply.", update: false },
+      { type: "response_finished", canceled: false },
+    ]);
+
+    await session.close();
+    await collector.waitDone();
+    await server.waitForFrames(4);
+    const clientTypes = server.received
+      .filter((frame) => !frame.isBinary)
+      .map(
+        (frame) =>
+          (JSON.parse(frame.data.toString("utf8")) as { type?: string }).type,
+      );
+    expect(clientTypes).toEqual([
+      "session.start",
+      "input.tool_result",
+      "control.barge_in",
+      "session.close",
+    ]);
   });
 });

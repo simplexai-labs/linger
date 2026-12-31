@@ -135,6 +135,8 @@ export class PolystrataLiveSession implements LiveSession {
   #sawTtsAudioEos = false;
   #responseMaxUnitIndex?: number;
   #toolReplyFloorUnitIndex?: number;
+  #pendingToolReplyCommit = false;
+  #sawToolRoundListen = false;
   #resolveOpen?: () => void;
   #rejectOpen?: (error: LiveSessionError) => void;
   #resolveReady?: () => void;
@@ -410,6 +412,8 @@ export class PolystrataLiveSession implements LiveSession {
     this.#sawTtsAudioEos = false;
     this.#responseMaxUnitIndex = undefined;
     this.#toolReplyFloorUnitIndex = undefined;
+    this.#pendingToolReplyCommit = false;
+    this.#sawToolRoundListen = false;
     if (this.#responseOpen) {
       this.#finishResponse(true);
     } else if (this.#activeUpdateId !== undefined) {
@@ -458,24 +462,15 @@ export class PolystrataLiveSession implements LiveSession {
     }
     if (this.#pendingToolCallIds.size > 0) return;
     if (options?.reply === false) {
+      this.#pendingToolReplyCommit = false;
       this.#maybeFinishResponse();
       return;
     }
-    if (this.#responseMaxUnitIndex !== undefined) {
-      this.#toolReplyFloorUnitIndex =
-        this.#toolReplyFloorUnitIndex === undefined
-          ? this.#responseMaxUnitIndex
-          : Math.max(this.#toolReplyFloorUnitIndex, this.#responseMaxUnitIndex);
+    if (this.#sawTurnEos || this.#sawToolRoundListen) {
+      this.#commitToolReply();
+    } else {
+      this.#pendingToolReplyCommit = true;
     }
-    this.#sawTurnEos = false;
-    this.#turnEosUnitIndex = undefined;
-    this.#postEosListenUnits = 0;
-    this.#sawTtsAudioEos = false;
-    this.#pendingAcousticUnits.clear();
-    this.#completedAcousticUnits.clear();
-    this.#pendingAudioKeys.clear();
-    this.#seenAudioKeys.clear();
-    this.#sendJson({ type: "unit.commit" });
   }
 
   setSpeed(_speed: number): boolean {
@@ -621,6 +616,8 @@ export class PolystrataLiveSession implements LiveSession {
     this.#sawTtsAudioEos = false;
     this.#responseMaxUnitIndex = undefined;
     this.#toolReplyFloorUnitIndex = undefined;
+    this.#pendingToolReplyCommit = false;
+    this.#sawToolRoundListen = false;
     return isUpdate;
   }
 
@@ -633,6 +630,8 @@ export class PolystrataLiveSession implements LiveSession {
     this.#sawTtsAudioEos = false;
     this.#responseMaxUnitIndex = undefined;
     this.#toolReplyFloorUnitIndex = undefined;
+    this.#pendingToolReplyCommit = false;
+    this.#sawToolRoundListen = false;
     this.#pendingAcousticUnits.clear();
     this.#completedAcousticUnits.clear();
     this.#pendingAudioKeys.clear();
@@ -661,6 +660,26 @@ export class PolystrataLiveSession implements LiveSession {
       this.#toolReplyFloorUnitIndex !== undefined &&
       unitIndex <= this.#toolReplyFloorUnitIndex
     );
+  }
+
+  #commitToolReply(): void {
+    this.#pendingToolReplyCommit = false;
+    this.#sawToolRoundListen = false;
+    if (this.#responseMaxUnitIndex !== undefined) {
+      this.#toolReplyFloorUnitIndex =
+        this.#toolReplyFloorUnitIndex === undefined
+          ? this.#responseMaxUnitIndex
+          : Math.max(this.#toolReplyFloorUnitIndex, this.#responseMaxUnitIndex);
+    }
+    this.#sawTurnEos = false;
+    this.#turnEosUnitIndex = undefined;
+    this.#postEosListenUnits = 0;
+    this.#sawTtsAudioEos = false;
+    this.#pendingAcousticUnits.clear();
+    this.#completedAcousticUnits.clear();
+    this.#pendingAudioKeys.clear();
+    this.#seenAudioKeys.clear();
+    this.#sendJson({ type: "unit.commit" });
   }
 
   #clearAcousticUnitsThrough(unitIndex: number) {
@@ -714,6 +733,7 @@ export class PolystrataLiveSession implements LiveSession {
       }
       return;
     }
+    if (this.#pendingToolReplyCommit) return;
     if (!this.#sawTurnEos) return;
     if (audioPending) return;
     if (!allowListenFallback && this.#hasT2w && !this.#sawTtsAudioEos) {
@@ -831,6 +851,7 @@ export class PolystrataLiveSession implements LiveSession {
         const text = typeof msg.text === "string" ? msg.text : "";
         if (!text) return;
         const isUpdate = this.#ensureResponseStarted();
+        this.#sawToolRoundListen = false;
         this.#noteUnitIndex(parseUnitIndex(msg.unit_index));
         this.#push({ type: "text_delta", text, update: isUpdate });
         return;
@@ -852,6 +873,7 @@ export class PolystrataLiveSession implements LiveSession {
             : JSON.stringify(msg.arguments ?? {});
         const call: LiveFunctionCall = { callId, name, arguments: args };
         const isUpdate = this.#ensureResponseStarted();
+        this.#sawToolRoundListen = false;
         this.#noteUnitIndex(parseUnitIndex(msg.unit_index));
         this.#pendingToolCallIds.add(callId);
         this.#push({
@@ -906,6 +928,14 @@ export class PolystrataLiveSession implements LiveSession {
         this.#sawTurnEos = true;
         this.#turnEosUnitIndex = unitIndex;
         this.#postEosListenUnits = 0;
+        this.#sawToolRoundListen = false;
+        if (
+          this.#pendingToolReplyCommit &&
+          this.#pendingToolCallIds.size === 0
+        ) {
+          this.#commitToolReply();
+          return;
+        }
         this.#maybeFinishResponse();
         return;
       }
@@ -944,6 +974,15 @@ export class PolystrataLiveSession implements LiveSession {
                   this.#pendingAudioKeys.clear();
                   this.#maybeFinishResponse(true);
                 }
+              }
+            } else if (!this.#sawTurnEos) {
+              if (
+                this.#pendingToolReplyCommit &&
+                this.#pendingToolCallIds.size === 0
+              ) {
+                this.#commitToolReply();
+              } else if (this.#pendingToolCallIds.size > 0) {
+                this.#sawToolRoundListen = true;
               }
             }
           } else {
