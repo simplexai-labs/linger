@@ -5108,6 +5108,7 @@
     "removeFolderAria": "移除已保存目录 {path}",
     "chooseFileAction": "选择 .gguf 文件…",
     "pickerFailed": "无法打开系统文件选择器，请检查应用权限后重试。",
+    "pickerInvalidPath": "不支持该路径，请选择本机上的文件或文件夹。",
     "relinkTitle": "重新关联 {name}",
     "relinkDescription": "为该模型指定移动后的 GGUF 文件路径。现有 Agent 绑定会保持不变。",
     "relinkCurrentPathLabel": "原文件路径",
@@ -5124,7 +5125,7 @@
     "relinkReasonNotGguf": "原路径指向的不是有效的 GGUF 文件。",
     "relinkReasonGeneric": "外部模型文件当前不可用。",
     "errorPathInvalid": "路径格式无效，请输入完整的文件或文件夹路径。",
-    "errorPathForbidden": "出于安全限制，不允许导入系统目录或 Linger 托管的模型目录。",
+    "errorPathForbidden": "系统目录与 Linger 托管模型目录不可导入。",
     "errorPathNotFound": "找不到该路径对应的文件或文件夹。",
     "errorDatalessCloud": "此文件位于 iCloud 或 OneDrive 且尚未下载到本地，请先下载后再导入。",
     "errorNotGguf": "所选文件不是有效的 GGUF 权重文件。",
@@ -5149,6 +5150,9 @@
     "actionAdding": "正在添加",
     "badgeAdded": "已添加",
     "filesStayNote": "文件保留在原位置，不会拷贝或删除。",
-    "missingFilesOfTotal": "缺少 {missing} / {total} 个文件"
+    "missingFilesOfTotal": "缺少 {missing} / {total} 个文件",
+    "splitWeightFiles": {
+      "other": "{count} 个权重分片"
+    }
   }
 }

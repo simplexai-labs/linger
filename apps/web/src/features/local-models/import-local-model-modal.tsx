@@ -25,7 +25,9 @@ import {
   basenameOfPath,
   discoverLocalImportModels,
   importLocalModel,
+  isAuxiliaryLocalImportPath,
   localImportErrorCopy,
+  localImportPickerErrorCopy,
   manageLocalScanRoots,
   type LocalModelImportCandidate,
   type LocalModelImportDiscoverResponse,
@@ -72,6 +74,52 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
+const SHARD_FILE_SUFFIX_RE = /-\d{5}-of-\d{5}\.gguf$/iu;
+const SHARD_STEM_SUFFIX_RE = /-\d{5}-of-\d{5}$/iu;
+
+function candidateHeading(candidate: LocalModelImportCandidate): string {
+  const rawDisplayName = candidate.display_name.trim();
+  const baseFile = basenameOfPath(candidate.primary_path);
+  const lowerFile = baseFile.toLowerCase();
+  const [repoPart, stemPart, extra] = rawDisplayName.split(" / ");
+  if (
+    repoPart &&
+    stemPart &&
+    extra === undefined &&
+    lowerFile.endsWith(".gguf") &&
+    lowerFile.startsWith(stemPart.trim().toLowerCase())
+  ) {
+    return repoPart.trim();
+  }
+  const isSharded = candidate.sharded && candidate.shard_count > 1;
+  if (!isSharded) return rawDisplayName;
+  return (
+    rawDisplayName
+      .replace(SHARD_FILE_SUFFIX_RE, "")
+      .replace(SHARD_STEM_SUFFIX_RE, "") || rawDisplayName
+  );
+}
+
+function candidateHoverTitle(
+  candidate: LocalModelImportCandidate,
+  t: ReturnType<typeof useT>,
+): string {
+  const isSharded = candidate.sharded && candidate.shard_count > 1;
+  const mmprojPath = candidate.mmproj_path?.trim() ?? "";
+  const details = [
+    candidate.source_label.trim(),
+    isSharded ? t(im.splitWeightFiles, { count: candidate.shard_count }) : null,
+    mmprojPath
+      ? `${t(im.externalMmprojLabel)}: ${basenameOfPath(mmprojPath)}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return [candidate.display_name.trim(), details, candidate.primary_path.trim()]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function ImportLocalModelPanel({
   computerId,
   isLocalDesktop,
@@ -92,8 +140,7 @@ export function ImportLocalModelPanel({
     [],
   );
   const [scanning, setScanning] = useState(true);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [importedIds, setImportedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -112,7 +159,7 @@ export function ImportLocalModelPanel({
     const controller = new AbortController();
     scanAbortRef.current = controller;
     setScanning(true);
-    setScanError(null);
+    setErrorText(null);
     try {
       const [discoverRes, rootsRes] = await Promise.all([
         discoverLocalImportModels(
@@ -145,7 +192,7 @@ export function ImportLocalModelPanel({
       ) {
         return;
       }
-      setScanError(
+      setErrorText(
         error instanceof TeamHubError
           ? localImportErrorCopy(error.code, t)
           : t(im.errorFailed),
@@ -184,14 +231,14 @@ export function ImportLocalModelPanel({
       }),
     onError: (error) => {
       setImportingKey(null);
-      setActionError(
+      setErrorText(
         error instanceof TeamHubError
           ? localImportErrorCopy(error.code, t)
           : t(im.errorFailed),
       );
     },
     onMutate: (input) => {
-      setActionError(null);
+      setErrorText(null);
       setImportingKey(input.candidateId ?? input.primaryPath);
     },
     onSuccess: (_response, input) => {
@@ -216,14 +263,14 @@ export function ImportLocalModelPanel({
     mutationFn: (input: { op: "add" | "remove"; path: string }) =>
       manageLocalScanRoots(client, tenantId, computerId, input),
     onError: (error) => {
-      setActionError(
+      setErrorText(
         error instanceof TeamHubError
           ? localImportErrorCopy(error.code, t)
           : t(im.errorFailed),
       );
     },
     onMutate: () => {
-      setActionError(null);
+      setErrorText(null);
     },
     onSuccess: (response) => {
       if (!mountedRef.current) return;
@@ -234,29 +281,29 @@ export function ImportLocalModelPanel({
 
   async function handlePickDirectory() {
     if (!desktopPicker?.pickDirectory) return;
-    setActionError(null);
+    setErrorText(null);
     try {
       const picked = await desktopPicker.pickDirectory();
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
-          setActionError(t(im.pickerFailed));
+          setErrorText(localImportPickerErrorCopy(picked.code, t));
         }
         return;
       }
       rootsMutation.mutate({ op: "add", path: picked.path });
     } catch {
-      setActionError(t(im.pickerFailed));
+      setErrorText(t(im.pickerFailed));
     }
   }
 
   async function handlePickModelFile() {
     if (!desktopPicker?.pickModelFile) return;
-    setActionError(null);
+    setErrorText(null);
     try {
       const picked = await desktopPicker.pickModelFile();
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
-          setActionError(t(im.pickerFailed));
+          setErrorText(localImportPickerErrorCopy(picked.code, t));
         }
         return;
       }
@@ -265,21 +312,25 @@ export function ImportLocalModelPanel({
         sourceTool: "manual",
       });
     } catch {
-      setActionError(t(im.pickerFailed));
+      setErrorText(t(im.pickerFailed));
     }
   }
 
   const busy = importMutation.isPending || rootsMutation.isPending;
-  const candidates = discovery?.candidates ?? [];
+  const candidates = useMemo(
+    () =>
+      (discovery?.candidates ?? []).filter(
+        (candidate) =>
+          candidate.already_managed ||
+          !isAuxiliaryLocalImportPath(candidate.primary_path),
+      ),
+    [discovery],
+  );
 
   return (
     <div className="flex flex-col gap-4" data-import-local-modal="">
-      {actionError ? (
-        <FormFeedback tone="danger">{actionError}</FormFeedback>
-      ) : null}
-
-      {scanError ? (
-        <FormFeedback tone="danger">{scanError}</FormFeedback>
+      {errorText ? (
+        <FormFeedback tone="danger">{errorText}</FormFeedback>
       ) : null}
 
       <section aria-label={t(im.foundOnThisComputer)} className="space-y-2">
@@ -339,7 +390,10 @@ export function ImportLocalModelPanel({
                     candidate.already_managed ||
                     importedIds.has(candidate.candidate_id);
                   const isImporting = importingKey === candidate.candidate_id;
-                  const sizeLabel = formatGigabytes(candidate.weights_bytes, t);
+                  const sizeLabel = formatGigabytes(
+                    candidate.weights_bytes + (candidate.mmproj_bytes || 0),
+                    t,
+                  );
                   const missingText =
                     candidate.missing_shards.length > 0
                       ? t(im.missingFilesOfTotal, {
@@ -347,6 +401,15 @@ export function ImportLocalModelPanel({
                           total: candidate.shard_count,
                         })
                       : unimportableLabel(candidate.unimportable_reason, t);
+
+                  const heading = candidateHeading(candidate);
+                  const hoverTitle = candidateHoverTitle(candidate, t);
+                  const quant = candidate.quant.trim();
+                  const hasValidQuant =
+                    Boolean(quant) &&
+                    quant.toUpperCase() !== "GGUF" &&
+                    quant.toUpperCase() !== "UNKNOWN";
+                  const subtitle = `${hasValidQuant ? quant : candidate.source_label} · ${sizeLabel}`;
 
                   return (
                     <div
@@ -361,18 +424,22 @@ export function ImportLocalModelPanel({
                         }}
                         muted={!candidate.importable}
                       />
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1" title={hoverTitle}>
                         <span className="block truncate text-sm font-medium text-foreground">
-                          {candidate.display_name}
+                          {heading}
                         </span>
                         <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
                           {!candidate.importable ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-app-warning">
-                              <Icon icon={Alert02Icon} size={14} />
-                              {missingText}
+                            <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-app-warning">
+                              <Icon
+                                className="shrink-0"
+                                icon={Alert02Icon}
+                                size={14}
+                              />
+                              <span className="truncate">{missingText}</span>
                             </span>
                           ) : (
-                            `${candidate.source_label} · ${sizeLabel}`
+                            subtitle
                           )}
                         </p>
                       </div>

@@ -459,9 +459,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
   disclosure alongside the on-demand repo-scoped token field for genuinely
   gated repositories, and exact-stem raw non-GGUF auto-rescue.
   `From this computer` auto-scans local model folders (Ollama, LM Studio,
-  Hugging Face / ModelScope caches, and saved folders) with minimalist
-  `Source · Size` rows and native desktop `Choose file…` / `Choose folder…`
-  pickers. Downloaded and downloading custom models live directly in
+  Hugging Face / ModelScope caches, and saved folders) with minimalist two-line
+  rows showing the clean model heading and `Quant · Size` (falling back to
+  `Source · Size` when quant is absent/unknown, including `mmproj_bytes`),
+  tucking source, split-shard count, `mmproj` filename, and `primary_path` into
+  the native hover tooltip (filtering unambiguous non-standalone auxiliary GGUFs
+  from older Kits while preserving `already_managed` rows) and native desktop
+  `Choose file…` / `Choose folder…` pickers. Downloaded and downloading custom models live directly in
   `My Models`; stopped custom downloads
   retry through `POST .../local-models/custom/download` (or reopen `Add model`
   prefilled on `HUB_AUTH_REQUIRED`/`HUB_FORBIDDEN`), and installed custom

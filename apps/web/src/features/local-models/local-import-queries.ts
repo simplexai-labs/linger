@@ -119,6 +119,11 @@ const errorCopyMap: Record<LocalModelImportErrorCode, Message<string>> = {
   SHARDS_INCOMPLETE: im.errorShardsIncomplete,
 };
 
+const AUXILIARY_GGUF_BASENAME =
+  /^(?:dflash2?|dspark|lora|mtp|drafter|imatrix|ggml-vocab)(?:[-_.]|\.gguf$)/iu;
+const HF_SNAPSHOT_AUXILIARY_DIR =
+  /(?:^|[\\/])snapshots[\\/][^\\/]+[\\/](?:mtp|dflash2?|dspark|draft|drafter|drafts|eagle|medusa|imatrix|vocab|engram|ngram|lora|loras|adapter|adapters)[\\/]/iu;
+
 export function localImportErrorCopy(
   code: string | undefined,
   t: Translate,
@@ -127,6 +132,28 @@ export function localImportErrorCopy(
     return t(errorCopyMap[code as LocalModelImportErrorCode]);
   }
   return t(im.errorFailed);
+}
+
+export function localImportPickerErrorCopy(
+  code: string | undefined,
+  t: Translate,
+): string {
+  return code === "INVALID_PATH" ? t(im.pickerInvalidPath) : t(im.pickerFailed);
+}
+
+/**
+ * Defense-in-depth client filter for unambiguous non-standalone auxiliary GGUF
+ * files returned by older localmodels Kits that do not filter them upstream.
+ */
+export function isAuxiliaryLocalImportPath(filePath: string): boolean {
+  const base = basenameOfPath(filePath);
+  if (!/\.gguf$/iu.test(base)) {
+    return false;
+  }
+  return (
+    HF_SNAPSHOT_AUXILIARY_DIR.test(filePath) ||
+    AUXILIARY_GGUF_BASENAME.test(base)
+  );
 }
 
 const missingReasonCopyMap: Record<
