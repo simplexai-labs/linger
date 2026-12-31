@@ -145,6 +145,12 @@ export interface SetupModelOption {
   memoryBytes: number;
   /** Whether it fits this computer now. */
   fits: boolean;
+  /**
+   * True when this fitting model runs in elastic/streaming memory mode
+   * (e.g. partial GPU expert cache, soft overcommit, or reduced posture)
+   * rather than full-speed resident memory.
+   */
+  elasticDegraded?: boolean;
   /** For a model that does not fit: the memory it needs. */
   needsMemoryBytes?: number;
   /**
@@ -351,6 +357,185 @@ const huggingFaceOrg = (value: unknown): string | undefined => {
   }
 };
 
+const IDLE_GPU_OVERHEAD_BYTES = 1024 ** 3;
+
+export interface LibraryMemoryContext {
+  readonly hostAvailableRamBytes?: number;
+  readonly poolFreeById?: ReadonlyMap<string, number>;
+  readonly poolTotalById?: ReadonlyMap<string, number>;
+  readonly gpuFreeByIndex?: ReadonlyMap<number, number>;
+  readonly gpuTotalByIndex?: ReadonlyMap<number, number>;
+}
+
+/** Extracts pool and GPU free/total-memory maps from a `localmodels.library-status/v1` document. */
+export function buildLibraryMemoryContext(
+  library: Record<string, unknown>,
+): LibraryMemoryContext {
+  const host = record(library.host);
+  const hostAvailableRamBytes = positiveByteCount(host?.ram_available_bytes)
+    ? host.ram_available_bytes
+    : undefined;
+  const poolFreeById = new Map<string, number>();
+  const poolTotalById = new Map<string, number>();
+  if (Array.isArray(library.pools)) {
+    for (const rawPool of library.pools) {
+      const pool = record(rawPool);
+      const id = text(pool?.id, 64);
+      if (id && byteCount(pool?.total_bytes) && byteCount(pool?.used_bytes)) {
+        poolFreeById.set(id, Math.max(0, pool.total_bytes - pool.used_bytes));
+        if (pool.total_bytes > 0) {
+          poolTotalById.set(id, pool.total_bytes);
+        }
+      }
+    }
+  }
+  const gpuFreeByIndex = new Map<number, number>();
+  const gpuTotalByIndex = new Map<number, number>();
+  if (Array.isArray(host?.gpus)) {
+    for (const rawGpu of host.gpus) {
+      const gpu = record(rawGpu);
+      if (
+        typeof gpu?.index === "number" &&
+        Number.isSafeInteger(gpu.index) &&
+        gpu.index >= 0
+      ) {
+        if (byteCount(gpu.free_bytes)) {
+          gpuFreeByIndex.set(gpu.index, gpu.free_bytes);
+        }
+        if (positiveByteCount(gpu.total_bytes)) {
+          gpuTotalByIndex.set(gpu.index, gpu.total_bytes);
+        }
+      }
+    }
+  }
+  return {
+    ...(hostAvailableRamBytes !== undefined ? { hostAvailableRamBytes } : {}),
+    ...(poolFreeById.size > 0 ? { poolFreeById } : {}),
+    ...(poolTotalById.size > 0 ? { poolTotalById } : {}),
+    ...(gpuFreeByIndex.size > 0 ? { gpuFreeByIndex } : {}),
+    ...(gpuTotalByIndex.size > 0 ? { gpuTotalByIndex } : {}),
+  };
+}
+
+function resolveRowPoolFreeBytes(
+  model: Record<string, unknown>,
+  fit: SetupModelFit | undefined,
+  context: LibraryMemoryContext,
+): number | undefined {
+  const poolId = text(model.pool, 64);
+  if (poolId && context.poolFreeById?.has(poolId)) {
+    return context.poolFreeById.get(poolId);
+  }
+  if (fit === "gpu") {
+    const match = poolId ? /^gpu:(\d+)$/.exec(poolId) : null;
+    if (match) {
+      const byIndex = context.gpuFreeByIndex?.get(Number(match[1]));
+      if (byIndex !== undefined) return byIndex;
+    }
+    if (context.gpuFreeByIndex?.size === 1) {
+      return [...context.gpuFreeByIndex.values()][0];
+    }
+    return undefined;
+  }
+  if (fit === "unified" || fit === "system") {
+    return context.hostAvailableRamBytes;
+  }
+  return undefined;
+}
+
+function resolveRowGpuTotalBytes(
+  model: Record<string, unknown>,
+  fit: SetupModelFit | undefined,
+  context: LibraryMemoryContext,
+): number {
+  if (fit !== "gpu") return 0;
+  const poolId = text(model.pool, 64);
+  if (poolId && context.poolTotalById?.has(poolId)) {
+    return context.poolTotalById.get(poolId) ?? 0;
+  }
+  const match = poolId ? /^gpu:(\d+)$/.exec(poolId) : null;
+  if (match) {
+    const byIndex = context.gpuTotalByIndex?.get(Number(match[1]));
+    if (byIndex !== undefined) return byIndex;
+  }
+  if (context.gpuTotalByIndex?.size === 1) {
+    return [...context.gpuTotalByIndex.values()][0] ?? 0;
+  }
+  return 0;
+}
+
+/**
+ * Reports whether a fitting `library-status/v1` row runs in Tier 2 elastic or
+ * streaming memory mode (degraded posture, memory pressure, partial GPU expert
+ * cache, or soft overcommit) rather than full-speed resident memory.
+ */
+export function isElasticDegradedLibraryRow(
+  model: Record<string, unknown>,
+  fit: SetupModelFit | undefined,
+  context: LibraryMemoryContext,
+): boolean {
+  if (model.degraded === true) return true;
+  if (record(model.memory_pressure_warning) !== undefined) return true;
+  if (model.state === "loaded") return false;
+
+  const memoryBytes = positiveByteCount(model.memory_bytes)
+    ? model.memory_bytes
+    : undefined;
+  const minimumMemoryBytes = positiveByteCount(model.minimum_memory_bytes)
+    ? model.minimum_memory_bytes
+    : undefined;
+  const hostRamBytes = positiveByteCount(model.host_ram_bytes)
+    ? model.host_ram_bytes
+    : undefined;
+  const loadFreeBytes = positiveByteCount(model.load_free_bytes)
+    ? model.load_free_bytes
+    : undefined;
+  const poolFreeBytes = resolveRowPoolFreeBytes(model, fit, context);
+  const observedFreeBytes = poolFreeBytes ?? loadFreeBytes;
+  const gpuTotalBytes = resolveRowGpuTotalBytes(model, fit, context);
+  const effectiveFullBytes =
+    memoryBytes !== undefined && gpuTotalBytes > 0
+      ? Math.min(
+          memoryBytes,
+          Math.max(
+            minimumMemoryBytes ?? 0,
+            Math.max(0, gpuTotalBytes - IDLE_GPU_OVERHEAD_BYTES),
+          ),
+        )
+      : memoryBytes;
+  const elasticRange =
+    minimumMemoryBytes !== undefined &&
+    memoryBytes !== undefined &&
+    minimumMemoryBytes < memoryBytes;
+
+  if (
+    elasticRange &&
+    effectiveFullBytes !== undefined &&
+    observedFreeBytes !== undefined &&
+    observedFreeBytes < effectiveFullBytes
+  ) {
+    return true;
+  }
+  if (model.fits_now === true) {
+    if (
+      effectiveFullBytes !== undefined &&
+      poolFreeBytes !== undefined &&
+      poolFreeBytes < effectiveFullBytes
+    ) {
+      return true;
+    }
+    if (
+      fit === "gpu" &&
+      hostRamBytes !== undefined &&
+      context.hostAvailableRamBytes !== undefined &&
+      context.hostAvailableRamBytes < hostRamBytes
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function resolveRamUnlockBytes(
   model: Record<string, unknown>,
   fit: SetupModelFit | undefined,
@@ -443,9 +628,8 @@ export function setupModelsFromDocuments(
       roles.set(`${id}:${quant}`, pick.role);
   }
   const host = record(library.host);
-  const hostAvailableRamBytes = positiveByteCount(host?.ram_available_bytes)
-    ? host.ram_available_bytes
-    : undefined;
+  const memoryContext = buildLibraryMemoryContext(library);
+  const hostAvailableRamBytes = memoryContext.hostAvailableRamBytes;
   const models: SetupModelOption[] = [];
   for (const raw of Array.isArray(library.models) ? library.models : []) {
     const model = record(raw);
@@ -557,6 +741,8 @@ export function setupModelsFromDocuments(
         : undefined;
     const quality = estimate?.quality ?? qualityScore;
     const decodeTokS = estimate?.tokS ?? estimatedTokS;
+    const elasticDegraded =
+      fits && isElasticDegradedLibraryRow(model, fit, memoryContext);
     models.push({
       library,
       name,
@@ -590,6 +776,7 @@ export function setupModelsFromDocuments(
       downloadBytes: model.download_bytes,
       memoryBytes,
       fits,
+      ...(elasticDegraded ? { elasticDegraded: true } : {}),
       ...(!fits && needs !== undefined ? { needsMemoryBytes: needs } : {}),
       ...(ramUnlockBytes !== undefined ? { ramUnlockBytes } : {}),
       ...(tooLarge ? { tooLarge: true } : {}),
@@ -612,14 +799,17 @@ export function setupModelsFromDocuments(
 
 /**
  * Picks the highest-ranked model that fits this host now from the library
- * catalog, preferring a fitting recommended build, then host/tier picks, then
- * quality and per-group suitability rank (with fixed total-order positions for
- * missing fields) while preserving catalog order on ties.
+ * catalog, preferring full-speed Tier 1 builds over elastic-memory Tier 2
+ * builds (falling back to Tier 2 when no Tier 1 fits), then a fitting
+ * recommended build, host/tier picks, quality and per-group suitability rank
+ * (with fixed total-order positions for missing fields) while preserving
+ * catalog order on ties.
  */
 export function pickBestFittingSetupModel<
   T extends Pick<
     SetupModelOption,
     | "fits"
+    | "elasticDegraded"
     | "recommended"
     | "bestForHost"
     | "bestForTier"
@@ -630,6 +820,9 @@ export function pickBestFittingSetupModel<
   const fitting = models.filter((model) => model.fits);
   if (fitting.length === 0) return undefined;
   return [...fitting].sort((a, b) => {
+    if (Boolean(a.elasticDegraded) !== Boolean(b.elasticDegraded)) {
+      return a.elasticDegraded ? 1 : -1;
+    }
     if (Boolean(a.recommended) !== Boolean(b.recommended)) {
       return a.recommended ? -1 : 1;
     }

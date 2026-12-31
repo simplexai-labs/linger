@@ -100,6 +100,8 @@ export const setupMessages = defineMessages("setup", {
   needsDriverUpdate: "NVIDIA driver update required",
   needsDiskSpace: "Needs {size} GB of disk space",
   needsMoreDiskSpace: "Not enough disk space",
+  elasticMemoryHint:
+    "Some experts will load from memory or disk, slightly reducing speed.",
   bestFit: "Best fit",
   fastest: "Fastest",
   checkingModel: "Checking it fits this computer…",

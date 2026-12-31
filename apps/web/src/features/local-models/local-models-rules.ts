@@ -39,6 +39,7 @@ export interface ModelEntry extends LocalModelView {
 
 /** Whether the Computer reports a memory/VRAM fit shortfall on this model. */
 export function hasMemoryFitShortfall(model: LocalModel): boolean {
+  if (model.fits_now === true) return false;
   const reason = model.availability.reason;
   // Curated 64K-floor pricing in localmodels can flag custom models whose
   // native context is below 64K even when the host has more memory than needed.
@@ -60,9 +61,20 @@ export function hasMemoryFitShortfall(model: LocalModel): boolean {
  * is currently insufficient to load it.
  */
 export function isStandbyNoRoomModel(model: LocalModel): boolean {
+  if (model.fits_now === true) return false;
   return (
     model.state === "idle" &&
-    (model.note?.code === "NO_ROOM_TO_LOAD" || hasMemoryFitShortfall(model))
+    (model.fits_now === false ||
+      model.note?.code === "NO_ROOM_TO_LOAD" ||
+      hasMemoryFitShortfall(model))
+  );
+}
+
+/** Whether a model was imported from an existing local weight file on disk. */
+export function isLocallyImportedModel(model: LocalModel): boolean {
+  return (
+    Boolean(model.local_import) ||
+    (model.origin as string | undefined) === "local_import"
   );
 }
 
@@ -577,6 +589,20 @@ export function poolOf(view: LocalModelsView, poolId: string | undefined) {
     : view.pools.find((pool) => pool.id === poolId);
 }
 
+/** Primary memory pool displayed in the header: largest GPU, else unified, else system. */
+export function primaryPoolOf(
+  view: LocalModelsView,
+): LocalModelPool | undefined {
+  if (!view.pools?.length) return undefined;
+  const gpus = view.pools.filter((pool) => pool.kind === "gpu");
+  const unified = view.pools.filter((pool) => pool.kind === "unified");
+  const candidates = gpus.length ? gpus : unified.length ? unified : view.pools;
+  return [...candidates].sort(
+    (a, b) =>
+      b.total_bytes - a.total_bytes || poolFreeBytes(b) - poolFreeBytes(a),
+  )[0];
+}
+
 function gpuName(view: LocalModelsView, pool: LocalModelPool) {
   return view.computer.host?.gpus.find((gpu) => gpu.index === pool.gpu_index)
     ?.name;
@@ -614,6 +640,36 @@ export function placeName(
   if (!pool) return undefined;
   if (pool.kind === "gpu") return t(m.gpuIndex, { index: gpuIndex(pool) });
   return t(pool.kind === "system" ? m.placeSystem : m.placeMemory);
+}
+
+/** Short memory space name for a pool ID even when that pool is omitted from `view.pools`. */
+export function placeNameForPoolId(
+  view: LocalModelsView,
+  poolId: string | undefined,
+  t: Translate,
+): string | undefined {
+  if (!poolId) return undefined;
+  const known = placeName(view, poolId, t);
+  if (known) return known;
+  if (poolId === "system") return t(m.placeSystem);
+  if (poolId === "unified") return t(m.placeMemory);
+  const gpuMatch = /^gpu:(\d+)$/.exec(poolId);
+  if (gpuMatch) return t(m.gpuIndex, { index: gpuMatch[1]! });
+  return undefined;
+}
+
+/** Whether a reported `availability.reason.memory_kind` matches a pool's kind. */
+export function memoryKindMatchesPoolKind(
+  memoryKind:
+    | NonNullable<LocalModel["availability"]["reason"]>["memory_kind"]
+    | undefined,
+  poolKind: LocalModelPool["kind"],
+): boolean {
+  if (memoryKind === undefined) return true;
+  if (memoryKind === "vram") return poolKind === "gpu";
+  if (memoryKind === "ram") return poolKind === "system";
+  if (memoryKind === "unified") return poolKind === "unified";
+  return false;
 }
 
 /**
@@ -871,6 +927,8 @@ export function requiredLoadBytes(
 
 export interface LoadCheck {
   canForce?: boolean;
+  /** Backend admission verdict when explicitly reported (`true` or `false`). */
+  fitsNow?: boolean;
   pool: LocalModelPool;
   needBytes: number;
   freeBytes: number;
@@ -884,17 +942,151 @@ export interface LoadCheck {
   shortfallBytes?: number;
 }
 
+interface OptionalLoadBytes {
+  readonly load_free_bytes?: number;
+  readonly load_need_bytes?: number;
+}
+
+function optionalNonNegBytes(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function isMemoryErrorCode(code: string | undefined): boolean {
+  return code === "LOAD_NO_ROOM" || code === "MEMORY_INSUFFICIENT";
+}
+
+function resolveBlockedPool(
+  view: LocalModelsView,
+  model: LocalModel,
+): LocalModelPool | undefined {
+  if (model.error && isMemoryErrorCode(model.error.code)) {
+    const errorPool = poolOf(view, model.error.pool);
+    if (errorPool) return errorPool;
+  }
+  const reason = model.availability.reason;
+  if (reason?.code === "MEMORY_INSUFFICIENT" && reason.memory_kind === "ram") {
+    const systemPool = poolOf(view, "system");
+    if (systemPool) return systemPool;
+  }
+  const modelPool = poolOf(view, model.pool);
+  if (
+    modelPool?.kind === "gpu" &&
+    poolFreeBytes(modelPool) >= requiredLoadBytes(model) &&
+    model.host_ram_bytes !== undefined &&
+    model.host_ram_bytes > 0
+  ) {
+    const systemPool = poolOf(view, "system");
+    if (systemPool && poolFreeBytes(systemPool) < model.host_ram_bytes) {
+      return systemPool;
+    }
+  }
+  return modelPool ?? primaryPoolOf(view);
+}
+
 /**
- * Why a model cannot load now, or `null` when its pool reports room for at
- * least its lowest elastic posture rung (`minimum_memory_bytes ?? memory_bytes`).
+ * Why a model cannot load now, or `null` when the backend confirms it fits
+ * (`fits_now === true`). Older kits that omit `fits_now` fall back to comparing
+ * pool free memory against `minimum_memory_bytes ?? memory_bytes`.
  */
 export function loadCheck(
   view: LocalModelsView,
   model: LocalModel,
 ): LoadCheck | null {
-  const pool = poolOf(view, model.pool);
-  const needBytes = requiredLoadBytes(model);
-  if (!pool || poolFreeBytes(pool) >= needBytes) return null;
+  if (model.fits_now === true) return null;
+
+  if (model.fits_now === undefined) {
+    const pool = poolOf(view, model.pool);
+    const needBytes = requiredLoadBytes(model);
+    if (!pool || poolFreeBytes(pool) >= needBytes) return null;
+    const loaded = modelEntries(view).filter(
+      (entry) =>
+        entry.status === "loaded" &&
+        entry.model.pool === pool.id &&
+        entry.model.id !== model.id,
+    );
+    return {
+      ...(model.error?.can_force !== undefined
+        ? { canForce: model.error.can_force }
+        : {}),
+      freeBytes: poolFreeBytes(pool),
+      kept: pool.holders.filter(
+        (holder) => !loaded.some((entry) => entry.model.id === holder.id),
+      ),
+      loaded,
+      needBytes,
+      pool,
+      ...(model.error?.shortfall_bytes !== undefined
+        ? { shortfallBytes: model.error.shortfall_bytes }
+        : {}),
+    };
+  }
+
+  const pool = resolveBlockedPool(view, model);
+  if (!pool) return null;
+
+  const extra = model as LocalModel & OptionalLoadBytes;
+  const rawLoadNeed = optionalNonNegBytes(extra.load_need_bytes);
+  const rawLoadFree = optionalNonNegBytes(extra.load_free_bytes);
+  const memError =
+    model.error && isMemoryErrorCode(model.error.code)
+      ? model.error
+      : undefined;
+  const errorMatchesPool =
+    memError !== undefined && (!memError.pool || memError.pool === pool.id);
+  const errorNeed = errorMatchesPool
+    ? optionalNonNegBytes(memError.need_bytes)
+    : undefined;
+  const errorFree = errorMatchesPool
+    ? optionalNonNegBytes(memError.free_bytes)
+    : undefined;
+  const errorShortfall = errorMatchesPool
+    ? optionalNonNegBytes(memError.shortfall_bytes)
+    : undefined;
+  const memReason =
+    model.availability.reason?.code === "MEMORY_INSUFFICIENT" &&
+    memoryKindMatchesPoolKind(model.availability.reason.memory_kind, pool.kind)
+      ? model.availability.reason
+      : undefined;
+  const reasonNeed = optionalNonNegBytes(memReason?.need_bytes);
+  const reasonHave = optionalNonNegBytes(memReason?.have_bytes);
+
+  const poolFree = poolFreeBytes(pool);
+  const fallbackNeed =
+    pool.kind === "system" &&
+    model.pool !== "system" &&
+    model.host_ram_bytes !== undefined &&
+    model.host_ram_bytes > 0
+      ? model.host_ram_bytes
+      : requiredLoadBytes(model);
+
+  // Select `(freeBytes, needBytes)` as a matched pair from the highest-priority
+  // source aligned with `pool` so VRAM and RAM counts are never cross-mixed.
+  let freeBytes: number;
+  let needBytes: number;
+  if (rawLoadNeed !== undefined || rawLoadFree !== undefined) {
+    freeBytes = rawLoadFree ?? poolFree;
+    needBytes = rawLoadNeed ?? fallbackNeed;
+  } else if (errorNeed !== undefined || errorFree !== undefined) {
+    freeBytes = errorFree ?? poolFree;
+    needBytes = errorNeed ?? fallbackNeed;
+  } else if (reasonNeed !== undefined || reasonHave !== undefined) {
+    freeBytes = reasonHave ?? poolFree;
+    needBytes = reasonNeed ?? fallbackNeed;
+  } else {
+    freeBytes = poolFree;
+    needBytes =
+      pool.id === model.pool &&
+      freeBytes >= fallbackNeed &&
+      model.memory_bytes > freeBytes
+        ? model.memory_bytes
+        : fallbackNeed;
+  }
+  const shortfallBytes =
+    errorShortfall ??
+    (needBytes > freeBytes ? needBytes - freeBytes : undefined);
+
   const loaded = modelEntries(view).filter(
     (entry) =>
       entry.status === "loaded" &&
@@ -905,17 +1097,88 @@ export function loadCheck(
     ...(model.error?.can_force !== undefined
       ? { canForce: model.error.can_force }
       : {}),
-    freeBytes: poolFreeBytes(pool),
+    fitsNow: false,
+    freeBytes,
     kept: pool.holders.filter(
       (holder) => !loaded.some((entry) => entry.model.id === holder.id),
     ),
     loaded,
     needBytes,
     pool,
-    ...(model.error?.shortfall_bytes !== undefined
-      ? { shortfallBytes: model.error.shortfall_bytes }
-      : {}),
+    ...(shortfallBytes !== undefined ? { shortfallBytes } : {}),
   };
+}
+
+const IDLE_GPU_OVERHEAD_BYTES = GIB;
+
+export type AdmissionTier = "full" | "elastic" | "blocked";
+
+/**
+ * Classifies a model into the 3-tier admission model:
+ * - `"blocked"`: cannot fit now (`fits_now === false`, or on older kits without
+ *   `fits_now`, `fit === "none"` or `loadCheck` blocks it).
+ * - `"elastic"`: runnable now with elastic memory/expert streaming or reduced
+ *   posture; allows direct Start with a gentle non-blocking hint.
+ * - `"full"`: runnable now at full speed without memory degradation.
+ */
+export function admissionTier(
+  view: LocalModelsView,
+  model: LocalModel,
+): AdmissionTier {
+  if (model.state === "loaded") {
+    return model.memory_pressure_warning !== undefined ||
+      model.degraded === true
+      ? "elastic"
+      : "full";
+  }
+  if (model.fits_now === false) return "blocked";
+  if (model.fits_now === undefined) {
+    if (model.fit === "none" || loadCheck(view, model) !== null) {
+      return "blocked";
+    }
+  }
+  if (model.memory_pressure_warning !== undefined || model.degraded === true) {
+    return "elastic";
+  }
+
+  const pool = poolOf(view, model.pool);
+  const gpuTotalBytes = pool?.kind === "gpu" ? pool.total_bytes : 0;
+  const effectiveFullBytes =
+    model.memory_bytes > 0 && gpuTotalBytes > 0
+      ? Math.min(
+          model.memory_bytes,
+          Math.max(
+            model.minimum_memory_bytes ?? 0,
+            Math.max(0, gpuTotalBytes - IDLE_GPU_OVERHEAD_BYTES),
+          ),
+        )
+      : model.memory_bytes;
+  const poolUnderFullMemory =
+    pool !== undefined &&
+    effectiveFullBytes > 0 &&
+    poolFreeBytes(pool) < effectiveFullBytes;
+  const elasticMinimumRange =
+    model.minimum_memory_bytes !== undefined &&
+    model.minimum_memory_bytes > 0 &&
+    model.minimum_memory_bytes < model.memory_bytes;
+
+  if (elasticMinimumRange && poolUnderFullMemory) {
+    return "elastic";
+  }
+  if (model.fits_now === true) {
+    if (poolUnderFullMemory) return "elastic";
+    if (
+      pool?.kind === "gpu" &&
+      model.host_ram_bytes !== undefined &&
+      model.host_ram_bytes > 0
+    ) {
+      const systemPool = poolOf(view, "system");
+      if (systemPool && poolFreeBytes(systemPool) < model.host_ram_bytes) {
+        return "elastic";
+      }
+    }
+  }
+  return "full";
 }
 
 /** Memory freed by unloading these models. */
@@ -929,7 +1192,10 @@ export function freedBytes(entries: ModelEntry[]) {
  * still not enough.
  */
 export function makeRoomSelection(check: LoadCheck): string[] {
-  const deficit = check.needBytes - check.freeBytes;
+  const deficit =
+    check.shortfallBytes !== undefined && check.shortfallBytes > 0
+      ? check.shortfallBytes
+      : Math.max(0, check.needBytes - check.freeBytes);
   const largestFirst = (a: ModelEntry, b: ModelEntry) =>
     b.model.memory_bytes - a.model.memory_bytes;
   const unused = check.loaded
@@ -938,6 +1204,11 @@ export function makeRoomSelection(check: LoadCheck): string[] {
   const used = check.loaded
     .filter((entry) => entry.used_by.length > 0)
     .sort(largestFirst);
+  if (deficit <= 0) {
+    if (check.fitsNow !== false || check.loaded.length === 0) return [];
+    const candidate = unused[0] ?? used[0];
+    return candidate ? [candidate.model.id] : [];
+  }
   // For a count and a number of used models, the largest of each group free
   // the most, so checking those picks is exhaustive.
   for (let count = 1; count <= check.loaded.length; count += 1) {
@@ -958,6 +1229,12 @@ export function makesRoom(check: LoadCheck, selectedIds: ReadonlySet<string>) {
   const freed = freedBytes(
     check.loaded.filter((entry) => selectedIds.has(entry.model.id)),
   );
+  if (check.shortfallBytes !== undefined && check.shortfallBytes > 0) {
+    return freed >= check.shortfallBytes;
+  }
+  if (check.fitsNow === false && check.needBytes <= check.freeBytes) {
+    return freed > 0;
+  }
   return check.freeBytes + freed >= check.needBytes;
 }
 

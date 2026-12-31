@@ -7877,4 +7877,253 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(freeBtn).not.toBeNull();
     expect(freeBtn).toHaveTextContent("12 GB VRAM free");
   });
+
+  it("allows direct Start for fits_now Tier 2 elastic models, blocks force-load on PolyStrata without can_force, and reconciles header vs refusal memory basis", async () => {
+    const winElastic = localModel({
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      fit: "gpu",
+      fits_now: true,
+      id: "poly-elastic:UD-Q3_K_XL",
+      memory_bytes: gb(8.05),
+      minimum_memory_bytes: gb(5.25),
+      name: "Poly Elastic",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const polyBlockedNoForce = localModel({
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      fit: "unified",
+      fits_now: false,
+      id: "poly-blocked:UD-Q4_K_XL",
+      memory_bytes: gb(18),
+      minimum_memory_bytes: gb(14),
+      name: "Poly Blocked",
+      pool: "unified",
+      state: "idle",
+    });
+    const polyBlockedCanForce = localModel({
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      error: {
+        can_force: true,
+        code: "LOAD_NO_ROOM",
+        free_bytes: gb(15.1),
+        need_bytes: gb(34.6),
+        pool: "unified",
+        shortfall_bytes: gb(19.5),
+      },
+      fit: "unified",
+      fits_now: false,
+      id: "poly-forceable:UD-Q4_K_XL",
+      memory_bytes: gb(40),
+      minimum_memory_bytes: gb(34.6),
+      name: "Poly Forceable",
+      pool: "unified",
+      state: "failed",
+    });
+
+    // 1. Direct Start on Tier 2 elastic Windows 8 GB GPU model: no Make Room dialog.
+    const winFixture = setup([
+      labView({
+        models: [modelView(winElastic)],
+        pools: [{ ...gpuPool(0, 8), used_bytes: gb(2) }],
+      }),
+    ]);
+    await renderPage(winFixture);
+    await findModels();
+
+    const elasticCard = card("Poly Elastic");
+    expect(elasticCard).toHaveAttribute("data-admission-tier", "elastic");
+    expect(elasticCard.querySelector("[data-elastic-hint]")).not.toBeNull();
+    fireEvent.click(
+      within(elasticCard).getByRole("button", { name: "Start Poly Elastic" }),
+    );
+    await waitFor(() =>
+      expect(winFixture.actions).toContainEqual({
+        body: { action: "load" },
+        computerId: "computer-lab",
+        modelId: "poly-elastic:UD-Q3_K_XL",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 2. PolyStrata with minimum_memory_bytes and no can_force never offers Start anyway,
+    //    whereas explicit error.can_force: true does, and basis differences are explained.
+    cleanup();
+    const macFixture = setup([
+      macView({
+        models: [modelView(polyBlockedNoForce), modelView(polyBlockedCanForce)],
+        pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+      }),
+    ]);
+    await renderPage(macFixture);
+    await findModels();
+
+    expect(document.querySelector("[data-free-memory]")).toHaveTextContent(
+      "9.4 GB memory free",
+    );
+
+    fireEvent.click(
+      within(card("Poly Blocked")).getByRole("button", {
+        name: "Start Poly Blocked",
+      }),
+    );
+    const noForceDialog = screen.getByRole("dialog", {
+      name: "Not enough memory",
+    });
+    expect(
+      within(noForceDialog).queryByRole("button", { name: "Start anyway" }),
+    ).toBeNull();
+    fireEvent.click(
+      within(noForceDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    fireEvent.click(
+      within(card("Poly Forceable")).getByRole("button", {
+        name: "Retry Poly Forceable",
+      }),
+    );
+    const forceDialog = screen.getByRole("dialog", {
+      name: "Not enough memory",
+    });
+    expect(forceDialog).toHaveTextContent(
+      "Poly Forceable needs 34.6 GB (15.1 GB available at check, 9.4 GB model budget free).",
+    );
+    expect(
+      within(forceDialog).getByRole("button", { name: "Start anyway" }),
+    ).toBeEnabled();
+    fireEvent.click(
+      within(forceDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // 3. Top refusal banner explains check-available vs header model budget when they differ.
+    cleanup();
+    const refusalModel = localModel({
+      fit: "unified",
+      fits_now: true,
+      id: "mac-refused:Q4",
+      memory_bytes: gb(34.6),
+      name: "Mac Refused",
+      pool: "unified",
+      state: "idle",
+    });
+    const refusalFixture = setup([
+      macView({
+        models: [modelView(refusalModel)],
+        pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+      }),
+    ]);
+    refusalFixture.runtime.server.on("POST", actionPath, () =>
+      Response.json(
+        {
+          error: {
+            code: "LOCAL_MODEL_NO_ROOM",
+            details: [
+              { field: "pool", reason: "unified" },
+              { field: "need_bytes", reason: String(gb(34.6)) },
+              { field: "free_bytes", reason: String(gb(15.1)) },
+              { field: "shortfall_bytes", reason: String(gb(19.5)) },
+            ],
+            message: "Not enough room",
+            request_id: "test-basis-mismatch",
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await renderPage(refusalFixture);
+    await findModels();
+
+    fireEvent.click(
+      within(card("Mac Refused")).getByRole("button", {
+        name: "Start Mac Refused",
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Mac Refused: Needs 19.5 GB more free memory (34.6 GB minimum required; 15.1 GB available at check, 9.4 GB model budget free).",
+    );
+
+    // 4. MakeRoomDialog avoids self-contradictory "needs X; Y is free" when fits_now: false with need <= free,
+    //    and offers Stop and start when another loaded model can be unloaded.
+    cleanup();
+    const blockedHeadroomOnly = localModel({
+      fit: "unified",
+      fits_now: false,
+      id: "mac-headroom:Q4",
+      memory_bytes: gb(8),
+      minimum_memory_bytes: gb(6),
+      name: "Mac Headroom",
+      pool: "unified",
+      state: "idle",
+    });
+    const headroomFixture = setup([
+      macView({
+        models: [modelView(blockedHeadroomOnly)],
+        pools: [{ ...memoryPool("unified", 18), used_bytes: gb(8.6) }],
+      }),
+    ]);
+    await renderPage(headroomFixture);
+    await findModels();
+
+    fireEvent.click(
+      within(card("Mac Headroom")).getByRole("button", {
+        name: "Start Mac Headroom",
+      }),
+    );
+    const headroomDialog = screen.getByRole("dialog", {
+      name: "Not enough memory",
+    });
+    expect(headroomDialog).toHaveTextContent(
+      "Not enough free memory right now to start Mac Headroom. Close some apps and try again.",
+    );
+    expect(headroomDialog).not.toHaveTextContent("9.4 GB is free");
+    fireEvent.click(
+      within(headroomDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // 5. Hybrid GPU model blocked on system RAM names "system memory" in MakeRoomDialog
+    //    instead of contradicting the GPU VRAM readout behind the dialog.
+    cleanup();
+    const hybridRamBlocked = localModel({
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      fit: "gpu",
+      fits_now: false,
+      host_ram_bytes: gb(24),
+      id: "hybrid-ram-blocked:UD-Q4_K_XL",
+      memory_bytes: gb(7.5),
+      minimum_memory_bytes: gb(5.25),
+      name: "Hybrid RAM Blocked",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const hybridFixture = setup([
+      labView({
+        models: [modelView(hybridRamBlocked)],
+        pools: [
+          { ...gpuPool(0, 8), used_bytes: gb(1) },
+          { ...memoryPool("system", 32), used_bytes: gb(16) },
+        ],
+      }),
+    ]);
+    await renderPage(hybridFixture);
+    await findModels();
+    expect(document.querySelector("[data-free-memory]")).toHaveTextContent(
+      "7 GB VRAM free",
+    );
+    fireEvent.click(
+      within(card("Hybrid RAM Blocked")).getByRole("button", {
+        name: "Start Hybrid RAM Blocked",
+      }),
+    );
+    const hybridDialog = screen.getByRole("dialog", {
+      name: "Not enough memory",
+    });
+    expect(hybridDialog).toHaveTextContent(
+      "Hybrid RAM Blocked needs 24 GB of system memory; 16 GB is free. Close some apps and try again.",
+    );
+  });
 });

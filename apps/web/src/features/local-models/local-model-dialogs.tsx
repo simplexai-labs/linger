@@ -13,6 +13,7 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
+import { isAcceleratedEngine } from "./local-model-engine";
 import { localImportMessages as im } from "./local-import.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelsView } from "./local-models-queries";
@@ -23,6 +24,9 @@ import {
   makeRoomSelection,
   makesRoom,
   modelBaseName,
+  placeName,
+  poolFreeBytes,
+  primaryPoolOf,
   type LoadCheck,
   type ModelEntry,
 } from "./local-models-rules";
@@ -78,7 +82,9 @@ export function MakeRoomDialog({
 }) {
   const t = useT();
   const name = modelBaseName(entry.model);
-  const roomFreeNow = check.freeBytes >= check.needBytes;
+  const roomFreeNow =
+    check.fitsNow !== false &&
+    (check.fitsNow === true || check.freeBytes >= check.needBytes);
   const unloadIds = roomFreeNow ? [] : makeRoomSelection(check);
   const enough = roomFreeNow || makesRoom(check, new Set(unloadIds));
   const unloading = check.loaded.filter((item) =>
@@ -94,10 +100,11 @@ export function MakeRoomDialog({
   const switchAgentIds = entry.model.pi_model
     ? switchAgents.map((agent) => agent.actorId)
     : [];
-  // Older Computers (< 0.66.0) reject `force` and never report
-  // `minimum_memory_bytes` or `can_force`, so pre-load unified fallback
-  // applies only when the snapshot carries admission-v2 metadata or custom
-  // model metadata (Computer 0.84.0+).
+  // Accelerated engines (PolyStrata / Strata) require an explicit backend
+  // `can_force: true` verdict; never infer force-load from `minimum_memory_bytes`
+  // alone, since discrete and hybrid builds report elastic minimums too.
+  const explicitCanForce =
+    check.canForce === true || entry.model.error?.can_force === true;
   const supportsElasticAdmission =
     entry.model.minimum_memory_bytes !== undefined;
   const unifiedFitsHardware =
@@ -106,16 +113,60 @@ export function MakeRoomDialog({
   const allowForceLoad =
     !enough &&
     Boolean(onForceLoad) &&
-    (check.canForce === true ||
-      entry.model.error?.can_force === true ||
-      (check.canForce !== false &&
-        entry.model.error?.can_force !== false &&
-        (entry.model.custom?.accepted_risk === true ||
-          ((supportsElasticAdmission || entry.model.origin === "custom") &&
-            unifiedFitsHardware))));
+    (isAcceleratedEngine(entry.model)
+      ? explicitCanForce
+      : explicitCanForce ||
+        (check.canForce !== false &&
+          entry.model.error?.can_force !== false &&
+          (entry.model.custom?.accepted_risk === true ||
+            ((supportsElasticAdmission || entry.model.origin === "custom") &&
+              unifiedFitsHardware))));
+
+  const freeText = formatGigabytes(check.freeBytes, t);
+  const budgetFreeText = formatGigabytes(poolFreeBytes(check.pool), t);
+  const needText = formatGigabytes(check.needBytes, t);
+  const primaryPool = primaryPoolOf(view);
+  const differentPoolPlace =
+    primaryPool && check.pool.kind !== primaryPool.kind
+      ? placeName(view, check.pool.id, t)
+      : undefined;
+  const hasPositiveShortfall =
+    (check.shortfallBytes !== undefined && check.shortfallBytes > 0) ||
+    check.needBytes > check.freeBytes;
+  const notEnoughBody = !hasPositiveShortfall
+    ? differentPoolPlace
+      ? t(m.notEnoughMemoryHeadroomPlace, { name, place: differentPoolPlace })
+      : t(m.notEnoughMemoryHeadroom, { name })
+    : differentPoolPlace
+      ? freeText !== budgetFreeText
+        ? t(m.notEnoughMemoryBodyPlaceBasis, {
+            available: freeText,
+            budgetFree: budgetFreeText,
+            name,
+            need: needText,
+            place: differentPoolPlace,
+          })
+        : t(m.notEnoughMemoryBodyPlace, {
+            free: freeText,
+            name,
+            need: needText,
+            place: differentPoolPlace,
+          })
+      : freeText !== budgetFreeText
+        ? t(m.notEnoughMemoryBodyBasis, {
+            available: freeText,
+            budgetFree: budgetFreeText,
+            name,
+            need: needText,
+          })
+        : t(m.notEnoughMemoryBody, {
+            free: freeText,
+            name,
+            need: needText,
+          });
 
   const description = roomFreeNow
-    ? t(m.roomFreeNow, { free: formatGigabytes(check.freeBytes, t) })
+    ? t(m.roomFreeNow, { free: freeText })
     : enough
       ? [
           t(m.makeRoomUnloads, {
@@ -131,14 +182,7 @@ export function MakeRoomDialog({
         ]
           .filter(Boolean)
           .join(" ")
-      : [
-          t(m.notEnoughMemoryBody, {
-            free: formatGigabytes(check.freeBytes, t),
-            name,
-            need: formatGigabytes(check.needBytes, t),
-          }),
-          allowForceLoad ? t(m.loadAnywayWarning) : undefined,
-        ]
+      : [notEnoughBody, allowForceLoad ? t(m.loadAnywayWarning) : undefined]
           .filter(Boolean)
           .join(" ");
 

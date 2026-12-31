@@ -340,6 +340,7 @@
     "needsDriverUpdate": "需要更新 NVIDIA 驱动",
     "needsDiskSpace": "需要 {size} GB 磁盘空间",
     "needsMoreDiskSpace": "磁盘空间不足",
+    "elasticMemoryHint": "部分专家将从内存或磁盘动态加载，速度会略微降低。",
     "bestFit": "最适合",
     "fastest": "最快",
     "checkingModel": "正在检查是否适合这台电脑…",

@@ -368,4 +368,200 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
       screen.getByRole("button", { name: "Inkling 2 Mini" }),
     ).toHaveAccessibleDescription(expectedIssue);
   });
+
+  it("renders a gentle non-blocking elastic hint for fits_now Tier 2 rows without low-memory warnings", async () => {
+    const winElastic = makeModel({
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      fit: "gpu",
+      fits_now: true,
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gib(8.05),
+      minimum_memory_bytes: gib(5.25),
+      name: "Inkling 2 Mini",
+      note: { code: "NO_ROOM_TO_LOAD" },
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const view: LocalModelsView = {
+      ...makeView(winElastic),
+      pools: [
+        {
+          external_holders: [],
+          gpu_index: 0,
+          holders: [],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: gib(8),
+          used_bytes: gib(2),
+        },
+      ],
+    };
+
+    const { container, rerender } = render(renderRow(winElastic, { view }));
+    const article = container.querySelector("article")!;
+    expect(article).toHaveAttribute("data-admission-tier", "elastic");
+    expect(article).toHaveAttribute("data-availability", "active");
+    expect(screen.queryByText("Not enough memory")).not.toBeInTheDocument();
+    expect(container.querySelector("[data-elastic-hint]")).toHaveTextContent(
+      /elastic memory/i,
+    );
+
+    // Expanding hides the duplicate inline row hint while keeping the info notice in details.
+    rerender(renderRow(winElastic, { expanded: true, view }));
+    expect(container.querySelector("[data-elastic-hint]")).toBeNull();
+    expect(container.querySelector("[data-expanded-issue]")).toHaveAttribute(
+      "data-expanded-issue",
+      "info",
+    );
+    expect(container.querySelector("[data-expanded-issue]")).toHaveTextContent(
+      /elastic memory/i,
+    );
+
+    await setLanguage("zh-CN");
+    rerender(renderRow(winElastic, { view }));
+    expect(container.querySelector("[data-elastic-hint]")).toHaveTextContent(
+      zhCN.localModels.elasticMemoryHint,
+    );
+    expect(
+      screen.queryByText(zhCN.localModels.statusNotEnoughMemory),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reconciles standby shortfall basis against primary pool and omits contradictory have_bytes when need <= free", () => {
+    const basisMismatchStandby = makeModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gib(15.1),
+          memory_kind: "unified",
+          need_bytes: gib(34.6),
+        },
+      },
+      fit: "unified",
+      fits_now: false,
+      id: "standby-basis:Q4",
+      memory_bytes: gib(34.6),
+      name: "Standby Basis",
+      pool: "unified",
+      state: "idle",
+    });
+    const unifiedView: LocalModelsView = {
+      ...makeView(basisMismatchStandby),
+      pools: [
+        {
+          external_holders: [],
+          holders: [],
+          id: "unified",
+          kind: "unified",
+          total_bytes: gib(18),
+          used_bytes: gib(8.6),
+        },
+      ],
+    };
+    const { container, rerender } = render(
+      renderRow(basisMismatchStandby, { expanded: true, view: unifiedView }),
+    );
+    expect(container.querySelector("[data-expanded-issue]")).toHaveTextContent(
+      "Downloaded and not running — needs 34.6 GB of memory (15.1 GB available at check, 9.4 GB model budget free). Free memory, then click Start.",
+    );
+
+    // Blocked idle model (`fits_now: false`) with needBytes <= freeBytes never renders "needs 8 GB, 9.4 GB available".
+    const noDeficitStandby = makeModel({
+      availability: { downloadable: true },
+      fit: "unified",
+      fits_now: false,
+      id: "standby-no-deficit:Q4",
+      memory_bytes: gib(8),
+      minimum_memory_bytes: gib(6),
+      name: "Standby No Deficit",
+      pool: "unified",
+      state: "idle",
+    });
+    rerender(
+      renderRow(noDeficitStandby, {
+        expanded: true,
+        view: {
+          ...unifiedView,
+          models: [{ model: noDeficitStandby, used_by: [] }],
+        },
+      }),
+    );
+    const noDeficitText =
+      container.querySelector("[data-expanded-issue]")?.textContent ?? "";
+    expect(noDeficitText).toContain("needs 6 GB of memory to start");
+    expect(noDeficitText).not.toContain("9.4 GB available");
+  });
+
+  it("shows PolyStrata engine badge and separates disk size from minimum runtime memory on locally imported rows", () => {
+    const importedPoly = makeModel({
+      download_bytes: gib(18.1),
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      engine_label: "PolyStrata 0.2.20 · Metal",
+      fit: "unified",
+      fits_now: true,
+      id: "local-qwen-35b:Q4_K_M",
+      local_import: {
+        missing: false,
+        primary_path: "/Users/alex/models/qwen-35b.gguf",
+        reference_mode: "external_readonly",
+        shard_count: 1,
+        source_label: "Local folder",
+        source_tool: "manual",
+        standby_on_restart: true,
+      },
+      memory_bytes: gib(13.1),
+      minimum_memory_bytes: gib(8.2),
+      name: "Qwen 35B",
+      pool: "unified",
+      state: "idle",
+      storage: {
+        dedicated_dir: false,
+        dir: "/Users/alex/models",
+        disk_bytes: gib(18.1),
+        files: [
+          {
+            path: "/Users/alex/models/qwen-35b.gguf",
+            present: true,
+            role: "weights",
+            shared: false,
+            size_bytes: gib(18.1),
+          },
+        ],
+        files_present: true,
+        primary_path: "/Users/alex/models/qwen-35b.gguf",
+      },
+    });
+    const view: LocalModelsView = {
+      ...makeView(importedPoly),
+      pools: [
+        {
+          external_holders: [],
+          holders: [],
+          id: "unified",
+          kind: "unified",
+          total_bytes: gib(18),
+          used_bytes: gib(8.6),
+        },
+      ],
+    };
+
+    const { container } = render(
+      renderRow(importedPoly, { expanded: true, view }),
+    );
+    const engineBadge = container.querySelector("[data-engine-badge]");
+    expect(engineBadge).toBeVisible();
+    expect(engineBadge).toHaveTextContent("PolyStrata");
+    expect(engineBadge).toHaveAttribute("title", "PolyStrata 0.2.20 · Metal");
+
+    const details = screen.getByRole("region", { name: "Qwen 35B details" });
+    expect(details).toHaveTextContent("8.2 GBMin. runtime memory");
+    expect(details).toHaveTextContent("Full speed 13.1 GB");
+    expect(details).toHaveTextContent("18.1 GBOn disk");
+    expect(
+      container.querySelector("[data-local-import-engine]"),
+    ).toHaveTextContent("PolyStrata 0.2.20 · Metal");
+  });
 });

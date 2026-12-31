@@ -21,6 +21,7 @@ import {
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ApiAddress, ModelFacts, modelIssue } from "./local-model-details";
+import { engineNameCopy } from "./local-model-engine";
 import { localImportMessages as im } from "./local-import.messages";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -32,10 +33,12 @@ import type {
 import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
 import { useSteadyModelDownload } from "./steady-download";
 import {
+  admissionTier,
   blockedReason,
   downloadPercent,
   downloadStopped,
   formatGigabytes,
+  isLocallyImportedModel,
   isStandbyNoRoomModel,
   memoryReclaimable,
   modelBaseName,
@@ -257,6 +260,7 @@ export function ModelRow({
         ? "downloading"
         : entry.status;
   const stopped = status === "failed" && downloadStopped(model);
+  const tier = admissionTier(view, model);
   const standbyNoRoom = status === "idle" && isStandbyNoRoomModel(model);
   const availabilityKind =
     status === "available"
@@ -276,10 +280,19 @@ export function ModelRow({
   const resumable = status === "idle" && agentsUse && !standbyNoRoom;
   const reclaimable =
     status === "unavailable" && memoryReclaimable(view, model);
+  const isLocalImport = isLocallyImportedModel(model);
+  const localImportEngineBadge = isLocalImport
+    ? engineNameCopy(model)
+    : undefined;
   const missingLocalImport = Boolean(
     model.local_import &&
     (model.local_import.missing || model.error?.code === "MODEL_FILES_MISSING"),
   );
+  const showElasticHint =
+    tier === "elastic" &&
+    (status === "idle" || status === "available") &&
+    !standbyNoRoom &&
+    !missingLocalImport;
   const localImportSourceCue = model.local_import
     ? model.local_import.source_label
       ? t(im.sourceLocalPrefix, { source: model.local_import.source_label })
@@ -438,6 +451,7 @@ export function ModelRow({
           expanded,
         ),
       )}
+      data-admission-tier={tier}
       data-availability={availabilityKind}
       data-featured={featured || undefined}
       data-issue={issue?.tone}
@@ -463,6 +477,15 @@ export function ModelRow({
               <span className="truncate text-sm font-medium text-foreground">
                 {displayName}
               </span>
+              {localImportEngineBadge ? (
+                <span
+                  className="inline-flex shrink-0 items-center rounded-md bg-muted/80 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                  data-engine-badge={model.engine ?? localImportEngineBadge}
+                  title={model.engine_label ?? localImportEngineBadge}
+                >
+                  {localImportEngineBadge}
+                </span>
+              ) : null}
             </span>
             {status === "downloading" ? (
               <RowStatusLine
@@ -476,11 +499,23 @@ export function ModelRow({
                 status={status}
                 tag={tag}
               />
-            ) : sourceSubtitle ? (
-              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                {sourceSubtitle}
-              </span>
-            ) : null}
+            ) : (
+              <>
+                {sourceSubtitle ? (
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {sourceSubtitle}
+                  </span>
+                ) : null}
+                {showElasticHint && !expanded ? (
+                  <span
+                    className="mt-0.5 block text-xs text-muted-foreground"
+                    data-elastic-hint=""
+                  >
+                    {t(m.elasticMemoryHint)}
+                  </span>
+                ) : null}
+              </>
+            )}
           </span>
         </button>
         {!(expanded && issue) && issue ? (

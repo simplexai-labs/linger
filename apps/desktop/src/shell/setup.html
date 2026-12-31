@@ -2504,6 +2504,9 @@
       .m-why[data-tone="err"] {
         color: var(--error);
       }
+      .m-why[data-tone="hint"] {
+        color: var(--muted);
+      }
       .m-specs {
         display: grid;
         grid-template-columns: repeat(2, 1fr);
@@ -2920,6 +2923,13 @@
         margin-top: 8px;
         font-size: 12px;
         color: #a35a3a;
+      }
+      .mrow .elastic-hint {
+        grid-column: 3 / 5;
+        margin-top: 6px;
+        font-size: 11.5px;
+        line-height: 16px;
+        color: var(--muted);
       }
 
       /* Grouped fields (BYOK, the sign-in details) */
@@ -7974,6 +7984,11 @@
           list.find(
             (option) => option.library === models.model?.library && option.fits,
           ) ??
+          list.find(
+            (option) =>
+              option.recommended && option.fits && !option.elasticDegraded,
+          ) ??
+          list.find((option) => option.fits && !option.elasticDegraded) ??
           list.find((option) => option.recommended && option.fits) ??
           list.find((option) => option.fits) ??
           list.find((option) => option.library === models.model?.library) ??
@@ -8176,7 +8191,9 @@
                         })
                       : t("needsFreeMemory"),
                   ]
-                : ["err", ""];
+                : option?.fits && option.elasticDegraded
+                  ? ["hint", t("elasticMemoryHint")]
+                  : ["err", ""];
         why.dataset.tone = whyLine[0];
         setText($("local-model-why"), whyLine[1]);
         why.hidden = !whyLine[1];
@@ -8353,11 +8370,21 @@
             1,
             ...options.filter((o) => o.fits).map((o) => o.decodeTokS ?? 0),
           );
-          // The catalog's per-tier pick leads the builds that fit while the
-          // recommended one stays the default choice.
+          // Full-speed builds lead elastic-memory builds while preserving
+          // the catalog's per-tier presentation pick within each tier.
           const ordered = [
-            ...options.filter((o) => o.fits && o.bestForTier),
-            ...options.filter((o) => o.fits && !o.bestForTier),
+            ...options.filter(
+              (o) => o.fits && !o.elasticDegraded && o.bestForTier,
+            ),
+            ...options.filter(
+              (o) => o.fits && !o.elasticDegraded && !o.bestForTier,
+            ),
+            ...options.filter(
+              (o) => o.fits && o.elasticDegraded && o.bestForTier,
+            ),
+            ...options.filter(
+              (o) => o.fits && o.elasticDegraded && !o.bestForTier,
+            ),
             ...options.filter((o) => !o.fits),
           ];
           const renderRow = (option) => {
@@ -8426,13 +8453,21 @@
                         speedText(option),
                       )
                     : ""
-                }</span>`
+                }</span>${
+                  option.elasticDegraded
+                    ? `<span class="elastic-hint">${esc(t("elasticMemoryHint"))}</span>`
+                    : ""
+                }`
               : `<span class="needs">${esc(needsText(option, total, gpuTotal))}</span>`;
             const rowTitle =
               option.displayName || displayModelName(option, showEngine);
             return `<button type="button" class="mrow" role="radio"
                 data-library="${esc(option.library)}"
-                data-rec="${isBest ? "true" : "false"}"
+                data-rec="${isBest ? "true" : "false"}"${
+                  option.fits && option.elasticDegraded
+                    ? ' data-elastic="true"'
+                    : ""
+                }
                 aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(rowTitle)}</span><span class="tg">${esc(subText)}</span></span><span class="chips">${chips}</span>${lower}</button>`;
           };
           const useGroups = ordered.some((o) => Boolean(o.groupId));
@@ -9749,7 +9784,7 @@
                 if (option.library === pickedModel) return option.library;
                 return models.models?.length &&
                   option.fits &&
-                  !option.recommended
+                  (!option.recommended || option.elasticDegraded)
                   ? option.library
                   : undefined;
               })()
