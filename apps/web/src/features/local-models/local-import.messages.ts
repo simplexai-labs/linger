@@ -36,6 +36,8 @@ export const localImportMessages = defineMessages("localModelImport", {
   // Empty state.
   noDiscoveredTitle: "No models found yet",
   noDiscoveredBody: "Choose a model file or folder below.",
+  noDiscoveredRemoteBody:
+    "No models were detected in Ollama, LM Studio, Hugging Face, or ModelScope folders on this computer. Open Linger Desktop on that computer to browse other folders.",
 
   // Unimportable reasons.
   unimportableIncompleteShards: "Incomplete split shards",
@@ -49,6 +51,7 @@ export const localImportMessages = defineMessages("localModelImport", {
 
   // Saved custom roots & pickers.
   removeFolderAria: "Remove saved folder {path}",
+  folderMissingSuffix: "{path} (not found)",
   chooseFileAction: "Choose .gguf file…",
   pickerFailed:
     "Couldn't open the native file picker. Check desktop permissions and try again.",

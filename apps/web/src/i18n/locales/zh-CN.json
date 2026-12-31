@@ -1861,7 +1861,12 @@
     "tabFromComputer": "从这台电脑",
     "doneAction": "完成",
     "sizeLabel": "大小",
-    "actionCancel": "取消"
+    "actionCancel": "取消",
+    "searchRateLimited": "搜索请求过于频繁，请稍后再试，或直接粘贴模型链接。",
+    "actionAdded": "已添加",
+    "actionDownloadingInProgress": "下载中",
+    "statusAlreadyAdded": "已添加到这台电脑",
+    "statusDownloading": "正在这台电脑上下载"
   },
   "runtimeStatus": {
     "stateCanceled": "已取消",
@@ -5149,6 +5154,8 @@
     "actionAdding": "正在添加",
     "badgeAdded": "已添加",
     "filesStayNote": "文件保留在原位置，不会拷贝或删除。",
-    "missingFilesOfTotal": "缺少 {missing} / {total} 个文件"
+    "missingFilesOfTotal": "缺少 {missing} / {total} 个文件",
+    "noDiscoveredRemoteBody": "这台电脑的 Ollama、LM Studio、Hugging Face 或 ModelScope 目录中暂未发现模型。请在该电脑上打开 Linger 桌面端以浏览其他文件夹。",
+    "folderMissingSuffix": "{path}（未找到）"
   }
 }

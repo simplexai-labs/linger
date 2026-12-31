@@ -8,6 +8,7 @@ import { settingsCardClassName } from "@/features/settings/settings-ui";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import type { ExistingCustomModelState } from "./add-model-probe";
 import {
   cleanRepoDisplayName,
   evaluateProbedVariant,
@@ -26,6 +27,7 @@ import { formatGigabytes } from "./local-models-rules";
 
 export interface ProbeGuardrailCardProps {
   readonly downloading: boolean;
+  readonly existingState?: ExistingCustomModelState;
   readonly host: HostMemoryProfile;
   readonly onCancel?: () => void;
   readonly onDownload: () => void;
@@ -42,6 +44,7 @@ export interface ProbeGuardrailCardProps {
  */
 export function ProbeGuardrailCard({
   downloading,
+  existingState,
   host,
   onCancel,
   onDownload,
@@ -80,7 +83,17 @@ export function ProbeGuardrailCard({
     readonly text: string;
     readonly tone: "danger" | "success" | "warning";
   };
-  if (verdict.verdict === "blocked") {
+  if (existingState) {
+    fitLine = {
+      ok: existingState === "installed",
+      text: t(
+        existingState === "downloading"
+          ? cm.statusDownloading
+          : cm.statusAlreadyAdded,
+      ),
+      tone: "success",
+    };
+  } else if (verdict.verdict === "blocked") {
     fitLine = {
       text:
         verdict.blockReason === "disk"
@@ -105,7 +118,14 @@ export function ProbeGuardrailCard({
 
   let buttonLabel: string;
   let buttonTone: "primary" | "subtle";
-  if (verdict.verdict === "blocked") {
+  if (existingState) {
+    buttonTone = "subtle";
+    buttonLabel = t(
+      existingState === "downloading"
+        ? cm.actionDownloadingInProgress
+        : cm.actionAdded,
+    );
+  } else if (verdict.verdict === "blocked") {
     buttonTone = "subtle";
     buttonLabel =
       verdict.blockReason === "disk"
@@ -249,7 +269,7 @@ export function ProbeGuardrailCard({
           </div>
         ) : null}
 
-        <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3">
           <p
             className={cn(
               "inline-flex items-center gap-1.5 text-xs font-medium",
@@ -265,7 +285,7 @@ export function ProbeGuardrailCard({
             <span>{fitLine.text}</span>
           </p>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {onCancel ? (
               <Button
                 disabled={downloading}
@@ -277,7 +297,9 @@ export function ProbeGuardrailCard({
               </Button>
             ) : null}
             <Button
-              disabled={!verdict.canDownload || downloading}
+              disabled={
+                Boolean(existingState) || !verdict.canDownload || downloading
+              }
               loading={downloading}
               onClick={onDownload}
               size="compact"

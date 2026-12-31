@@ -102,6 +102,7 @@ export function ImportLocalModelPanel({
     onImportedCountChange?.(importedIds.size + directImportedCount);
   }, [directImportedCount, importedIds.size, onImportedCountChange]);
   const [importingKey, setImportingKey] = useState<string | null>(null);
+  const [pickerBusy, setPickerBusy] = useState(false);
 
   const mountedRef = useRef(true);
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -233,10 +234,12 @@ export function ImportLocalModelPanel({
   });
 
   async function handlePickDirectory() {
-    if (!desktopPicker?.pickDirectory) return;
+    if (!desktopPicker?.pickDirectory || pickerBusy) return;
     setActionError(null);
+    setPickerBusy(true);
     try {
       const picked = await desktopPicker.pickDirectory();
+      if (!mountedRef.current) return;
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
           setActionError(t(im.pickerFailed));
@@ -245,15 +248,23 @@ export function ImportLocalModelPanel({
       }
       rootsMutation.mutate({ op: "add", path: picked.path });
     } catch {
-      setActionError(t(im.pickerFailed));
+      if (mountedRef.current) {
+        setActionError(t(im.pickerFailed));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPickerBusy(false);
+      }
     }
   }
 
   async function handlePickModelFile() {
-    if (!desktopPicker?.pickModelFile) return;
+    if (!desktopPicker?.pickModelFile || pickerBusy) return;
     setActionError(null);
+    setPickerBusy(true);
     try {
       const picked = await desktopPicker.pickModelFile();
+      if (!mountedRef.current) return;
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
           setActionError(t(im.pickerFailed));
@@ -265,11 +276,21 @@ export function ImportLocalModelPanel({
         sourceTool: "manual",
       });
     } catch {
-      setActionError(t(im.pickerFailed));
+      if (mountedRef.current) {
+        setActionError(t(im.pickerFailed));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPickerBusy(false);
+      }
     }
   }
 
-  const busy = importMutation.isPending || rootsMutation.isPending;
+  const busy =
+    importMutation.isPending || rootsMutation.isPending || pickerBusy;
+  const hasDesktopPicker = Boolean(
+    desktopPicker?.pickModelFile || desktopPicker?.pickDirectory,
+  );
   const candidates = discovery?.candidates ?? [];
 
   return (
@@ -324,14 +345,20 @@ export function ImportLocalModelPanel({
             </div>
 
             {candidates.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center">
-                <p className="text-sm font-medium text-foreground">
-                  {t(im.noDiscoveredTitle)}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {t(im.noDiscoveredBody)}
-                </p>
-              </div>
+              discovery !== null || (!scanError && !actionError) ? (
+                <div className="rounded-2xl border border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center">
+                  <p className="text-sm font-medium text-foreground">
+                    {t(im.noDiscoveredTitle)}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t(
+                      hasDesktopPicker
+                        ? im.noDiscoveredBody
+                        : im.noDiscoveredRemoteBody,
+                    )}
+                  </p>
+                </div>
+              ) : null
             ) : (
               <div className="max-h-72 divide-y divide-border/50 overflow-y-auto rounded-2xl border border-border/60 bg-card">
                 {candidates.map((candidate) => {
@@ -425,11 +452,18 @@ export function ImportLocalModelPanel({
                 !root.exists && "border-app-warning/40 text-app-warning",
               )}
               key={root.canonical_key}
-              title={root.path}
+              title={
+                root.exists
+                  ? root.path
+                  : t(im.folderMissingSuffix, { path: root.path })
+              }
             >
               <Icon
-                className="shrink-0 text-muted-foreground"
-                icon={Folder01Icon}
+                className={cn(
+                  "shrink-0",
+                  root.exists ? "text-muted-foreground" : "text-app-warning",
+                )}
+                icon={root.exists ? Folder01Icon : Alert02Icon}
                 size={14}
               />
               <span className="max-w-48 truncate">
@@ -439,7 +473,7 @@ export function ImportLocalModelPanel({
                 aria-label={t(im.removeFolderAria, { path: root.path })}
                 className="grid size-4 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
                 data-voice-risk="never"
-                disabled={busy}
+                disabled={scanning || busy}
                 onClick={() =>
                   rootsMutation.mutate({ op: "remove", path: root.path })
                 }

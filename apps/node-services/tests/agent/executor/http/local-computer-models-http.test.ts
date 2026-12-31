@@ -13,6 +13,7 @@ import {
 } from "../../../../src/agent/runner-gateway/local-computer-management.js";
 import {
   LocalModelsActionTimeoutError,
+  LocalModelsCustomError,
   LocalModelsCustomUnsupportedError,
   type LocalModelActionAck,
   type LocalModelActionCommand,
@@ -472,5 +473,54 @@ describe("Agent Management local-models action route", () => {
       }),
     });
     expect(badProbeFile.status).toBe(400);
+
+    // Control characters, Windows drive prefixes, and overlong queries/tokens are rejected at HTTP boundary.
+    for (const [route, payload] of [
+      [`${base}/search`, { query: "a".repeat(257) }],
+      [`${base}/search`, { query: "qwen", token: "x".repeat(4097) }],
+      [`${base}/probe`, { target: "bartowski/Qwen\x00" }],
+      [
+        `${base}/probe`,
+        { target: "bartowski/Qwen", file_name: "C:/evil.gguf" },
+      ],
+      [`${base}/probe`, { target: "bartowski/Qwen", token: "t".repeat(4097) }],
+      [
+        `${base}/download`,
+        {
+          request_id: "req-bad-ctrl",
+          expires_at: expiresAt,
+          custom_download: {
+            hub: "huggingface",
+            repo_id: "bartowski/Qwen",
+            variant_id: "Q4\nK_M",
+          },
+        },
+      ],
+    ] as const) {
+      const res = await app.request(route, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // LOCAL_MODELS_CUSTOM_EXPIRED maps to HTTP 503.
+    probeCustomLocalModel.mockRejectedValueOnce(
+      new LocalModelsCustomError(
+        "LOCAL_MODELS_CUSTOM_EXPIRED",
+        "expired",
+        true,
+      ),
+    );
+    const expiredRes = await app.request(`${base}/probe`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ target: "bartowski/Qwen" }),
+    });
+    expect(expiredRes.status).toBe(503);
+    expect(await expiredRes.json()).toMatchObject({
+      code: "LOCAL_MODELS_CUSTOM_EXPIRED",
+    });
   });
 });

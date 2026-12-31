@@ -26,6 +26,7 @@ import { AddModelSearchResults } from "./add-model-search-results";
 import { customModelsMessages as cm } from "./custom-models.messages";
 import type { CustomModelHub } from "./custom-models-queries";
 import { ImportLocalModelPanel } from "./import-local-model-modal";
+import { localImportMessages as im } from "./local-import.messages";
 import type { LocalModelsView } from "./local-models-queries";
 import { ProbeGuardrailCard } from "./probe-guardrail-card";
 import { useAddModelFlow } from "./use-add-model-flow";
@@ -94,10 +95,20 @@ export function AddModelModal({
     tab === "download" &&
     (flow.inspection.kind === "ready" || flow.inspection.kind === "gated");
 
+  function handleTabChange(nextTab: AddModelTab) {
+    setTokenPromptTarget(null);
+    setTab(nextTab);
+  }
+
+  function handleReturnToSearch() {
+    setTokenPromptTarget(null);
+    flow.returnToSearch();
+  }
+
   const backToSearchButton = flow.canReturnToSearch ? (
     <button
       className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-      onClick={flow.returnToSearch}
+      onClick={handleReturnToSearch}
       type="button"
     >
       <Icon icon={ArrowLeft01Icon} size={14} />
@@ -143,14 +154,14 @@ export function AddModelModal({
               },
             ]}
             label={t(cm.addTabsLabel)}
-            onChange={setTab}
+            onChange={handleTabChange}
             value={tab}
           />
         ) : null}
 
         {tab === "local" && canImportLocal ? (
           offline ? (
-            <FormFeedback tone="info">{t(cm.offlineNotice)}</FormFeedback>
+            <FormFeedback tone="info">{t(im.errorOffline)}</FormFeedback>
           ) : (
             <ImportLocalModelPanel
               computerId={view.computer.computer_id}
@@ -181,9 +192,10 @@ export function AddModelModal({
                   className={cn(fieldControlClassName, "h-10 pl-9 pr-9")}
                   data-autofocus=""
                   disabled={offline || flow.searchUnsupported}
-                  onChange={(event) =>
-                    flow.handleInputChange(event.target.value)
-                  }
+                  onChange={(event) => {
+                    setTokenPromptTarget(null);
+                    flow.handleInputChange(event.target.value);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && isImeComposition(event)) {
                       event.preventDefault();
@@ -200,7 +212,10 @@ export function AddModelModal({
                   <button
                     aria-label={t(cm.clearInput)}
                     className="absolute right-2 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-                    onClick={flow.clearInput}
+                    onClick={() => {
+                      setTokenPromptTarget(null);
+                      flow.clearInput();
+                    }}
                     type="button"
                   >
                     <Icon icon={Cancel01Icon} size={14} />
@@ -384,9 +399,10 @@ export function AddModelModal({
                     {backToSearchButton}
                     <ProbeGuardrailCard
                       downloading={flow.downloading}
+                      existingState={flow.readyExistingState}
                       host={flow.probeHost}
                       onCancel={
-                        flow.canReturnToSearch ? flow.returnToSearch : onClose
+                        flow.canReturnToSearch ? handleReturnToSearch : onClose
                       }
                       onDownload={flow.startReadyDownload}
                       onSelectVariant={flow.selectVariant}
@@ -399,12 +415,14 @@ export function AddModelModal({
                 ) : (
                   <AddModelSearchResults
                     activeDownloadRepoId={flow.activeDownloadRepoId}
+                    downloading={flow.downloading}
                     isError={flow.searchError}
                     isPending={flow.searchPending}
                     onDownload={flow.handleSearchItemDownload}
                     probingRepoKey={flow.probingRepoKey}
                     queryText={flow.searchQueryText}
                     results={flow.rankedResults}
+                    warningKind={flow.searchWarningKind}
                   />
                 )}
               </>

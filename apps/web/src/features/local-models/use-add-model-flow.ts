@@ -7,8 +7,10 @@ import { useT } from "@/i18n/use-translation";
 
 import {
   executeCustomModelProbe,
+  findExistingCustomModelState,
   repoProbeKey,
   type AddModelInspectionState,
+  type ExistingCustomModelState,
   type RunCustomModelProbeOptions,
   type ScopedGatedToken,
 } from "./add-model-probe";
@@ -27,14 +29,46 @@ import {
   type CustomModelQuantVariant,
   type CustomModelSearchResultItem,
 } from "./custom-models-queries";
+import { actionErrorCopy } from "./local-models-copy";
 import {
   localModelsQueryKey,
   type LocalModelsView,
 } from "./local-models-queries";
 
 const SEARCH_DEBOUNCE_MS = 260;
+const MAX_SEARCH_QUERY_CHARS = 256;
 
-export type { AddModelInspectionState } from "./add-model-probe";
+const STRUCTURED_DOWNLOAD_ERROR_CODES = new Set([
+  "LOCAL_COMPUTER_OFFLINE",
+  "LOCAL_MODEL_ACTION_FORBIDDEN",
+  "LOCAL_MODEL_ACTION_UNCONFIRMED",
+  "LOCAL_MODEL_CORRUPT_WEIGHTS",
+  "LOCAL_MODEL_DRIVER_UPDATE_REQUIRED",
+  "LOCAL_MODEL_GPU_UNSUPPORTED",
+  "LOCAL_MODEL_HUB_AUTH_REQUIRED",
+  "LOCAL_MODEL_HUB_FORBIDDEN",
+  "LOCAL_MODEL_HUB_FORMAT_UNSUPPORTED",
+  "LOCAL_MODEL_HUB_REPO_NOT_FOUND",
+  "LOCAL_MODEL_HUB_UNREACHABLE",
+  "LOCAL_MODEL_INVALID_STATE",
+  "LOCAL_MODEL_JOB_RUNNING",
+  "LOCAL_MODEL_MEMORY_INSUFFICIENT",
+  "LOCAL_MODEL_NO_ROOM",
+  "LOCAL_MODEL_PLATFORM_UNSUPPORTED",
+  "LOCAL_MODEL_RUNTIME_DEPENDENCY_MISSING",
+  "LOCAL_MODEL_UNKNOWN",
+  "LOCAL_MODEL_UNSUPPORTED_ARCHITECTURE",
+  "LOCAL_MODELS_SERVICE_UNAVAILABLE",
+  "LOCAL_MODELS_UNAVAILABLE",
+  "MODEL_BUSY",
+]);
+
+export type AddModelSearchWarningKind = "degraded" | "rate_limited";
+
+export type {
+  AddModelInspectionState,
+  ExistingCustomModelState,
+} from "./add-model-probe";
 
 export interface UseAddModelFlowInput {
   /** Whether the Download tab is currently active; false cancels probes and skips auto-close. */
@@ -96,15 +130,18 @@ export function useAddModelFlow({
   }
 
   useEffect(() => {
-    if (active) return;
+    if (active && !offline) return;
     cancelActiveProbe();
     setProbingRepoKey(null);
+    if (!active) {
+      setDownloadError(null);
+    }
     setInspection((current) =>
       current.kind === "probing" || current.kind === "rescuing"
         ? { kind: "idle" }
         : current,
     );
-  }, [active]);
+  }, [active, offline]);
 
   useEffect(() => {
     const timer = window.setTimeout(
@@ -137,11 +174,14 @@ export function useAddModelFlow({
     [debouncedState.value],
   );
 
-  const searchQueryText =
+  const rawSearchQuery =
     debouncedParsed.mode === "search" ||
     (debouncedParsed.mode === "repo" && !debouncedParsed.fromUrl)
       ? debouncedParsed.query
       : "";
+  const searchQueryText = Array.from(rawSearchQuery)
+    .slice(0, MAX_SEARCH_QUERY_CHARS)
+    .join("");
   const showSearchList =
     inspection.kind === "idle" &&
     !(parsedInput.mode === "repo" && parsedInput.fromUrl);
@@ -173,6 +213,16 @@ export function useAddModelFlow({
     [searchQuery.data?.results],
   );
 
+  const searchWarningKind: AddModelSearchWarningKind | undefined =
+    useMemo(() => {
+      if (rankedResults.length > 0) return undefined;
+      const warnings = searchQuery.data?.warnings ?? [];
+      if (warnings.length === 0) return undefined;
+      return warnings.some((warning) => warning.code === "RATE_LIMITED")
+        ? "rate_limited"
+        : "degraded";
+    }, [rankedResults.length, searchQuery.data?.warnings]);
+
   const downloadMutation = useMutation({
     mutationFn: (input: {
       acceptedRisk: boolean;
@@ -197,12 +247,20 @@ export function useAddModelFlow({
         setUnsupported(true);
         return;
       }
-      setDownloadError(
-        error instanceof TeamHubError &&
-          error.code === "LOCAL_MODEL_DISK_INSUFFICIENT"
-          ? t(cm.blockedDiskHintSimple)
-          : t(cm.downloadFailed),
-      );
+      if (error instanceof TeamHubError) {
+        if (error.code === "LOCAL_MODEL_DISK_INSUFFICIENT") {
+          setDownloadError(t(cm.blockedDiskHintSimple));
+          return;
+        }
+        if (STRUCTURED_DOWNLOAD_ERROR_CODES.has(error.code)) {
+          const detail = error.details?.find(
+            (entry) => entry.field === "detail",
+          )?.reason;
+          setDownloadError(actionErrorCopy(error.code, t, detail));
+          return;
+        }
+      }
+      setDownloadError(t(cm.downloadFailed));
     },
     onMutate: () => setDownloadError(null),
     onSuccess: () => {
@@ -303,6 +361,7 @@ export function useAddModelFlow({
     void runProbe({
       fileName: debouncedParsed.fileName,
       hub: debouncedParsed.hub,
+      revision: debouncedParsed.revision,
       target: debouncedParsed.fromUrl
         ? debouncedParsed.query
         : debouncedParsed.repoId,
@@ -368,6 +427,7 @@ export function useAddModelFlow({
   }
 
   function handleSearchItemDownload(item: CustomModelSearchResultItem) {
+    if (downloadMutation.isPending) return;
     const repoKey = `${item.hub}:${item.repo_id}`;
     void runProbe({
       autoDownloadIfGood: true,
@@ -396,8 +456,9 @@ export function useAddModelFlow({
       void runProbe({
         fileName: parsedInput.fileName,
         hub: matchedGatedToken ? matchedGatedToken.hub : parsedInput.hub,
+        revision: parsedInput.revision,
         target,
-        tokenValue: matchedGatedToken?.token,
+        tokenValue: matchedGatedToken?.token.trim(),
       });
     } else {
       setDebouncedState((current) => ({
@@ -409,17 +470,20 @@ export function useAddModelFlow({
 
   function handleGatedSubmit(event: FormEvent) {
     event.preventDefault();
-    if (inspection.kind !== "gated" || !gatedToken?.token.trim()) return;
+    const trimmedToken = gatedToken?.token.trim();
+    if (inspection.kind !== "gated" || !trimmedToken) return;
     if (
-      gatedToken.hub !== inspection.hub ||
+      gatedToken?.hub !== inspection.hub ||
       gatedToken.target !== inspection.target
     ) {
       return;
     }
     void runProbe({
+      fileName: inspection.fileName,
       hub: inspection.hub,
+      revision: inspection.revision,
       target: inspection.target,
-      tokenValue: gatedToken.token,
+      tokenValue: trimmedToken,
     });
   }
 
@@ -487,8 +551,23 @@ export function useAddModelFlow({
         })
       : undefined;
 
+  const readyExistingState: ExistingCustomModelState | undefined =
+    inspection.kind === "ready" && readySelectedVariant
+      ? findExistingCustomModelState(
+          view,
+          readySelectedVariant,
+          inspection.probe.repo,
+        )
+      : undefined;
+
   function startReadyDownload() {
-    if (inspection.kind !== "ready" || !readySelectedVariant || !readyVerdict) {
+    if (
+      downloadMutation.isPending ||
+      inspection.kind !== "ready" ||
+      !readySelectedVariant ||
+      !readyVerdict ||
+      readyExistingState
+    ) {
       return;
     }
     const repo = inspection.probe.repo;
@@ -524,6 +603,7 @@ export function useAddModelFlow({
     probingRepoKey,
     rankedResults,
     rawInput,
+    readyExistingState,
     readySelectedVariant,
     readyVerdict,
     returnToSearch,
@@ -531,6 +611,7 @@ export function useAddModelFlow({
     searchPending: searchQuery.isPending,
     searchQueryText,
     searchUnsupported,
+    searchWarningKind,
     selectVariant,
     startReadyDownload,
     toggleGatedTokenVisible,

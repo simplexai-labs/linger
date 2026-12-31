@@ -1385,6 +1385,98 @@ func TestValidCustomDownloadAndProbeRejectPathTraversal(t *testing.T) {
 	}
 }
 
+func TestValidCustomSearchRequestCountsRunesForUnicodeQueries(t *testing.T) {
+	ok256 := strings.Repeat("\u6a21", 256)
+	if !validCustomSearchRequest(httpapi.LocalModelCustomSearchRequest{Query: &ok256}) {
+		t.Fatal("expected 256-rune multi-byte query to be accepted")
+	}
+	tooLong257 := strings.Repeat("\u6a21", 257)
+	if validCustomSearchRequest(httpapi.LocalModelCustomSearchRequest{Query: &tooLong257}) {
+		t.Fatal("expected 257-rune multi-byte query to be rejected")
+	}
+}
+
+func TestCustomDownloadRefusalCodesAndAccessControl(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, tc := range []struct {
+		refusalCode string
+		wantCode    string
+		wantStatus  int
+	}{
+		{"UNSUPPORTED_ARCHITECTURE", string(httpapi.LocalModelsErrorCodeLOCALMODELUNSUPPORTEDARCHITECTURE), http.StatusConflict},
+		{"JOB_RUNNING", string(httpapi.LocalModelsErrorCodeLOCALMODELJOBRUNNING), http.StatusConflict},
+		{"INVALID_STATE", string(httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE), http.StatusConflict},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("request_id", "req_refusal")
+		a.writeMappedLocalModelRefusal(c, "computer_1", "custom_download", &roomagent.LocalModelActionRefusal{
+			Code:   tc.refusalCode,
+			Detail: "already installed",
+		})
+		if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+			t.Fatalf("%s: status=%d body=%s", tc.refusalCode, rec.Code, rec.Body.String())
+		}
+	}
+
+	now := time.Now().UTC()
+	seen := now.Add(-5 * time.Second)
+	for _, tc := range []struct {
+		name       string
+		status     string
+		actorID    string
+		wantStatus int
+		wantCode   string
+	}{
+		{"non_owner", "online", "actor_member", http.StatusForbidden, string(httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN)},
+		{"offline", "offline", "actor_owner", http.StatusServiceUnavailable, string(httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			appWithReader := &App{
+				logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				localModelRuntimeReader: &fakeLocalModelRuntimeReader{
+					computer: agentruntimestate.LocalComputer{
+						ComputerID:  "comp_1",
+						DisplayName: "Studio",
+						Status:      tc.status,
+						LastSeenAt:  &seen,
+						Owner:       agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+					},
+				},
+				localComputers: &fakeLocalImportComputerManager{},
+			}
+			for _, endpoint := range []struct {
+				path    string
+				body    string
+				handler gin.HandlerFunc
+			}{
+				{"/custom/search", `{"query":"qwen"}`, appWithReader.searchLocalComputerCustomModels},
+				{"/custom/probe", `{"target":"bartowski/Qwen"}`, appWithReader.probeLocalComputerCustomModel},
+				{"/custom/download", `{"hub":"huggingface","repo_id":"bartowski/Qwen","variant_id":"Q4_K_M"}`, appWithReader.downloadLocalComputerCustomModel},
+			} {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Params = gin.Params{{Key: "tenantId", Value: "tenant_1"}, {Key: "computerId", Value: "comp_1"}}
+				c.Set("request_id", "req_acl")
+				c.Set(principalKey, principal{
+					Session: store.GetActiveSessionRow{
+						HumanTenantID: "tenant_1",
+						HumanActorID:  tc.actorID,
+					},
+				})
+				c.Request = httptest.NewRequest(http.MethodPost, "/v0/tenants/tenant_1/local-computers/comp_1/local-models"+endpoint.path,
+					strings.NewReader(endpoint.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				endpoint.handler(c)
+				if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+					t.Fatalf("%s %s: status=%d body=%s", tc.name, endpoint.path, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestLocalModelsEngineAutoUpdateSnapshotRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
