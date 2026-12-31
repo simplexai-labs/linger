@@ -7,6 +7,7 @@ import {
   type ContextRuntimeStatePort,
   type ExecutionResources,
   type LocalRun,
+  type LocalRunReplyStatus,
   type LocalRunTerminal,
   type MessageSteer,
 } from "../../../src/agent/executor/context-runtime-state.js";
@@ -213,8 +214,11 @@ export class TestContextRuntimeState implements ContextRuntimeStatePort {
   getLocalRun(runId: string): LocalRun | null {
     return structuredClone(this.state.runs.get(runId) ?? null);
   }
-  hasLocalRunReplied(_runId: string, _signal?: AbortSignal): boolean {
-    return false;
+  getLocalRunReplyStatus(
+    _runId: string,
+    _signal?: AbortSignal,
+  ): LocalRunReplyStatus {
+    return { replied: false };
   }
   private requireRun(runId: string): LocalRun {
     const r = this.state.runs.get(runId);
