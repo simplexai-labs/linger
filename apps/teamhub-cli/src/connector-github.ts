@@ -372,9 +372,21 @@ function githubIssue(raw: Json): Json {
     closedAt: raw.closed_at,
   });
 }
+function commentId(raw: Json): string {
+  const id = raw.id;
+  if (
+    (typeof id === "number" && Number.isSafeInteger(id) && id > 0) ||
+    (typeof id === "string" && /^[1-9]\d*$/u.test(id))
+  )
+    return String(id);
+  throw new CliError(
+    "incomplete_response",
+    "GitHub returned an invalid comment ID.",
+  );
+}
 function githubComment(raw: Json): Json {
   return optionalFields({
-    commentId: String(raw.id),
+    commentId: commentId(raw),
     author: login(raw.user),
     body: raw.body ?? "",
     url: raw.html_url,
@@ -386,11 +398,23 @@ function githubComment(raw: Json): Json {
 async function allPages(
   load: (page: number) => Promise<Json>,
   key: string,
+  identity: (row: Json) => string,
 ): Promise<{ rows: Json[]; complete: boolean }> {
   const result: Json[] = [];
+  const seen = new Set<string>();
   for (let page = 1; page <= maxPages; page++) {
     const found = rows(await load(page), key);
-    result.push(...found);
+    let overlap = false;
+    for (const row of found) {
+      const id = identity(row);
+      if (seen.has(id)) {
+        overlap = true;
+        continue;
+      }
+      seen.add(id);
+      result.push(row);
+    }
+    if (overlap) return { rows: result, complete: false };
     if (found.length < 100) return { rows: result, complete: true };
   }
   return { rows: result, complete: false };
@@ -450,7 +474,11 @@ async function executeGitHub(
       page,
       response_detail: "full",
     });
-    if (typeof raw.total_count !== "number")
+    if (
+      typeof raw.total_count !== "number" ||
+      !Number.isSafeInteger(raw.total_count) ||
+      raw.total_count < 0
+    )
       throw new CliError(
         "incomplete_response",
         "The search result is incomplete.",
@@ -513,6 +541,11 @@ async function executeGitHub(
   }
   const numbered = { ...where, issue_number: input.number };
   const issue = await runtime.call("GITHUB_GET_AN_ISSUE", numbered);
+  if (issue.number !== input.number)
+    throw new CliError(
+      "incomplete_response",
+      "GitHub returned a different issue number.",
+    );
   if (action === "comment") {
     const created = await runtime.call(
       "GITHUB_CREATE_AN_ISSUE_COMMENT",
@@ -539,16 +572,24 @@ async function executeGitHub(
         page,
       }),
     "comments",
+    commentId,
   );
   const item: Json = {
     ...githubIssue(issue),
     body: issue.body ?? "",
     comments: comments.rows.map(githubComment),
-    commentsComplete: comments.complete,
+    commentsComplete:
+      comments.complete &&
+      (issue.comments === undefined || issue.comments === comments.rows.length),
   };
   if (issue.pull_request) {
     const pullNumber = { ...where, pull_number: input.number };
     const pull = await runtime.call("GITHUB_GET_A_PULL_REQUEST", pullNumber);
+    if (pull.number !== undefined && pull.number !== input.number)
+      throw new CliError(
+        "incomplete_response",
+        "GitHub returned a different pull request.",
+      );
     const files = await allPages(
       (page) =>
         runtime.call("GITHUB_LIST_PULL_REQUESTS_FILES", {
@@ -557,6 +598,7 @@ async function executeGitHub(
           page,
         }),
       "details",
+      (file) => requiredString(file.filename, "file path"),
     );
     Object.assign(
       item,
@@ -577,7 +619,10 @@ async function executeGitHub(
             previousPath: file.previous_filename,
           }),
         ),
-        filesComplete: files.complete,
+        filesComplete:
+          files.complete &&
+          (pull.changed_files === undefined ||
+            pull.changed_files === files.rows.length),
       }),
     );
   }
@@ -589,8 +634,24 @@ function githubReadme(raw: Json): Json {
       "incomplete_response",
       "The README content is unavailable.",
     );
-  const content = Buffer.from(raw.content, "base64").toString("utf8");
-  const complete = content.length <= maxReadme;
+  const encoded = raw.content.replace(/\s/gu, "");
+  if (
+    /[^A-Za-z0-9+/=]/u.test(encoded) ||
+    encoded.length % 4 === 1 ||
+    (encoded.includes("=") &&
+      (encoded.length % 4 !== 0 ||
+        encoded.indexOf("=") < encoded.length - 2 ||
+        !encoded.endsWith("=")))
+  )
+    throw new CliError(
+      "incomplete_response",
+      "GitHub returned invalid README data.",
+    );
+  const bytes = Buffer.from(encoded, "base64");
+  const content = bytes.toString("utf8");
+  const complete =
+    content.length <= maxReadme &&
+    (raw.size === undefined || raw.size === bytes.length);
   return optionalFields({
     available: true,
     path: raw.path,

@@ -2621,6 +2621,127 @@ describe("GitHub commands", () => {
     repository_url: "https://api.github.com/repos/octo/api",
     pull_request: { url: "https://api.github.com/repos/octo/api/pulls/42" },
   };
+  it("refuses a different issue before reading related resources", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_GET_AN_ISSUE") return { ...issue, number: 43 };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+  });
+  it("does not mix another pull request into issue details", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return { number: 43 };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+  });
+  it("rejects missing comment identities instead of printing undefined", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ body: "Hello" }] };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+  });
+  it("marks missing comments on a short page as incomplete", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS") return { comments: [] };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.result.item.commentsComplete).toBe(false);
+  });
+  it("compares the changed file count with short listings", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return { changed_files: 5 };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.result.item.filesComplete).toBe(false);
+  });
+  it("stops at overlapping comment pages without counting duplicates", async () => {
+    const f = await fixture("github", (slug, args) => {
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return {
+          comments:
+            args.page === 1
+              ? Array.from({ length: 100 }, (_, i) => ({ id: i + 1 }))
+              : [{ id: 100 }],
+        };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.result.item.commentsComplete).toBe(false);
+    expect(result.result.item.comments).toHaveLength(100);
+  });
+  it("recognizes repeated files without folding case", async () => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_LIST_PULL_REQUESTS_FILES")
+        return {
+          details: [{ filename: "A" }, { filename: "a" }, { filename: "A" }],
+        };
+      if (slug === "GITHUB_GET_AN_ISSUE") return issue;
+      if (slug === "GITHUB_LIST_ISSUE_COMMENTS")
+        return { comments: [{ id: 7 }] };
+      if (slug === "GITHUB_GET_A_PULL_REQUEST") return {};
+      return { details: [] };
+    });
+    const result = await f.run(["github", "read", "octo/api#42"]);
+    expect(result.result.item.filesComplete).toBe(false);
+  });
+  it("rejects negative result totals before issuing a search cursor", async () => {
+    const f = await fixture("github", () => ({ total_count: -1, items: [] }));
+    const result = await f.run(["github", "search", "is:open"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+  });
+  it("marks a short README payload incomplete when bytes are missing", async () => {
+    const f = await fixture("github", (slug) =>
+      slug === "GITHUB_GET_A_REPOSITORY"
+        ? { full_name: "octo/api" }
+        : { encoding: "base64", size: 12, content: "YWJj" },
+    );
+    const result = await f.run(["github", "repo", "octo/api"]);
+    expect(result.result.repository.readme).toMatchObject({
+      text: "abc",
+      complete: false,
+    });
+  });
+  it("rejects corrupt README data instead of silently decoding a prefix", async () => {
+    const f = await fixture("github", (slug) =>
+      slug === "GITHUB_GET_A_REPOSITORY"
+        ? { full_name: "octo/api" }
+        : { encoding: "base64", content: "YWJj!!" },
+    );
+    const result = await f.run(["github", "repo", "octo/api"]);
+    expect(result.error.error.code).toBe("incomplete_response");
+  });
   it("reads a pull request with its comments and changed files", async () => {
     const f = await fixture("github", (slug, args) => {
       expect(args).toMatchObject({ owner: "octo", repo: "api" });
