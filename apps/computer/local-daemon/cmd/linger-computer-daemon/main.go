@@ -49,6 +49,12 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+const (
+	runtimeMonitorFullRefreshEveryTicks = 40 // 10 minutes
+	runtimeMonitorSteadyAuthEveryTicks  = 20 // 5 minutes
+	runtimeMonitorErrorRetryEveryTicks  = 4  // 1 minute
+)
+
 func main() {
 	closeInheritedFDs()
 	if len(os.Args) == 2 && os.Args[1] == "--acp-mcp-stdio" {
@@ -966,6 +972,10 @@ func run(args []string) (resultErr error) {
 	}()
 	monitorDone := make(chan error, 1)
 	go func() {
+		steadyAuth := make(map[string]int)
+		for _, kind := range provider.AllRuntimeTypes() {
+			steadyAuth[kind] = runtimeMonitorSteadyAuthEveryTicks
+		}
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
 			Initial:             rawDiscovered,
 			InitialPublished:    &discovered,
@@ -977,9 +987,10 @@ func run(args []string) (resultErr error) {
 				return shapeDiscovered(result, localPlugins.CurrentSnapshot())
 			},
 			RefreshInterval:             15 * time.Second,
-			FullRefreshEveryTicks:       4,
-			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
-			BeforePeriodicRefresh:       modelSource.RefreshAutomaticByokWindow,
+			FullRefreshEveryTicks:       runtimeMonitorFullRefreshEveryTicks,
+			ErrorRetryEveryTicks:        runtimeMonitorErrorRetryEveryTicks,
+			SteadyAuthRefreshEveryTicks: steadyAuth,
+			RefreshPiProfile:            modelSource.RefreshAutomaticByokWindow,
 			RefreshAllowed:              refreshAllowed,
 			FullRefreshAllowed: func() bool {
 				return localDaemon.ActiveOperationCount() == 0

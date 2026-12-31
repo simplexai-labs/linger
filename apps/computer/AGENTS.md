@@ -133,7 +133,9 @@
     BYOK retains explicit concurrency (1..32) for peers advertising
     `byok_concurrency`, saved credentials, supported reasoning efforts and
     manual context limits. Refresh automatic limits from the provider model
-    list off the user turn. Explicit limits and positive legacy pins win.
+    list every minute, deferring the lookup until the Computer is idle.
+    A changed limit triggers Pi discovery alone unless full discovery is
+    due. Explicit limits and positive legacy pins win.
     Match the full model ID and reuse metadata only for the same endpoint
     and credentials. Verify OpenAI Chat structured output only on save.
     Never infer an engine or probe private control paths based on an API URL.

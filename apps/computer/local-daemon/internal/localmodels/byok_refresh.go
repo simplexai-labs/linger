@@ -7,26 +7,26 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
-// RefreshAutomaticByokWindow lets the next idle discovery recover a missing
-// or stale automatic window without changing a manual or legacy pin.
-func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
+// RefreshAutomaticByokWindow reports whether Pi's profile changed after
+// refreshing the automatic context window. Manual and legacy pins are kept.
+func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) bool {
 	if m == nil || m.stateDir == "" || m.oneShot || ctx.Err() != nil {
-		return
+		return false
 	}
 	m.mu.Lock()
 	gen, closed := m.byokGeneration, m.closed
 	m.mu.Unlock()
 	overlay := ReadOverlay(m.stateDir)
 	if closed || overlay == nil || overlay.Mode != "byok" {
-		return
+		return false
 	}
 	creds, err := overlay.EndpointCredentials(m.stateDir)
 	if err != nil || creds == nil {
-		return
+		return false
 	}
 	endpoint, err := creds.probeEndpoint()
 	if err != nil || endpoint.ExplicitContextWindow {
-		return
+		return false
 	}
 
 	listCtx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
@@ -36,16 +36,16 @@ func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if window == 0 || m.closed || m.byokGeneration != gen || ctx.Err() != nil {
-		return
+		return false
 	}
 	// Merge into the latest saved credentials so a newly pinned window
 	// survives the network round trip.
 	updated, err := overlay.EndpointCredentials(m.stateDir)
 	if err != nil || !endpoint.matches(updated) || updated.ExplicitContextWindow || updated.ContextWindow == window {
-		return
+		return false
 	}
 	if now := ReadOverlay(m.stateDir); now == nil || now.Mode != "byok" || now.HostedEndpoint != overlay.HostedEndpoint {
-		return
+		return false
 	}
 	updated.ContextWindow = window
 	_, err = m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
@@ -59,5 +59,7 @@ func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
 	})
 	if err != nil {
 		slog.Warn("model_source.byok_metadata_refresh_failed", "error", err)
+		return false
 	}
+	return true
 }

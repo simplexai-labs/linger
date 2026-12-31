@@ -1029,6 +1029,8 @@ if [ "$1" = "--mode" ] && [ "$2" = "rpc" ]; then
     case "$line" in
     *linger-probe*)
       echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"model":{"provider":"localmodels-byok","id":"model"},"thinkingLevel":"high"}}' ;;
+    *linger-state*)
+      echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"localmodels-byok","id":"model"},"thinkingLevel":"high"}}' ;;
     *linger-models*)
       echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"model","name":"Fixture Model","reasoning":true,"contextWindow":128000}]}}' ;;
     esac
