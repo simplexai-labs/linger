@@ -888,7 +888,8 @@
   (`canTakeover: false`) for extension-connected everyday Chrome (`user_chrome`)
   without dropping the user's Chrome tab or holding `desktopLane`.
 - Privileged single-command execution (`internal/linger/localtools/privileged_exec.go`,
-  `privileged_exec_unix.go`, `privileged_exec_other.go`) adds
+  `privileged_exec_unix.go`, `privileged_exec_darwin.go`, `privileged_exec_linux.go`,
+  `privileged_exec_other.go`) adds
   `POST /privileged-exec` on `takeoverBridge`. It fails closed if `ComputerID`
   is unconfigured, verifies `computer_id` against `ManagerOptions.ComputerID`
   (`409 COMPUTER_MISMATCH`), checks the canonical SHA-256 digest binding
@@ -901,10 +902,15 @@
   `LC_ALL=C`, child stdin attached to `/dev/null`, and a private `0700`
   one-shot `SUDO_ASKPASS` FIFO helper so wrong-password retries are detected
   structurally without prose matching and `NOPASSWD` never exposes secret bytes
-  to the child. Both stdout and stderr pass through `byteSecretScrubber` across
-  chunk boundaries, password buffers are zeroed immediately after
-  delivery/cleanup, and `sudo -k` clears any ticket; non-Unix builds return
-  `outcome: "unsupported_platform"`.
+  to the child. On macOS, when the daemon runs inside the user's `Aqua` GUI
+  session (`launchctl managername == "Aqua"`), password-authenticated `sudo` is
+  dispatched into an ephemeral `user/<uid>` `Background` `launchd` job
+  (streaming stdout/stderr/exit through private `0600` FIFOs with bounded drain
+  and torn down via `launchctl bootout`) so macOS `pam_tid.so` returns
+  `PAM_IGNORE` and never pops a local Touch ID prompt on an unattended Mac. Both
+  stdout and stderr pass through `byteSecretScrubber` across chunk boundaries,
+  password buffers are zeroed immediately after delivery/cleanup, and `sudo -k`
+  clears any ticket; non-Unix builds return `outcome: "unsupported_platform"`.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

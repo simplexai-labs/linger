@@ -330,6 +330,10 @@ func (b *takeoverBridge) runPrivilegedExec(
 		}
 		defer askpass.Cleanup()
 
+		if b.shouldRunSudoInBackgroundSession(sudoBin) {
+			return b.runPrivilegedExecDarwinBackground(ctx, started, sudoBin, argv, cwd, askpass, stdoutScrubber, stderrScrubber)
+		}
+
 		sudoArgs := make([]string, 0, len(argv)+3)
 		sudoArgs = append(sudoArgs, "-k", "-A", "--")
 		sudoArgs = append(sudoArgs, argv...)
