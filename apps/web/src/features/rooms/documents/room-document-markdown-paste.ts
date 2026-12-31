@@ -27,9 +27,9 @@ const MARKDOWN_BLOCK_PATTERNS = [
 /** Inline Markdown that reads as literal punctuation when it is not parsed. */
 const MARKDOWN_INLINE_PATTERNS = [
   /!?\[[^\]\n]{0,200}\]\([^()\s]{1,999}\)/,
-  /(?:^|[\s(])(\*\*|__)(?!\s)[^\n]{0,200}\S\1/,
-  /(?:^|[\s(])~~(?!\s)[^\n]{0,200}\S~~/,
-  /(?:^|[\s(])`(?!\s)[^`\n]{1,200}`/,
+  /(?:^|[\s\p{Ps}\p{Pi}:：])(\*\*|__)(?!\s)[^\n]{0,200}\S\1/u,
+  /(?:^|[\s\p{Ps}\p{Pi}:：])~~(?!\s)[^\n]{0,200}\S~~/u,
+  /(?:^|[\s\p{Ps}\p{Pi}:：])`(?!\s)[^`\n]{1,200}`/u,
 ];
 
 /** Editor modes whose source is Markdown rather than code to keep verbatim. */
