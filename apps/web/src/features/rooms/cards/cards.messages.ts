@@ -295,5 +295,47 @@ export const cardsMessages = defineMessages("cards", {
   receiptSkipped: "Skipped {title}",
   receiptCreated: "Created {name}",
   receiptFailed: "Failed {title}",
+  receiptTimedOut: "Timed out {title}",
   receiptUnknown: "Uncertain {title}",
+
+  // Zero-disk privileged command execution card.
+  labelPrivilegedExec: "Privileged command",
+  privilegedHighRisk: "High impact",
+  privilegedFrozenWithPassword: "Frozen command · Admin password",
+  privilegedFrozenNoPassword: "Frozen command · No password",
+  privilegedEnterPasswordAction: "Enter password & authorize",
+  privilegedConfirmAndRun: "Confirm & run",
+  privilegedAuthorizeAndRun: "Authorize & run",
+  privilegedBack: "Back",
+  privilegedCancel: "Cancel",
+  privilegedConfirmAgainHint: "Click again to confirm",
+  privilegedPasswordLabelMac: "macOS admin password",
+  privilegedPasswordLabelLinux: "Linux admin password",
+  privilegedPasswordPlaceholder: "Enter administrator password",
+  privilegedAttemptsLeft: "{count} left",
+  privilegedSecurityHintLeft: "Direct to local memory · zeroed immediately",
+  privilegedSecurityHintRight: "Clears on blur or expiry",
+  privilegedShowPassword: "Show password",
+  privilegedHidePassword: "Hide password",
+  privilegedExecutingBadge: "Running",
+  privilegedExecutingNote:
+    "Running on {host}. Password was zeroed from memory.",
+  privilegedSucceeded: "Succeeded · exit 0 · {duration}",
+  privilegedExecFailed: "Exited with code {code} · {duration}",
+  privilegedAuthLimitLocked: "Locked after {max} failed password attempts",
+  privilegedExecTimeout: "Timed out after {seconds}s and was terminated",
+  privilegedExecUnknown:
+    "Execution outcome uncertain — verify target computer before retrying.",
+  privilegedWrongPassword: "Incorrect password. {remaining} left.",
+  privilegedDaemonOffline:
+    "Target computer is offline. Confirm it is awake and try again.",
+  privilegedLocalDaemonRequired:
+    "Privileged execution requires a paired local computer.",
+  privilegedComputerMismatch:
+    "Connected computer does not match this request. Refresh and try again.",
+  privilegedDigestMismatch:
+    "Command digest changed. Refresh this chat before retrying.",
+  privilegedExpiredDestroyed: "Expired · authorization cleared",
+  privilegedOwnerOnly: "Only {name} can authorize this command.",
+  privilegedOutputLabel: "Command output",
 });

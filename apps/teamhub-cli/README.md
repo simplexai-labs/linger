@@ -42,6 +42,24 @@ lists the Agent's available Skills if a requested one is unavailable.
 teamhub task create --name 'Release deck' --requirement-file ./brief.md --skill pptx --skill artifact
 ```
 
+## Privileged execution
+
+When a task genuinely requires root or high-sensitivity OS execution on the Sponsor's paired macOS or Linux Computer, post a zero-disk `privileged_exec` decision card instead of asking for an administrator password in chat:
+
+```bash
+teamhub privileged request \
+  --title 'Configure Wi-Fi DNS' \
+  --purpose 'Point Wi-Fi DNS to internal resolvers.' \
+  --cwd /tmp \
+  --ttl 180 \
+  --timeout 60 \
+  -- /usr/sbin/networksetup -setdnsservers Wi-Fi 1.1.1.1 8.8.8.8
+```
+
+- Pass the exact command and arguments after `-- <argv...>`; TeamHub and the local daemon enforce V1 `shell:false` single-command policy (interpreters such as `sh`, `bash`, `python`, `node`, `osascript`, and Linger internal state paths are rejected authoritatively by TeamHub).
+- Options: `--no-password` for high-sensitivity click-only confirmation without `sudo`, `--cwd <dir>` (defaults to the current working directory), `--ttl <seconds>` (60–300, default 180), `--timeout <seconds>` (5–300, default 60), and `--thread <thread-id>` to target a Room Thread.
+- The command posts the frozen card and exits `0` immediately; end the turn and wait for the Sponsor to authorize or decline. Administrator passwords travel strictly in memory over the local daemon bridge and are never persisted or returned to the Agent.
+
 ## Errors
 
 A failure goes to stderr as `teamhub: <code>: <message>`, followed by `Command:` and `Target:` or `Context:` lines and one `Issue: <path>: <issue-code>: <message>` line per problem. `--json` prints the same content as `{"error": {"code", "message", "command", "target", "details"}}`, with the problems in `details.issues`. An input failure lists every problem at once (up to 10, then a count of the rest), each naming where it is (a flag, a field path inside a JSON flag such as `due_text`, or a file), what is wrong, and what is expected, so one corrected run is enough. `--help` lists the fields of a JSON flag such as `--item`: whether each is required or may be null, its type or values, and its limits.

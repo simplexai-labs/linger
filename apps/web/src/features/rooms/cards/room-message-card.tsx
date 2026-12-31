@@ -55,6 +55,10 @@ const views = {
     default: (await import("./decision-runtime-permission-view"))
       .RuntimePermissionDecision,
   })),
+  privileged_exec: lazy(async () => ({
+    default: (await import("./decision-privileged-exec-view"))
+      .PrivilegedExecDecision,
+  })),
 };
 
 export function RoomMessageCard(props: RoomMessageCardProps) {

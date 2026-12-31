@@ -937,6 +937,18 @@ preload="metadata">`, 34-bar interactive waveform scrubbing (deterministic first
   After a key save, read the Message again.
   A successful save does not guarantee that TeamHub settled the request.
   Retry only the status read and keep a confirmed pending request dismissible.
+- Zero-disk privileged command cards (`privileged_exec`, rendered by
+  `decision-privileged-exec-view.tsx` and its command/lockbox/actions/settled
+  subcomponents) display the server-frozen full command, target host, cwd, and
+  `sha256` digest prefix, enforce two-step anti-misclick reveal
+  (`data-voice-risk="never"`), and submit OS administrator passwords directly to
+  `POST /v0/decisions/{decisionId}/privileged-exec` while zeroing draft state
+  before the network round-trip and on blur, hide, expiry, or unmount. Wrong OS
+  passwords return `403 INVALID_PASSWORD` so `401` remains strictly TeamHub
+  session expiry without path-specific auth-interceptor exemptions. Keep the
+  lockbox step open across intermediate SSE `executing` updates so a `403
+INVALID_PASSWORD` rollback shakes and focuses the input cleanly; on terminal
+  `409`/`410` errors, re-read the authoritative decision Message.
 - The optional AnotherMe web search step lets the owner skip without a key.
   Enable confirmation when TeamHub reports a recommended provider as `ready`.
   Providers without a key-check endpoint can have a usable, unverified key.

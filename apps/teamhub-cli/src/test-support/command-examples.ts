@@ -239,6 +239,19 @@ export const commandExamples: Record<string, string[]> = {
   ],
   get_account_profile: [],
   update_account_profile: ["--name", "Alice", "--organization", "Acme"],
+  request_privileged_exec: [
+    "--title",
+    "Configure Wi-Fi DNS",
+    "--purpose",
+    "Switch Wi-Fi DNS resolvers to 1.1.1.1",
+    "--cwd",
+    "/tmp",
+    "--",
+    "networksetup",
+    "-setdnsservers",
+    "Wi-Fi",
+    "1.1.1.1",
+  ],
 };
 
 export const fileExamples = [

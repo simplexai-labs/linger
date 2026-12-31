@@ -218,6 +218,15 @@ async function respond(request: Request): Promise<Response> {
       message_id: "message_one",
       status: "pending",
     });
+  if (endpoint.endsWith("/privileged-exec-requests"))
+    return Response.json({
+      interaction_id: "decision_one",
+      message_id: "message_one",
+      room_id: "room_one",
+      status: "pending",
+      command_digest: "0".repeat(64),
+      expires_at: "2026-10-12T00:03:00Z",
+    });
   if (endpoint.endsWith("/presentation-sequences"))
     return Response.json({
       accepted: true,
