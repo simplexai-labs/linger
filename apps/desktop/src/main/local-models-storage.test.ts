@@ -997,4 +997,65 @@ describe("LocalModelsStorage native pickers", () => {
       code: "OUTSIDE_ROOT",
     });
   });
+
+  it("preserves spaces and Unicode paths in pickDirectory and pickModelFile without corruption", async () => {
+    const unicodeDir = "/Users/alice/My Models/\u6a21\u578b\u5e93 2026";
+    const unicodeFile = `${unicodeDir}/Qwen 4 \u91cf\u5316-Q4_K_M.gguf`;
+    const showOpenDialog = vi
+      .fn<LocalModelsOpenDialog>()
+      .mockResolvedValueOnce({ canceled: false, filePaths: [unicodeDir] })
+      .mockResolvedValueOnce({ canceled: false, filePaths: [unicodeFile] });
+    const storage = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    expect(await storage.pickDirectory()).toEqual({
+      ok: true,
+      path: unicodeDir,
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: true,
+      path: unicodeFile,
+    });
+  });
+
+  it("enforces cross-picker single-flight guard when pickModelFile is active and pickDirectory is invoked", async () => {
+    let resolveFile!: (value: {
+      canceled: boolean;
+      filePaths: string[];
+    }) => void;
+    const showOpenDialog = vi.fn<LocalModelsOpenDialog>(
+      () =>
+        new Promise((resolve) => {
+          resolveFile = resolve;
+        }),
+    );
+    const storage = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    const pendingFile = storage.pickModelFile();
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+    expect(showOpenDialog).toHaveBeenCalledOnce();
+
+    resolveFile({
+      canceled: false,
+      filePaths: ["/Users/alice/Models/model.gguf"],
+    });
+    expect(await pendingFile).toEqual({
+      ok: true,
+      path: "/Users/alice/Models/model.gguf",
+    });
+  });
 });

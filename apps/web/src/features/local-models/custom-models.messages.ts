@@ -24,6 +24,8 @@ export const customModelsMessages = defineMessages("customModels", {
   fitsComputerSimple: "Fits this computer",
   noSearchResults: "No models found. Try another name or paste a link.",
   searchFailed: "Couldn't search right now. Check your connection.",
+  searchRateLimited:
+    "Search is temporarily rate-limited. Wait a moment and try again, or paste a model link.",
 
   // Probe & rescue loading / navigation.
   checkingModel: "Checking model compatibility…",
@@ -51,6 +53,10 @@ export const customModelsMessages = defineMessages("customModels", {
   actionDownload: "Download",
   actionDownloadAnyway: "Download anyway",
   actionDownloading: "Starting…",
+  actionAdded: "Added",
+  actionDownloadingInProgress: "Downloading",
+  statusAlreadyAdded: "Already on this computer",
+  statusDownloading: "Downloading on this computer",
   sizeOptionRecommended: "Recommended",
   sizeOptionTooLarge: "Too large",
   sizeOptionNotEnoughDisk: "Not enough disk",

@@ -20,6 +20,15 @@ export interface ParsedAddModelInput {
   readonly revision?: string;
 }
 
+const RESERVED_HF_PREFIXES = new Set([
+  "collections",
+  "datasets",
+  "docs",
+  "models",
+  "organizations",
+  "spaces",
+]);
+
 /**
  * Parses the single Add model input into either a direct repository target
  * (Hugging Face URL, ModelScope URL, or `owner/repo`) or a search query.
@@ -31,22 +40,25 @@ export function parseAddModelInput(rawInput: string): ParsedAddModelInput {
   }
 
   const hfMatch = trimmed.match(
-    /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\/([^/\s]+\/[^/\s?#]+)(?:\/(?:blob|resolve)\/([^/\s]+)\/([^?\s#]+))?/i,
+    /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)\/(?:models\/)?([^/\s]+\/[^/\s?#]+)(?:\/(?:(?:blob|resolve)\/([^/\s]+)\/([^?\s#]+)|tree\/([^/\s?#]+)))?/i,
   );
   if (hfMatch?.[1]) {
-    return {
-      fileName: hfMatch[3],
-      fromUrl: true,
-      hub: "huggingface",
-      mode: "repo",
-      query: trimmed,
-      repoId: hfMatch[1].replace(/\.git$/i, ""),
-      revision: hfMatch[2],
-    };
+    const owner = hfMatch[1].split("/")[0]?.toLowerCase() ?? "";
+    if (!RESERVED_HF_PREFIXES.has(owner)) {
+      return {
+        fileName: hfMatch[3],
+        fromUrl: true,
+        hub: "huggingface",
+        mode: "repo",
+        query: trimmed,
+        repoId: hfMatch[1].replace(/\.git$/i, ""),
+        revision: hfMatch[2] ?? hfMatch[4],
+      };
+    }
   }
 
   const msMatch = trimmed.match(
-    /^(?:https?:\/\/)?(?:www\.)?modelscope\.cn\/models\/([^/\s]+\/[^/\s?#]+)(?:\/(?:file\/view|resolve)\/([^/\s]+)\/([^?\s#]+))?/i,
+    /^(?:https?:\/\/)?(?:www\.)?modelscope\.cn\/models\/([^/\s]+\/[^/\s?#]+)(?:\/(?:(?:file\/view|resolve)\/([^/\s]+)\/([^?\s#]+)|tree\/([^/\s?#]+)))?/i,
   );
   if (msMatch?.[1]) {
     return {
@@ -56,7 +68,7 @@ export function parseAddModelInput(rawInput: string): ParsedAddModelInput {
       mode: "repo",
       query: trimmed,
       repoId: msMatch[1].replace(/\.git$/i, ""),
-      revision: msMatch[2],
+      revision: msMatch[2] ?? msMatch[4],
     };
   }
 

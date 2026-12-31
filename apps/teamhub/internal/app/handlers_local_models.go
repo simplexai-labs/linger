@@ -698,7 +698,7 @@ func validCustomSearchRequest(request httpapi.LocalModelCustomSearchRequest) boo
 	if request.Format != nil && !request.Format.Valid() {
 		return false
 	}
-	if request.Query != nil && len(*request.Query) > 256 {
+	if request.Query != nil && utf8.RuneCountInString(*request.Query) > 256 {
 		return false
 	}
 	if request.Limit != nil && (*request.Limit < 1 || *request.Limit > 50) {

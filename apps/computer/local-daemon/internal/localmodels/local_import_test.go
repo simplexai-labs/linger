@@ -260,6 +260,28 @@ func TestLocalImportRejectedWhenKitMissingModule(t *testing.T) {
 	}
 }
 
+func TestLocalImportDistinguishesDeadlineTimeoutFromCancel(t *testing.T) {
+	script := "import time; time.sleep(5)\n"
+	tool, root := writeFakeLocalImportKit(t, script, true)
+	lib := New(Options{Tool: tool, JobDirectory: filepath.Join(root, "jobs"), IdleUnloadTTL: -1})
+	defer lib.Close()
+
+	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancelTimeout()
+	_, err := lib.DiscoverLocalModels(timeoutCtx, LocalImportDiscoverRequest{Mode: "auto"})
+	var importErr *LocalImportError
+	if !errors.As(err, &importErr) || importErr.Code != "LOCAL_IMPORT_TIMEOUT" {
+		t.Fatalf("expected LOCAL_IMPORT_TIMEOUT on deadline, got %v", err)
+	}
+
+	cancelCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	_, err = lib.DiscoverLocalModels(cancelCtx, LocalImportDiscoverRequest{Mode: "auto"})
+	if !errors.As(err, &importErr) || importErr.Code != "CANCELLED" {
+		t.Fatalf("expected CANCELLED on explicit cancel, got %v", err)
+	}
+}
+
 func TestStandbyFirstExcludesImportedModelsFromRestoreAndStop(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	modelsDir := filepath.Join(stateDir, "library", "models")

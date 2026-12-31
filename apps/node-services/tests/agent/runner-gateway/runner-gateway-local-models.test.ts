@@ -2488,6 +2488,36 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     });
   });
 
+  it("rejects in-flight custom search/probe on mid-flight disconnect and honors AbortSignal", async () => {
+    const { gateway, connection } = await connectWithPi("0.83.0");
+    await connection.receive({
+      type: "runner.local_models",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 1,
+      local_models: { ...snapshot("v1"), custom_models_supported: true },
+    });
+
+    const controller = new AbortController();
+    const abortedSearch = gateway.searchCustomLocalModels({
+      ...target,
+      input: { hub: "all", query: "qwen" },
+      signal: controller.signal,
+    });
+    controller.abort(new Error("user cancelled"));
+    await expect(abortedSearch).rejects.toThrow("user cancelled");
+
+    const inflightProbe = gateway.probeCustomLocalModel({
+      ...target,
+      input: { target: "bartowski/Qwen3-8B-GGUF", hub: "huggingface" },
+    });
+    connection.disconnect();
+    await expect(inflightProbe).rejects.toMatchObject({
+      name: "LocalComputerOfflineError",
+    });
+  });
+
   it("ensureLocalModelLoaded wakes standby Pi models once and exposes degraded effective_posture", async () => {
     const piModel = "localmodels-library/qwen3-4b";
     const computerRegistry = createTestLocalComputerRegistry();

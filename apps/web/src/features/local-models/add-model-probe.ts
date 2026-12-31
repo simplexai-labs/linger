@@ -16,10 +16,54 @@ import {
   probeLocalComputerCustomModel,
   searchLocalComputerCustomModels,
   type CustomModelHub,
+  type CustomModelProbeRepo,
   type CustomModelProbeResponse,
   type CustomModelQuantVariant,
 } from "./custom-models-queries";
+import { actionErrorCopy } from "./local-models-copy";
 import type { LocalModelsView } from "./local-models-queries";
+
+export type ExistingCustomModelState = "downloading" | "installed";
+
+const STRUCTURED_PROBE_ERROR_CODES = new Set([
+  "LOCAL_COMPUTER_OFFLINE",
+  "LOCAL_MODEL_ACTION_FORBIDDEN",
+  "LOCAL_MODEL_ACTION_UNCONFIRMED",
+  "LOCAL_MODEL_HUB_AUTH_REQUIRED",
+  "LOCAL_MODEL_HUB_FORBIDDEN",
+  "LOCAL_MODEL_HUB_FORMAT_UNSUPPORTED",
+  "LOCAL_MODEL_HUB_REPO_NOT_FOUND",
+  "LOCAL_MODEL_HUB_UNREACHABLE",
+  "LOCAL_MODELS_SERVICE_UNAVAILABLE",
+  "LOCAL_MODELS_UNAVAILABLE",
+]);
+
+/** Reports whether a probed custom variant is already installed or downloading on this Computer. */
+export function findExistingCustomModelState(
+  view: LocalModelsView,
+  variant: CustomModelQuantVariant,
+  repo?: CustomModelProbeRepo,
+): ExistingCustomModelState | undefined {
+  const customId = variant.custom_model_id;
+  const repoIdLower = repo?.repo_id.toLowerCase();
+  const variantIdLower = variant.id.toLowerCase();
+  for (const entry of view.models) {
+    const model = entry.model;
+    if (model.state === "absent" || model.state === "failed") continue;
+    const idMatch = Boolean(customId && model.id === customId);
+    const customMatch =
+      model.origin === "custom" &&
+      model.custom !== undefined &&
+      repo !== undefined &&
+      model.custom.hub === repo.hub &&
+      model.custom.repo_id.toLowerCase() === repoIdLower &&
+      model.custom.variant_id.toLowerCase() === variantIdLower;
+    if (idMatch || customMatch) {
+      return model.state === "downloading" ? "downloading" : "installed";
+    }
+  }
+  return undefined;
+}
 
 export type AddModelInspectionState =
   | { readonly kind: "idle" }
@@ -35,9 +79,11 @@ export type AddModelInspectionState =
     }
   | {
       readonly accessReason?: "gated" | "not_found_or_private";
+      readonly fileName?: string;
       readonly hub: CustomModelHub;
       readonly invalidToken: boolean;
       readonly kind: "gated";
+      readonly revision?: string;
       readonly target: string;
     }
   | {
@@ -58,6 +104,7 @@ export interface RunCustomModelProbeOptions {
   readonly fileName?: string;
   readonly hub?: CustomModelHub;
   readonly repoKey?: string;
+  readonly revision?: string;
   readonly target: string;
   readonly tokenValue?: string;
 }
@@ -192,6 +239,7 @@ export async function executeCustomModelProbe(params: {
       {
         file_name: options.fileName,
         hub: options.hub ?? "auto",
+        revision: options.revision,
         target: options.target,
         token: scopedToken,
       },
@@ -204,11 +252,13 @@ export async function executeCustomModelProbe(params: {
         kind: "inspection",
         state: {
           accessReason: response.access_reason,
+          fileName: options.fileName,
           // The Kit names a gated repository's hub only inside `repo`.
           hub:
             response.repo?.hub ?? response.hub ?? options.hub ?? "huggingface",
           invalidToken: Boolean(scopedToken),
           kind: "gated",
+          revision: options.revision,
           target: options.target,
         },
       };
@@ -293,9 +343,15 @@ export async function executeCustomModelProbe(params: {
       host: nextHost,
       variant: best,
     });
+    const existingState = findExistingCustomModelState(
+      view,
+      best,
+      response.repo,
+    );
     if (
       options.autoDownloadIfGood &&
       verdict.verdict === "good" &&
+      !existingState &&
       response.repo
     ) {
       return {
@@ -331,6 +387,19 @@ export async function executeCustomModelProbe(params: {
         state: {
           kind: "message",
           text: t(cm.blockedUnsupportedHint),
+          tone: "danger",
+        },
+      };
+    }
+    if (
+      error instanceof TeamHubError &&
+      STRUCTURED_PROBE_ERROR_CODES.has(error.code)
+    ) {
+      return {
+        kind: "inspection",
+        state: {
+          kind: "message",
+          text: actionErrorCopy(error.code, t),
           tone: "danger",
         },
       };

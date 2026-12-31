@@ -466,6 +466,70 @@ func TestSearchCustomHubBoundsMalformedAndOversizedResponses(t *testing.T) {
 	})
 }
 
+func TestSearchCustomHubRateLimitedAndUnicodeQueryEncoding(t *testing.T) {
+	t.Run("both_hubs_429_emit_rate_limited_warnings", func(t *testing.T) {
+		hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("rate limited hf"))
+		}))
+		ms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("rate limited ms"))
+		}))
+		t.Cleanup(hf.Close)
+		t.Cleanup(ms.Close)
+
+		res, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
+			Hub: "all", Query: "qwen", Format: "compatible",
+			HuggingFaceAPIBase: hf.URL, ModelScopeAPIBase: ms.URL,
+		})
+		if err != nil {
+			t.Fatalf("expected 429 partial/rate-limit response without transport error, got %v", err)
+		}
+		if len(res.Results) != 0 || len(res.Warnings) != 2 {
+			t.Fatalf("unexpected 429 response: %+v", res)
+		}
+		for _, w := range res.Warnings {
+			if w.Code != "RATE_LIMITED" {
+				t.Fatalf("expected RATE_LIMITED warning, got %+v", w)
+			}
+		}
+	})
+
+	t.Run("special_and_unicode_query_encoded_safely", func(t *testing.T) {
+		var gotHFQuery string
+		var gotMSName string
+		hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHFQuery = r.URL.Query().Get("search")
+			_, _ = w.Write([]byte(`[]`))
+		}))
+		ms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Name string `json:"Name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotMSName = body.Name
+			_, _ = w.Write([]byte(`{"Data":{"Model":{"Models":[]}}}`))
+		}))
+		t.Cleanup(hf.Close)
+		t.Cleanup(ms.Close)
+
+		query := "\u6a21\u578b C++ & 4-bit"
+		if _, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
+			Hub: "all", Query: query, Format: "gguf",
+			HuggingFaceAPIBase: hf.URL, ModelScopeAPIBase: ms.URL,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if gotHFQuery != query {
+			t.Fatalf("hf query = %q, want %q", gotHFQuery, query)
+		}
+		if gotMSName != query+" GGUF" {
+			t.Fatalf("ms Name = %q, want %q", gotMSName, query+" GGUF")
+		}
+	})
+}
+
 func TestResolveSearchRegionConsultsInstallerRegionAndResolvesOnce(t *testing.T) {
 	writeRegion := func(t *testing.T, path string, payload map[string]any) {
 		t.Helper()

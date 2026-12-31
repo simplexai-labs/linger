@@ -1,6 +1,6 @@
 import { FileImportIcon } from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -51,6 +51,14 @@ export function RelinkLocalModelDialog({
   const [editedMmproj, setEditedMmproj] = useState<string | null>(null);
   const [clearMmproj, setClearMmproj] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // The saved projector belongs to the old file, so a moved file starts empty.
   const movedPrimary = primaryPath.trim() !== previousPath.trim();
   const mmprojPath = editedMmproj ?? (movedPrimary ? "" : previousMmproj);
@@ -73,6 +81,7 @@ export function RelinkLocalModelDialog({
       });
     },
     onError: (error) => {
+      if (!mountedRef.current) return;
       setErrorText(
         error instanceof TeamHubError
           ? localImportErrorCopy(error.code, t)
@@ -86,15 +95,19 @@ export function RelinkLocalModelDialog({
       void queryClient.invalidateQueries({
         queryKey: localModelsQueryKey(tenantId, computerId),
       });
-      onClose();
+      if (mountedRef.current) {
+        onClose();
+      }
     },
   });
 
   async function handlePickFile() {
-    if (!desktopPicker?.pickModelFile) return;
+    if (!desktopPicker?.pickModelFile || pickerBusy) return;
     setErrorText(null);
+    setPickerBusy(true);
     try {
       const picked = await desktopPicker.pickModelFile();
+      if (!mountedRef.current) return;
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
           setErrorText(t(im.pickerFailed));
@@ -103,15 +116,23 @@ export function RelinkLocalModelDialog({
       }
       setPrimaryPath(picked.path);
     } catch {
-      setErrorText(t(im.pickerFailed));
+      if (mountedRef.current) {
+        setErrorText(t(im.pickerFailed));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPickerBusy(false);
+      }
     }
   }
 
   async function handlePickMmprojFile() {
-    if (!desktopPicker?.pickModelFile) return;
+    if (!desktopPicker?.pickModelFile || pickerBusy) return;
     setErrorText(null);
+    setPickerBusy(true);
     try {
       const picked = await desktopPicker.pickModelFile();
+      if (!mountedRef.current) return;
       if (!picked.ok) {
         if (picked.code !== "CANCELLED") {
           setErrorText(t(im.pickerFailed));
@@ -121,7 +142,13 @@ export function RelinkLocalModelDialog({
       setClearMmproj(false);
       setEditedMmproj(picked.path);
     } catch {
-      setErrorText(t(im.pickerFailed));
+      if (mountedRef.current) {
+        setErrorText(t(im.pickerFailed));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPickerBusy(false);
+      }
     }
   }
 
@@ -139,7 +166,12 @@ export function RelinkLocalModelDialog({
       description={t(im.relinkDescription)}
       footer={
         <>
-          <Button onClick={onClose} size="compact" tone="secondary">
+          <Button
+            disabled={relinkMutation.isPending}
+            onClick={onClose}
+            size="compact"
+            tone="secondary"
+          >
             {t(commonMessages.cancel)}
           </Button>
           <Button
@@ -191,7 +223,7 @@ export function RelinkLocalModelDialog({
               desktopPicker?.pickModelFile ? (
                 <button
                   className="inline-flex items-center gap-1 text-xs font-medium text-app-link hover:underline"
-                  disabled={relinkMutation.isPending}
+                  disabled={relinkMutation.isPending || pickerBusy}
                   onClick={() => void handlePickFile()}
                   type="button"
                 >
@@ -200,7 +232,10 @@ export function RelinkLocalModelDialog({
                 </button>
               ) : undefined
             }
-            onChange={(event) => setPrimaryPath(event.target.value)}
+            onChange={(event) => {
+              setErrorText(null);
+              setPrimaryPath(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && isImeComposition(event)) {
                 event.preventDefault();
@@ -217,7 +252,7 @@ export function RelinkLocalModelDialog({
               desktopPicker?.pickModelFile && !clearMmproj ? (
                 <button
                   className="inline-flex items-center gap-1 text-xs font-medium text-app-link hover:underline"
-                  disabled={relinkMutation.isPending}
+                  disabled={relinkMutation.isPending || pickerBusy}
                   onClick={() => void handlePickMmprojFile()}
                   type="button"
                 >
@@ -226,7 +261,10 @@ export function RelinkLocalModelDialog({
                 </button>
               ) : undefined
             }
-            onChange={(event) => setEditedMmproj(event.target.value)}
+            onChange={(event) => {
+              setErrorText(null);
+              setEditedMmproj(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && isImeComposition(event)) {
                 event.preventDefault();
@@ -242,7 +280,10 @@ export function RelinkLocalModelDialog({
                 checked={clearMmproj}
                 className="rounded border-border"
                 disabled={relinkMutation.isPending}
-                onChange={(event) => setClearMmproj(event.target.checked)}
+                onChange={(event) => {
+                  setErrorText(null);
+                  setClearMmproj(event.target.checked);
+                }}
                 type="checkbox"
               />
               <span>{t(im.relinkClearMmproj)}</span>

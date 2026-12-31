@@ -9,13 +9,16 @@ import { formatCompactCount, type SearchResultEntry } from "./custom-model-fit";
 import { customModelsMessages as cm } from "./custom-models.messages";
 import type { CustomModelSearchResultItem } from "./custom-models-queries";
 import { ModelBrandIcon } from "./local-model-brand-icon";
+import type { AddModelSearchWarningKind } from "./use-add-model-flow";
 
 function SearchResultRow({
   busy,
+  disabled,
   onAction,
   result,
 }: {
   readonly busy: boolean;
+  readonly disabled: boolean;
   readonly onAction: () => void;
   readonly result: SearchResultEntry;
 }) {
@@ -59,7 +62,7 @@ function SearchResultRow({
       </div>
       <Button
         aria-label={`${actionLabel} ${displayName}`}
-        disabled={busy}
+        disabled={busy || disabled}
         loading={busy}
         onClick={onAction}
         size="compact"
@@ -73,12 +76,14 @@ function SearchResultRow({
 
 export interface AddModelSearchResultsProps {
   readonly activeDownloadRepoId?: string;
+  readonly downloading?: boolean;
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly onDownload: (item: CustomModelSearchResultItem) => void;
   readonly probingRepoKey: string | null;
   readonly queryText: string;
   readonly results: readonly SearchResultEntry[];
+  readonly warningKind?: AddModelSearchWarningKind;
 }
 
 /**
@@ -87,12 +92,14 @@ export interface AddModelSearchResultsProps {
  */
 export function AddModelSearchResults({
   activeDownloadRepoId,
+  downloading = false,
   isError,
   isPending,
   onDownload,
   probingRepoKey,
   queryText,
   results,
+  warningKind,
 }: AddModelSearchResultsProps) {
   const t = useT();
 
@@ -123,6 +130,14 @@ export function AddModelSearchResults({
         </div>
       ) : isError ? (
         <FormFeedback tone="danger">{t(cm.searchFailed)}</FormFeedback>
+      ) : results.length === 0 && warningKind ? (
+        <FormFeedback tone="danger">
+          {t(
+            warningKind === "rate_limited"
+              ? cm.searchRateLimited
+              : cm.searchFailed,
+          )}
+        </FormFeedback>
       ) : results.length === 0 ? (
         <p className="rounded-xl bg-muted/35 px-4 py-6 text-center text-xs text-muted-foreground">
           {t(cm.noSearchResults)}
@@ -134,12 +149,13 @@ export function AddModelSearchResults({
         >
           {results.map((entry) => {
             const key = `${entry.item.hub}:${entry.item.repo_id}`;
+            const isRowDownloading =
+              activeDownloadRepoId?.toLowerCase() ===
+              entry.item.repo_id.toLowerCase();
             return (
               <SearchResultRow
-                busy={
-                  probingRepoKey === key ||
-                  activeDownloadRepoId === entry.item.repo_id
-                }
+                busy={probingRepoKey === key || isRowDownloading}
+                disabled={downloading}
                 key={key}
                 onAction={() => onDownload(entry.item)}
                 result={entry}

@@ -44,6 +44,7 @@ var (
 		"NOT_A_GGUF_FILE",
 		"SHARDS_INCOMPLETE",
 		"LOCAL_IMPORT_UNSUPPORTED",
+		"LOCAL_IMPORT_TIMEOUT",
 		"MODEL_UNKNOWN",
 		"INVALID_STATE",
 		"JOB_RUNNING",
@@ -249,8 +250,11 @@ func (l *Library) runLocalImportCLI(
 		stdin,
 	)
 	if runErr != nil {
-		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil {
-			return nil, &LocalImportError{Code: "CANCELLED", Message: "Local model " + subcommand + " timed out or was cancelled.", Retryable: true}
+		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &LocalImportError{Code: "LOCAL_IMPORT_TIMEOUT", Message: "Local model " + subcommand + " timed out.", Retryable: true}
+		}
+		if errors.Is(runErr, context.Canceled) || ctx.Err() != nil {
+			return nil, &LocalImportError{Code: "CANCELLED", Message: "Local model " + subcommand + " was cancelled.", Retryable: true}
 		}
 		return nil, &LocalImportError{
 			Code:      "LOCAL_IMPORT_FAILED",
