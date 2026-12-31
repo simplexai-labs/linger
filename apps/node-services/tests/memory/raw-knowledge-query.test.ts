@@ -1052,6 +1052,45 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     expect(await readRawSource(f.workspace, before!)).toContain("37.5");
   });
 
+  it.each([1, 3])(
+    "handles %i EPERM denials when replacing the Raw manifest",
+    async (denials) => {
+      const f = await fixture();
+      const [before] = await listRawSources(f.workspace, identity);
+      f.collection.rooms[0]!.messages[0]!.body = "Cobalt updated to 39";
+      const rename = fs.rename.bind(fs);
+      const manifest = path.join(
+        await fs.realpath(rawDirectory(f.workspace)),
+        "manifest.json",
+      );
+      const denial = Object.assign(new Error("rename denied"), {
+        code: "EPERM",
+      });
+      let attempts = 0;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === manifest) {
+          attempts++;
+          if (attempts <= denials) throw denial;
+        }
+        return rename(from, to);
+      });
+
+      const update = storeSessionSource(f.root, f.collection);
+      if (denials === 1) {
+        await update;
+        expect(attempts).toBe(2);
+        const [source] = await listRawSources(f.workspace, identity);
+        expect(await readRawSource(f.workspace, source!)).toContain("39");
+        expect(await fs.readdir(rawDirectory(f.workspace))).toHaveLength(2);
+      } else {
+        await expect(update).rejects.toBe(denial);
+        expect(attempts).toBe(3);
+        expect(await listRawSources(f.workspace, identity)).toEqual([before]);
+        expect(await readRawSource(f.workspace, before!)).toContain("37.5");
+      }
+    },
+  );
+
   it("serializes concurrent source replacements so cleanup cannot remove the current snapshot", async () => {
     const f = await fixture();
     await Promise.all(

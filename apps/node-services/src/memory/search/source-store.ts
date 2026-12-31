@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isNodeError } from "@linger/service-kit";
+import { isNodeError, sleep } from "@linger/service-kit";
 import {
   collectionSessionPath,
   pocketNoteSessionPath,
@@ -1032,8 +1032,18 @@ async function atomicWrite(target: string, content: string): Promise<void> {
   try {
     assertDirectoryLock();
     await fs.writeFile(temporary, content, { flag: "wx", mode: 0o600 });
-    assertDirectoryLock();
-    await fs.rename(temporary, target);
+    // Windows can briefly deny replacement of an existing manifest.
+    const retries = path.basename(target) === "manifest.json" ? 2 : 0;
+    for (let attempt = 0; ; attempt++) {
+      assertDirectoryLock();
+      try {
+        await fs.rename(temporary, target);
+        break;
+      } catch (error) {
+        if (attempt >= retries || !isNodeError(error, "EPERM")) throw error;
+        await sleep(10);
+      }
+    }
   } finally {
     await fs.unlink(temporary).catch((error: unknown) => {
       if (!isMissing(error)) throw error;
