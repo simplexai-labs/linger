@@ -48,6 +48,7 @@ var mobileRoutes = []struct {
 	{"POST", "/v0/rooms/:/runs/:/cancel"},
 	{"GET", "/v0/rooms/:/runs/:/activities"},
 	{"POST", "/v0/decisions/:"},
+	{"POST", "/v0/decisions/:/privileged-exec"},
 	{"GET", "/v0/decisions/:/screenshot"},
 	{"GET", "/v0/tenants/:/voice-media-policy"},
 	{"POST", "/v0/rooms/:/voice-sessions"},

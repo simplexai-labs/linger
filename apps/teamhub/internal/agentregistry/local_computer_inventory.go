@@ -515,6 +515,15 @@ func (s *Service) CountComputerAgents(ctx context.Context, tenantID, computerID 
 	})
 }
 
+// LocalComputerPlacementInfo describes the active Local Computer an Agent is
+// placed on alongside its owner, display name, and reported OS platform.
+type LocalComputerPlacementInfo struct {
+	ComputerID   string
+	OwnerActorID string
+	DisplayName  string
+	Platform     string
+}
+
 // LocalComputerPlacement returns the Computer an Agent runs on and its
 // owner, while the Agent's Sponsor still owns it. It reports pgx.ErrNoRows
 // for an Agent that does not run on a Local Computer.
@@ -523,4 +532,21 @@ func (s *Service) LocalComputerPlacement(ctx context.Context, tenantID, agentAct
 		ActorID: agentActorID, TenantID: tenantID,
 	})
 	return row.ComputerID, row.OwnerActorID, err
+}
+
+// LocalComputerPlacementDetails returns the active non-removed Computer an
+// Agent runs on together with its owner, display name, and reported platform.
+func (s *Service) LocalComputerPlacementDetails(ctx context.Context, tenantID, agentActorID string) (LocalComputerPlacementInfo, error) {
+	row, err := s.queries.GetAgentLocalComputerPlacementDetails(ctx, store.GetAgentLocalComputerPlacementDetailsParams{
+		ActorID: agentActorID, TenantID: tenantID,
+	})
+	if err != nil {
+		return LocalComputerPlacementInfo{}, err
+	}
+	return LocalComputerPlacementInfo{
+		ComputerID:   row.ComputerID,
+		OwnerActorID: row.OwnerActorID,
+		DisplayName:  row.DisplayName,
+		Platform:     row.Platform,
+	}, nil
 }

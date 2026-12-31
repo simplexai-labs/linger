@@ -104,6 +104,9 @@ func TestAllowedLiveViewport(t *testing.T) {
 		{"POST", "/v0/rooms/room_1/live-viewport/vp_1/frame", false},
 		{"GET", "/v0/rooms/room_1/live-viewport/vp_1/control", false},
 		{"DELETE", "/v0/rooms/room_1/live-viewport/vp_1", false},
+		{"POST", "/v0/decisions/dec_1/privileged-exec", true},
+		{"GET", "/v0/decisions/dec_1/privileged-exec", false},
+		{"POST", "/api/agent/v1/privileged-exec-requests", false},
 	} {
 		if got := allowed(tc.method, tc.path); got != tc.want {
 			t.Errorf("allowed(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)

@@ -3085,6 +3085,58 @@ paths:
           $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionBadGateway'
         '503':
           $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionServiceUnavailable'
+  /v0/decisions/{decisionId}/privileged-exec:
+    parameters:
+      - $ref: '#/components/parameters/DecisionId'
+    post:
+      tags: [Messages]
+      operationId: submitDecisionPrivilegedExec
+      summary: Confirm and execute a pending command-bound privileged_exec decision card.
+      description: >-
+        Only the card's decision owner may authorize execution, and only when
+        TeamHub is bound to a local computer daemon bridge. The submitted OS
+        administrator password is never stored in Postgres, logs, or Room
+        messages; it is forwarded in memory over the private local socket to the
+        computer daemon for one-shot sudo -k -A execution (via a private
+        SUDO_ASKPASS FIFO) and zeroed immediately. Domain failures use
+        PrivilegedExecErrorCode (including 403 INVALID_PASSWORD for a wrong OS
+        administrator password so HTTP 401 remains strictly TeamHub session
+        authentication).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/message-cards.yaml#/components/schemas/SubmitDecisionPrivilegedExecRequest'
+      responses:
+        '200':
+          description: Current Message with the authoritative settled privileged_exec card projection.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/messages.yaml#/components/schemas/Message'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '410':
+          description: Privileged execution card expired before or during execution (CARD_EXPIRED).
+          content:
+            application/json:
+              schema:
+                $ref: '../components/message-cards.yaml#/components/schemas/PrivilegedExecErrorResponse'
+        '503':
+          description: Paired local computer daemon is required or unavailable before dispatch (LOCAL_DAEMON_REQUIRED or LOCAL_DAEMON_UNAVAILABLE).
+          content:
+            application/json:
+              schema:
+                $ref: '../components/message-cards.yaml#/components/schemas/PrivilegedExecErrorResponse'
   /v0/decisions/{decisionId}/screenshot:
     parameters:
       - $ref: '#/components/parameters/DecisionId'

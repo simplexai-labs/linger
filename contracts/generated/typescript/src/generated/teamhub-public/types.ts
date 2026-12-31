@@ -2108,6 +2108,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/decisions/{decisionId}/privileged-exec": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        decisionId: components["parameters"]["DecisionId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Confirm and execute a pending command-bound privileged_exec decision card.
+     * @description Only the card's decision owner may authorize execution, and only when TeamHub is bound to a local computer daemon bridge. The submitted OS administrator password is never stored in Postgres, logs, or Room messages; it is forwarded in memory over the private local socket to the computer daemon for one-shot sudo -k -A execution (via a private SUDO_ASKPASS FIFO) and zeroed immediately. Domain failures use PrivilegedExecErrorCode (including 403 INVALID_PASSWORD for a wrong OS administrator password so HTTP 401 remains strictly TeamHub session authentication).
+     */
+    post: operations["submitDecisionPrivilegedExec"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/decisions/{decisionId}/screenshot": {
     parameters: {
       query?: never;
@@ -8540,7 +8562,8 @@ export interface components {
       | "computer_permission"
       | "search_key"
       | "web_site_auth"
-      | "browser_takeover";
+      | "browser_takeover"
+      | "privileged_exec";
     /**
      * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
@@ -8806,6 +8829,34 @@ export interface components {
       can_takeover: boolean;
       has_cover: boolean;
     };
+    /** @description Redacted execution summary recorded after a privileged_exec card finishes. Never contains passwords or raw unredacted secrets. */
+    PrivilegedExecResultSummary: {
+      exit_code?: number;
+      /** Format: int64 */
+      duration_ms?: number;
+      output_preview?: string;
+    };
+    /** @description Frozen command metadata for a zero-disk privileged_exec decision card. Passwords are never persisted in this view, decisions.answer, Postgres, or Room messages. */
+    PrivilegedExecDecisionView: {
+      title: string;
+      purpose: string;
+      command_display: string;
+      argv: string[];
+      cwd: string;
+      computer_id: string;
+      host_name: string;
+      /** @enum {string} */
+      platform: "darwin" | "linux";
+      command_digest: string;
+      /** @enum {string} */
+      risk_level: "medium" | "high";
+      requires_password: boolean;
+      expires_at: components["schemas"]["Timestamp"];
+      max_attempts: number;
+      attempts_used: number;
+      exec_timeout_seconds: number;
+      result?: components["schemas"]["PrivilegedExecResultSummary"];
+    };
     /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup. */
     DecisionRequestedMessageCard: {
       /** @constant */
@@ -8846,6 +8897,7 @@ export interface components {
       search_key?: components["schemas"]["SearchKeyDecisionView"];
       web_site_auth?: components["schemas"]["WebSiteAuthDecisionView"];
       browser_takeover?: components["schemas"]["BrowserTakeoverDecisionView"];
+      privileged_exec?: components["schemas"]["PrivilegedExecDecisionView"];
     };
     /** @description The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room. */
     AgentCreatedNotice: {
@@ -9466,6 +9518,38 @@ export interface components {
     };
     BrowserConnectionErrorResponse: {
       error: components["schemas"]["BrowserConnectionError"];
+    };
+    /** @description Out-of-band confirmation and optional OS administrator password for a pending privileged_exec card. Dispatched in memory only over the private local daemon socket and zeroed immediately after handoff. */
+    SubmitDecisionPrivilegedExecRequest: {
+      /** Format: int64 */
+      expected_version: number;
+      confirm_digest: string;
+      password?: string;
+    };
+    /**
+     * @description Domain error.code values returned by POST /v0/decisions/{decisionId}/privileged-exec. INVALID_PASSWORD (403): submitted OS administrator password was rejected by sudo while keeping HTTP 401 strictly reserved for TeamHub session expiration. AUTH_FAILED_LIMIT (409): maximum wrong password attempts reached and card locked. COMMAND_DIGEST_MISMATCH (409): confirm_digest did not match the frozen command digest. COMPUTER_MISMATCH (409): paired local daemon computer_id did not match the card's target computer. CARD_EXPIRED (410): card TTL elapsed before or during execution. LOCAL_DAEMON_REQUIRED (503): TeamHub is not bound to a supported macOS/Linux local computer daemon. LOCAL_DAEMON_UNAVAILABLE (503): local computer daemon socket could not be reached before dispatch.
+     * @enum {string}
+     */
+    PrivilegedExecErrorCode:
+      | "INVALID_PASSWORD"
+      | "AUTH_FAILED_LIMIT"
+      | "COMMAND_DIGEST_MISMATCH"
+      | "COMPUTER_MISMATCH"
+      | "CARD_EXPIRED"
+      | "LOCAL_DAEMON_REQUIRED"
+      | "LOCAL_DAEMON_UNAVAILABLE";
+    /** @description The common error body with error.code narrowed to PrivilegedExecErrorCode. */
+    PrivilegedExecError: {
+      code: components["schemas"]["PrivilegedExecErrorCode"];
+      /** @description Human-readable summary safe to display; clients branch on code, not message. */
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    PrivilegedExecErrorResponse: {
+      error: components["schemas"]["PrivilegedExecError"];
     };
     /** @enum {string} */
     RoomEventType:
@@ -15996,6 +16080,55 @@ export interface operations {
       409: components["responses"]["Conflict"];
       502: components["responses"]["BrowserConnectionBadGateway"];
       503: components["responses"]["BrowserConnectionServiceUnavailable"];
+    };
+  };
+  submitDecisionPrivilegedExec: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        decisionId: components["parameters"]["DecisionId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SubmitDecisionPrivilegedExecRequest"];
+      };
+    };
+    responses: {
+      /** @description Current Message with the authoritative settled privileged_exec card projection. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Message"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      /** @description Privileged execution card expired before or during execution (CARD_EXPIRED). */
+      410: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedExecErrorResponse"];
+        };
+      };
+      /** @description Paired local computer daemon is required or unavailable before dispatch (LOCAL_DAEMON_REQUIRED or LOCAL_DAEMON_UNAVAILABLE). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrivilegedExecErrorResponse"];
+        };
+      };
     };
   };
   getDecisionScreenshot: {

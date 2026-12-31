@@ -1337,6 +1337,78 @@ components:
           type: string
           enum: [pending]
           x-enum-varnames: [AgentAskUserResponseStatusPending]
+    AgentPrivilegedExecRequestCreateRequest:
+      type: object
+      description: >-
+        Request a one-shot, command-bound privileged_exec decision card for the
+        Agent's sponsor in its active Room (or a Thread of it, or the sponsor's
+        confirmation Room when running in a delegated Task).
+      additionalProperties: false
+      required: [invocation_id, title, purpose, argv, cwd]
+      properties:
+        invocation_id:
+          $ref: "#/components/schemas/AgentInvocationId"
+        thread_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        argv:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2048
+        cwd:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        requires_password:
+          type: boolean
+        ttl_seconds:
+          type: integer
+          minimum: 60
+          maximum: 300
+        exec_timeout_seconds:
+          type: integer
+          minimum: 5
+          maximum: 300
+    AgentPrivilegedExecRequestCreateResponse:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          interaction_id,
+          message_id,
+          room_id,
+          status,
+          command_digest,
+          expires_at,
+        ]
+      properties:
+        interaction_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        message_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        status:
+          type: string
+          enum: [pending]
+          x-enum-varnames:
+            [AgentPrivilegedExecRequestCreateResponseStatusPending]
+        command_digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
     AgentCreateTeamMdRequest:
       type: object
       description: >-

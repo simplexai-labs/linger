@@ -1123,6 +1123,7 @@ const (
 	DecisionKindComputerPermission    DecisionKind = "computer_permission"
 	DecisionKindConnectionAuth        DecisionKind = "connection_auth"
 	DecisionKindConnectorWrite        DecisionKind = "connector_write"
+	DecisionKindPrivilegedExec        DecisionKind = "privileged_exec"
 	DecisionKindProfileSetupApps      DecisionKind = "profile_setup_apps"
 	DecisionKindProfileSetupSources   DecisionKind = "profile_setup_sources"
 	DecisionKindProfileSetupWebSearch DecisionKind = "profile_setup_web_search"
@@ -1148,6 +1149,8 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindConnectionAuth:
 		return true
 	case DecisionKindConnectorWrite:
+		return true
+	case DecisionKindPrivilegedExec:
 		return true
 	case DecisionKindProfileSetupApps:
 		return true
@@ -5801,6 +5804,75 @@ func (e PluginSource) Valid() bool {
 	}
 }
 
+// Defines values for PrivilegedExecDecisionViewPlatform.
+const (
+	PrivilegedExecPlatformDarwin PrivilegedExecDecisionViewPlatform = "darwin"
+	PrivilegedExecPlatformLinux  PrivilegedExecDecisionViewPlatform = "linux"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedExecDecisionViewPlatform enum.
+func (e PrivilegedExecDecisionViewPlatform) Valid() bool {
+	switch e {
+	case PrivilegedExecPlatformDarwin:
+		return true
+	case PrivilegedExecPlatformLinux:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedExecDecisionViewRiskLevel.
+const (
+	PrivilegedExecRiskHigh   PrivilegedExecDecisionViewRiskLevel = "high"
+	PrivilegedExecRiskMedium PrivilegedExecDecisionViewRiskLevel = "medium"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedExecDecisionViewRiskLevel enum.
+func (e PrivilegedExecDecisionViewRiskLevel) Valid() bool {
+	switch e {
+	case PrivilegedExecRiskHigh:
+		return true
+	case PrivilegedExecRiskMedium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PrivilegedExecErrorCode.
+const (
+	PrivilegedExecErrorAuthFailedLimit        PrivilegedExecErrorCode = "AUTH_FAILED_LIMIT"
+	PrivilegedExecErrorCardExpired            PrivilegedExecErrorCode = "CARD_EXPIRED"
+	PrivilegedExecErrorCommandDigestMismatch  PrivilegedExecErrorCode = "COMMAND_DIGEST_MISMATCH"
+	PrivilegedExecErrorComputerMismatch       PrivilegedExecErrorCode = "COMPUTER_MISMATCH"
+	PrivilegedExecErrorInvalidPassword        PrivilegedExecErrorCode = "INVALID_PASSWORD"
+	PrivilegedExecErrorLocalDaemonRequired    PrivilegedExecErrorCode = "LOCAL_DAEMON_REQUIRED"
+	PrivilegedExecErrorLocalDaemonUnavailable PrivilegedExecErrorCode = "LOCAL_DAEMON_UNAVAILABLE"
+)
+
+// Valid indicates whether the value is a known member of the PrivilegedExecErrorCode enum.
+func (e PrivilegedExecErrorCode) Valid() bool {
+	switch e {
+	case PrivilegedExecErrorAuthFailedLimit:
+		return true
+	case PrivilegedExecErrorCardExpired:
+		return true
+	case PrivilegedExecErrorCommandDigestMismatch:
+		return true
+	case PrivilegedExecErrorComputerMismatch:
+		return true
+	case PrivilegedExecErrorInvalidPassword:
+		return true
+	case PrivilegedExecErrorLocalDaemonRequired:
+		return true
+	case PrivilegedExecErrorLocalDaemonUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReferenceSegmentTargetType.
 const (
 	ReferenceSegmentTargetTypeAgent ReferenceSegmentTargetType = "agent"
@@ -9014,6 +9086,9 @@ type DecisionRequestedMessageCard struct {
 
 	// OutcomeCode Optional structured terminal reason code (for example withdrawn_by_agent, stopped_by_user, returned, cancelled, expired, or lost).
 	OutcomeCode *string `json:"outcome_code,omitempty"`
+
+	// PrivilegedExec Frozen command metadata for a zero-disk privileged_exec decision card. Passwords are never persisted in this view, decisions.answer, Postgres, or Room messages.
+	PrivilegedExec *PrivilegedExecDecisionView `json:"privileged_exec,omitempty"`
 
 	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 	ProfileSetup *ProfileSetupDecisionView `json:"profile_setup,omitempty"`
@@ -13586,6 +13661,64 @@ type PocketNoteUpdateRequest struct {
 	Text PocketNoteText `json:"text"`
 }
 
+// PrivilegedExecDecisionView Frozen command metadata for a zero-disk privileged_exec decision card. Passwords are never persisted in this view, decisions.answer, Postgres, or Room messages.
+type PrivilegedExecDecisionView struct {
+	Argv               []string `json:"argv"`
+	AttemptsUsed       int      `json:"attempts_used"`
+	CommandDigest      string   `json:"command_digest"`
+	CommandDisplay     string   `json:"command_display"`
+	ComputerId         string   `json:"computer_id"`
+	Cwd                string   `json:"cwd"`
+	ExecTimeoutSeconds int      `json:"exec_timeout_seconds"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt        Timestamp                          `json:"expires_at"`
+	HostName         string                             `json:"host_name"`
+	MaxAttempts      int                                `json:"max_attempts"`
+	Platform         PrivilegedExecDecisionViewPlatform `json:"platform"`
+	Purpose          string                             `json:"purpose"`
+	RequiresPassword bool                               `json:"requires_password"`
+
+	// Result Redacted execution summary recorded after a privileged_exec card finishes. Never contains passwords or raw unredacted secrets.
+	Result    *PrivilegedExecResultSummary        `json:"result,omitempty"`
+	RiskLevel PrivilegedExecDecisionViewRiskLevel `json:"risk_level"`
+	Title     string                              `json:"title"`
+}
+
+// PrivilegedExecDecisionViewPlatform defines model for PrivilegedExecDecisionView.Platform.
+type PrivilegedExecDecisionViewPlatform string
+
+// PrivilegedExecDecisionViewRiskLevel defines model for PrivilegedExecDecisionView.RiskLevel.
+type PrivilegedExecDecisionViewRiskLevel string
+
+// PrivilegedExecError The common error body with error.code narrowed to PrivilegedExecErrorCode.
+type PrivilegedExecError struct {
+	// Code Domain error.code values returned by POST /v0/decisions/{decisionId}/privileged-exec. INVALID_PASSWORD (403): submitted OS administrator password was rejected by sudo while keeping HTTP 401 strictly reserved for TeamHub session expiration. AUTH_FAILED_LIMIT (409): maximum wrong password attempts reached and card locked. COMMAND_DIGEST_MISMATCH (409): confirm_digest did not match the frozen command digest. COMPUTER_MISMATCH (409): paired local daemon computer_id did not match the card's target computer. CARD_EXPIRED (410): card TTL elapsed before or during execution. LOCAL_DAEMON_REQUIRED (503): TeamHub is not bound to a supported macOS/Linux local computer daemon. LOCAL_DAEMON_UNAVAILABLE (503): local computer daemon socket could not be reached before dispatch.
+	Code    PrivilegedExecErrorCode `json:"code"`
+	Details *[]ErrorDetail          `json:"details,omitempty"`
+
+	// Message Human-readable summary safe to display; clients branch on code, not message.
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
+}
+
+// PrivilegedExecErrorCode Domain error.code values returned by POST /v0/decisions/{decisionId}/privileged-exec. INVALID_PASSWORD (403): submitted OS administrator password was rejected by sudo while keeping HTTP 401 strictly reserved for TeamHub session expiration. AUTH_FAILED_LIMIT (409): maximum wrong password attempts reached and card locked. COMMAND_DIGEST_MISMATCH (409): confirm_digest did not match the frozen command digest. COMPUTER_MISMATCH (409): paired local daemon computer_id did not match the card's target computer. CARD_EXPIRED (410): card TTL elapsed before or during execution. LOCAL_DAEMON_REQUIRED (503): TeamHub is not bound to a supported macOS/Linux local computer daemon. LOCAL_DAEMON_UNAVAILABLE (503): local computer daemon socket could not be reached before dispatch.
+type PrivilegedExecErrorCode string
+
+// PrivilegedExecErrorResponse defines model for PrivilegedExecErrorResponse.
+type PrivilegedExecErrorResponse struct {
+	// Error The common error body with error.code narrowed to PrivilegedExecErrorCode.
+	Error PrivilegedExecError `json:"error"`
+}
+
+// PrivilegedExecResultSummary Redacted execution summary recorded after a privileged_exec card finishes. Never contains passwords or raw unredacted secrets.
+type PrivilegedExecResultSummary struct {
+	DurationMs    *int64  `json:"duration_ms,omitempty"`
+	ExitCode      *int    `json:"exit_code,omitempty"`
+	OutputPreview *string `json:"output_preview,omitempty"`
+}
+
 // ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 type ProfileSetupDecisionView struct {
 	// Apps Connected App keys a profile_setup_apps card offers first.
@@ -14640,6 +14773,13 @@ type SlackConversationPage struct {
 
 // StateVector defines model for StateVector.
 type StateVector = string
+
+// SubmitDecisionPrivilegedExecRequest Out-of-band confirmation and optional OS administrator password for a pending privileged_exec card. Dispatched in memory only over the private local daemon socket and zeroed immediately after handoff.
+type SubmitDecisionPrivilegedExecRequest struct {
+	ConfirmDigest   string  `json:"confirm_digest"`
+	ExpectedVersion int64   `json:"expected_version"`
+	Password        *string `json:"password,omitempty"`
+}
 
 // TaskAttemptPolicyV1 defines model for TaskAttemptPolicyV1.
 type TaskAttemptPolicyV1 struct {
@@ -16644,6 +16784,9 @@ type UpdateIMChannelJSONRequestBody = IMChannelUpdateRequest
 
 // DecideDecisionJSONRequestBody defines body for DecideDecision for application/json ContentType.
 type DecideDecisionJSONRequestBody = DecisionRequest
+
+// SubmitDecisionPrivilegedExecJSONRequestBody defines body for SubmitDecisionPrivilegedExec for application/json ContentType.
+type SubmitDecisionPrivilegedExecJSONRequestBody = SubmitDecisionPrivilegedExecRequest
 
 // UpdateRoomDocumentCommentThreadJSONRequestBody defines body for UpdateRoomDocumentCommentThread for application/json ContentType.
 type UpdateRoomDocumentCommentThreadJSONRequestBody = DocumentCommentThreadResolutionRequest
