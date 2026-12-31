@@ -1,4 +1,7 @@
-import type { TeamHubVoiceLiveTurnMarker } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubDeliveryChoice,
+  TeamHubVoiceLiveTurnMarker,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import {
   formatLocale,
@@ -136,6 +139,7 @@ function composerDateFormatter(locale: string) {
 }
 
 export interface MessageComposition {
+  delivery?: TeamHubDeliveryChoice;
   voiceLiveTurn?: TeamHubVoiceLiveTurnMarker;
   contextMessages?: TeamHubMessage[];
   messageIdempotencyKey?: string;

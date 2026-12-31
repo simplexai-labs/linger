@@ -11,12 +11,16 @@ import {
 
 import { RoomSettingsPanel } from "./room-settings-panel";
 
-describe("A Channel Room's settings guard", () => {
-  it("offers no Share, rename, or delete actions if a channel Room settings panel renders", async () => {
+describe("Fixed membership Room settings", () => {
+  it.each([
+    { channel: "imessage", name: "iMessage" },
+    { session_kind: "side", name: "Side chat" },
+    { session_kind: "fork", name: "Fork chat" },
+  ])("hides group actions in $name", async (subtype) => {
     const runtime = createTestTeamHubRuntime();
     acceptRoomUpdates(runtime);
     const room = runtime.seed.rooms.find((item) => item.id === "room-all")!;
-    Object.assign(room, { channel: "imessage", name: "iMessage" });
+    Object.assign(room, subtype);
 
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -27,10 +31,11 @@ describe("A Channel Room's settings guard", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { name: "iMessage" }),
+      await screen.findByRole("heading", { name: subtype.name }),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: /Share/u })).toBeNull();
     expect(screen.queryByRole("button", { name: /Rename/u })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Delete/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete|Leave/u })).toBeNull();
+    expect(screen.queryByText("Members")).toBeNull();
   });
 });

@@ -73,6 +73,14 @@ func (s *Service) EnqueueSteer(ctx context.Context, input EnqueueSteerInput) (En
 	})
 }
 
+func steerTarget(row store.AgentRuntimeInput) string {
+	var input struct {
+		TargetRunID string `json:"targetRunId"`
+	}
+	_ = json.Unmarshal(row.Payload, &input)
+	return input.TargetRunID
+}
+
 func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput) error {
 	if strings.TrimSpace(input.GroupID) == "" || strings.TrimSpace(input.RunID) == "" {
 		return ErrInvalid
@@ -120,6 +128,9 @@ func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput)
 			return false, err
 		}
 		for _, row := range rows {
+			if target := steerTarget(row); target != "" && target != input.RunID {
+				return false, ErrConflict
+			}
 			if row.LocalRunID.Valid && row.LocalRunID.String != input.RunID {
 				return false, ErrConflict
 			}

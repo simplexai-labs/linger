@@ -286,3 +286,30 @@ func (a *App) notFoundOrError(c *gin.Context, action string, err error) bool {
 	a.internalError(c, action, err)
 	return true
 }
+
+func (a *App) createAgentChat(c *gin.Context) {
+	key, ok := a.requireIdempotencyKey(c)
+	if !ok {
+		return
+	}
+	var req httpapi.AgentChatCreateRequest
+	if decodeJSON(c, &req) != nil || req.AgentActorId == "" || !validRoomText(req.Title, nil) ||
+		(req.Kind != "side" && req.Kind != "fork") ||
+		(req.Kind == "fork") != (req.OriginRoomId != nil) || (req.Kind == "fork") != (req.OriginMessageId != nil) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Choose an Agent and supply both origin identifiers only for a fork.")
+		return
+	}
+	result, err := a.collaboration.CreateAgentChat(c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), req, key)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, roomcreation.ErrAgentUnavailable), errors.Is(err, roomcreation.ErrNotFound):
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "The Agent or original message is unavailable.")
+	case errors.Is(err, idempotency.ErrConflict):
+		a.writeError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "Idempotency key was used with different input.")
+	case errors.Is(err, roomcreation.ErrInvalid):
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "The chat request is invalid.")
+	case err != nil:
+		a.internalError(c, "create Agent chat", err)
+	default:
+		writeResultResponse(c, result)
+	}
+}

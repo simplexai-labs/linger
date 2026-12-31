@@ -15,8 +15,9 @@ const directRoomPeerIsActive = `-- name: DirectRoomPeerIsActive :one
 SELECT coalesce((
   SELECT registration.status='active'
   FROM rooms direct
+  LEFT JOIN agent_chats chat ON chat.room_id=direct.id
   JOIN agent_registrations registration
-    ON registration.actor_id=coalesce(direct.direct_agent_actor_id,direct.channel_agent_actor_id)
+    ON registration.actor_id=coalesce(direct.direct_agent_actor_id,direct.channel_agent_actor_id,chat.agent_actor_id)
    AND registration.tenant_id=direct.tenant_id
   WHERE direct.id=$1::text
 ),true)::boolean

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 func TestPrivateAgentVisibilityAndDirectRoomLifecycle(t *testing.T) {
@@ -91,10 +93,31 @@ func TestPrivateAgentVisibilityAndDirectRoomLifecycle(t *testing.T) {
 		}
 	}
 
+	side := createAgentChat(t, env, alice, map[string]any{"kind": "side", "agent_actor_id": registered.Actor.ID}, "peer-side")
+	assertPeer := func(want bool) {
+		t.Helper()
+		status, _, body := env.request(alice, "GET", "/v0/rooms/"+side.Id, nil, "")
+		var detail httpapi.Room
+		decode(t, body, &detail)
+		if status != 200 || detail.DirectPeerActive == nil || *detail.DirectPeerActive != want {
+			t.Fatalf("peer detail want %t: %d %s", want, status, body)
+		}
+		_, _, body = env.request(alice, "GET", "/v0/tenants/"+acmeTenant+"/rooms?limit=200", nil, "")
+		var page httpapi.RoomPage
+		decode(t, body, &page)
+		for _, item := range page.Items {
+			if item.Id == side.Id && item.DirectPeerActive != nil && *item.DirectPeerActive == want {
+				return
+			}
+		}
+		t.Fatalf("missing side chat with live peer=%t", want)
+	}
+	assertPeer(true)
 	status, _, body = env.request(alice, http.MethodDelete, "/v0/tenants/"+acmeTenant+"/agents/"+registered.Actor.ID, nil, "")
 	if status != http.StatusNoContent {
 		t.Fatalf("delete Direct Room Agent status=%d body=%s", status, body)
 	}
+	assertPeer(false)
 	// The one Human is the Agent's Sponsor, so deleting the Agent also starts
 	// deleting the Sponsor's Direct Room with it.
 	status, _, body = env.request(alice, http.MethodGet, "/v0/rooms/"+directRoomID, nil, "")

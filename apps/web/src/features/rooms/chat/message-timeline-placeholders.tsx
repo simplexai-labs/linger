@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { ForkChatContext } from "./agent-chat-tools";
 import { Message01Icon } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/ui/icon";
@@ -9,6 +11,7 @@ import { chatMessages } from "./chat.messages";
 /** Invites the first Message in a Room that has none. */
 export function MessageTimelineEmptyState() {
   const t = useT();
+  const privateChat = useContext(ForkChatContext);
   return (
     <div className="text-center">
       <span className="mx-auto flex size-11 items-center justify-center rounded-lg bg-app-rail text-app-muted">
@@ -18,7 +21,11 @@ export function MessageTimelineEmptyState() {
         {t(chatMessages.emptyTimelineTitle)}
       </h2>
       <p className="mt-1 text-sm text-app-muted">
-        {t(chatMessages.emptyTimelineBody)}
+        {t(
+          privateChat
+            ? chatMessages.privateChatBody
+            : chatMessages.emptyTimelineBody,
+        )}
       </p>
     </div>
   );

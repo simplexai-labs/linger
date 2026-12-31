@@ -135,11 +135,15 @@ func (p *mobilePhone) next() (mobileFrame, error) {
 }
 
 // do sends one request and returns its status and body, or the reset code.
-func (p *mobilePhone) do(method, path string, body any) (int, []byte, string) {
+func (p *mobilePhone) do(method, path string, body any, key ...string) (int, []byte, string) {
 	p.t.Helper()
 	stream := p.stream
 	p.stream += 2
-	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": map[string][]string{"Content-Type": {"application/json"}}})
+	headers := map[string][]string{"Content-Type": {"application/json"}}
+	if len(key) > 0 {
+		headers["Idempotency-Key"] = key
+	}
+	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": headers})
 	p.frame(1, stream, head)
 	if body != nil {
 		encoded, _ := json.Marshal(body)
@@ -269,6 +273,39 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	status, body, _ = phone.do(http.MethodGet, "/v0/me", nil)
 	if status != 200 || !strings.Contains(string(body), "alice@example.com") {
 		t.Fatalf("phone /v0/me = %d %s", status, body)
+	}
+	post := func(path string, req map[string]any, key string) string {
+		t.Helper()
+		status, body, reset := phone.do(http.MethodPost, path, req, key)
+		if status != 201 {
+			t.Fatalf("phone chat %s: %d %s %s", key, status, body, reset)
+		}
+		var response struct {
+			ID string `json:"id"`
+		}
+		decode(t, body, &response)
+		return response.ID
+	}
+	const chats = "/v0/tenants/" + acmeTenant + "/agent-chats"
+	side := post(chats, map[string]any{"kind": "side", "agent_actor_id": chatAgent}, "mobile-side")
+	msg := humanTextMessage("From my phone")
+	msg["delivery_mode"] = "queue"
+	anchor := post("/v0/rooms/"+side+"/messages", msg, "mobile-queue")
+	fork := post(chats, map[string]any{"kind": "fork", "agent_actor_id": chatAgent, "origin_room_id": side, "origin_message_id": anchor}, "mobile-fork")
+	followUp := humanTextMessage("Try the current turn")
+	followUp["delivery_mode"], followUp["target_run_id"] = "steer", "finished-run"
+	id := post("/v0/rooms/"+fork+"/messages", followUp, "mobile-steer")
+	if status, body, _ := phone.do(http.MethodGet, "/v0/rooms/"+fork+"/messages/"+id, nil); status != 200 || !containsJSONText(body, "target_not_running") || !containsJSONText(body, "queued") {
+		t.Fatalf("phone fallback %d %s", status, body)
+	}
+	if status, body, _ := phone.do(http.MethodDelete, "/v0/rooms/"+side, nil); status != 204 {
+		t.Fatalf("phone close %d %s", status, body)
+	}
+	if status, body, _ := phone.do(http.MethodGet, "/v0/rooms/"+fork, nil); status != 200 || !containsJSONText(body, "From my phone") {
+		t.Fatalf("phone fork %d %s", status, body)
+	}
+	if status, _, _ := phone.do(http.MethodGet, "/v0/rooms/"+side+"/messages/"+anchor, nil); status != 404 {
+		t.Fatalf("deleted origin %d", status)
 	}
 	if status, _, _ := phone.do(http.MethodPost, "/v0/account/email", map[string]any{"current_password": alicePassword, "new_email": "alice-next@example.com"}); status != http.StatusNotFound {
 		t.Fatalf("email change from a phone = %d", status)
