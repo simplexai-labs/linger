@@ -307,7 +307,7 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	bundledLocalModelsTool := startupKitRes.BundledTool
-	if bundledLocalModelsTool == nil && localModelsTool != nil {
+	if bundledLocalModelsTool == nil && localModelsTool != nil && startupKitRes.Reason != "bundled_overtake_unverified" {
 		copied := *localModelsTool
 		bundledLocalModelsTool = &copied
 	}
@@ -1510,11 +1510,25 @@ func reconcileStartupLocalModelsConfig(
 			}
 		}
 	}
-	if res.Origin == localmodels.KitOriginBundled && res.Err == nil {
-		if toolsRoot := localmodels.KitToolsRoot(res.Tool); toolsRoot != "" {
-			if existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, res.Tool); readErr == nil && existingBundled != nil {
-				if _, curDir, ok := localmodels.KitDirFromTool(res.Tool); ok && !sameCleanPath(curDir, existingDir) {
-					if err := localmodels.WriteBundledKitRecord(toolsRoot, res.Tool); err != nil {
+	bundledCandidate := res.BundledTool
+	if bundledCandidate == nil && res.Origin == localmodels.KitOriginBundled {
+		bundledCandidate = res.Tool
+	}
+	if bundledCandidate != nil && (res.Err == nil || res.RetiredStale) {
+		if res.Reason == "bundled_overtake_unverified" ||
+			(res.Origin == localmodels.KitOriginBundled && !res.RetiredStale &&
+				(res.Reason == "bundled_overtook_active" || res.Reason == "active_channel_disallowed")) {
+			return
+		}
+		if toolsRoot, curBundledDir, ok := localmodels.KitDirFromTool(bundledCandidate); ok && toolsRoot != "" {
+			if res.Active != nil && sameCleanPath(curBundledDir, res.Active.KitDir) {
+				return
+			}
+			bundledPath := localmodels.BundledKitFilePath(toolsRoot)
+			if _, statErr := os.Lstat(bundledPath); statErr == nil {
+				existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, bundledCandidate)
+				if readErr != nil || existingBundled == nil || !sameCleanPath(curBundledDir, existingDir) {
+					if err := localmodels.WriteBundledKitRecord(toolsRoot, bundledCandidate); err != nil {
 						slog.Warn("localmodels.bundled_baseline_refresh_failed", "error", err)
 					}
 				}

@@ -218,8 +218,27 @@ func TestVerifyDesktopAppManifestLocalmodelsAndActiveKitResolution(t *testing.T)
 		t.Fatalf("expected active app-v3 kit to win over older stable bundled baseline, got %+v", res)
 	}
 
-	// When a newer Shell bundles 0.2.0, ResolveEffectiveKit retires the older active.json.
-	overtaken := ResolveEffectiveKit(toolsRoot, &Tool{
+	// Unparseable BundledVersion (CompareKitVersion error) must fail closed WITHOUT retiring app-v3 active.json.
+	cmpErrRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          filepath.Join(toolsRoot, strings.Repeat("1", 64), "python"),
+		ModuleDirectory: filepath.Join(toolsRoot, strings.Repeat("1", 64), "modules"),
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			DesktopPublicKey: pub,
+			LingerVersion:    "0.3.0",
+		},
+		BundledVersion: "not-a-valid-version",
+		RetireStale:    true,
+	})
+	if cmpErrRes.Origin != KitOriginBundled || cmpErrRes.RetiredStale || cmpErrRes.Reason != "version_compare_failed" || cmpErrRes.Err == nil {
+		t.Fatalf("expected non-destructive version_compare_failed for app-v3, got %+v", cmpErrRes)
+	}
+	if _, statErr := os.Stat(ActiveKitFilePath(toolsRoot)); statErr != nil {
+		t.Fatalf("version_compare_failed deleted app-v3 active.json: %v", statErr)
+	}
+
+	// Absent newer Shell bundled baseline (0.2.0 not on disk) preserves app-v3 active.json.
+	absentOvertaken := ResolveEffectiveKit(toolsRoot, &Tool{
 		Python:          filepath.Join(toolsRoot, strings.Repeat("2", 64), "python"),
 		ModuleDirectory: filepath.Join(toolsRoot, strings.Repeat("2", 64), "modules"),
 	}, ResolveEffectiveKitOptions{
@@ -230,8 +249,31 @@ func TestVerifyDesktopAppManifestLocalmodelsAndActiveKitResolution(t *testing.T)
 		BundledVersion: "0.2.0",
 		RetireStale:    true,
 	})
+	if absentOvertaken.Origin != KitOriginActive || absentOvertaken.Active == nil || absentOvertaken.Tool == nil || absentOvertaken.Tool.Python != pyExec || absentOvertaken.Tool.ModuleDirectory != unpacked.ModuleDirectory || absentOvertaken.RetiredStale || absentOvertaken.Reason != "bundled_overtake_unverified" {
+		t.Fatalf("expected absent newer bundled kit to keep app-v3 active kit running, got %+v", absentOvertaken)
+	}
+	if _, statErr := os.Stat(ActiveKitFilePath(toolsRoot)); statErr != nil {
+		t.Fatalf("absent newer bundled kit deleted app-v3 active.json: %v", statErr)
+	}
+
+	// Once the newer Shell bundled 0.2.0 verifies on disk, ResolveEffectiveKit retires the older active.json.
+	_, newerPy, newerMod, _ := createFakeKitDir(t, toolsRoot, strings.Repeat("2", 64), "0.2.0", strings.Repeat("2", 40))
+	overtaken := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          newerPy,
+		ModuleDirectory: newerMod,
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			DesktopPublicKey: pub,
+			LingerVersion:    "0.3.0",
+		},
+		BundledVersion: "0.2.0",
+		RetireStale:    true,
+	})
 	if overtaken.Origin != KitOriginBundled || !overtaken.RetiredStale || overtaken.Reason != "bundled_overtook_active" {
-		t.Fatalf("expected newer bundled kit to retire stale app-v3 active.json, got %+v", overtaken)
+		t.Fatalf("expected verified newer bundled kit to retire stale app-v3 active.json, got %+v", overtaken)
+	}
+	if _, statErr := os.Stat(ActiveKitFilePath(toolsRoot)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected app-v3 active.json deleted after verified overtake, stat err=%v", statErr)
 	}
 }
 

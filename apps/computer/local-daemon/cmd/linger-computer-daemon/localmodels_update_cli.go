@@ -247,7 +247,7 @@ func runLocalModelsUpdateCLIWithHooks(
 		publicKeys:                hooks.publicKeys,
 	})
 	bundledCopy := res.BundledTool
-	if bundledCopy == nil && configuredTool != nil {
+	if bundledCopy == nil && configuredTool != nil && res.Reason != "bundled_overtake_unverified" {
 		copied := *configuredTool
 		bundledCopy = &copied
 	}

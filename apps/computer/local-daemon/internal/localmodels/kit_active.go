@@ -902,6 +902,21 @@ func shouldRetireActiveOnCompatError(err error, opts VerifyKitManifestOptions) b
 	}
 }
 
+func verifyBundledToolOnDisk(cleanRoot string, tool *Tool, target string) bool {
+	if cleanRoot == "" || cleanRoot == "." || tool == nil {
+		return false
+	}
+	toolRoot, kitDir, ok := KitDirFromTool(tool)
+	if !ok || !samePathOrResolvedParent(toolRoot, cleanRoot) {
+		return false
+	}
+	pythonPath, moduleDir, _, err := verifyKitDirectory(cleanRoot, kitDir, target, nil)
+	if err != nil {
+		return false
+	}
+	return samePathOrResolvedParent(pythonPath, tool.Python) && samePathOrResolvedParent(moduleDir, tool.ModuleDirectory)
+}
+
 // ResolveEffectiveKit decides between a verified <toolsRoot>/active.json kit
 // and the bundled/configured baseline kit. It activates active.json iff it
 // verifies cleanly, passes compatibility gates, and is strictly newer than the
@@ -909,6 +924,7 @@ func shouldRetireActiveOnCompatError(err error, opts VerifyKitManifestOptions) b
 // no separate BundledVersion was provided).
 func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveKitOptions) EffectiveKitResolution {
 	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	explicitBundledVersion := strings.TrimSpace(opts.BundledVersion)
 	effectiveBundled := cloneTool(bundled)
 	if cleanRoot != "" && cleanRoot != "." {
 		effectiveBundled = resolveBundledBaseline(cleanRoot, bundled)
@@ -946,7 +962,7 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		}
 	}
 
-	bundledVersion := strings.TrimSpace(opts.BundledVersion)
+	bundledVersion := explicitBundledVersion
 	matchesConfigured := false
 	if bundledVersion == "" && effectiveBundled != nil {
 		if _, configuredKitDir, ok := KitDirFromTool(effectiveBundled); ok && samePathOrResolvedParent(configuredKitDir, active.KitDir) {
@@ -988,14 +1004,48 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 
 	if bundledVersion != "" {
 		cmp, cmpErr := CompareKitVersion(active.Manifest.Version, bundledVersion)
-		if cmpErr != nil || cmp <= 0 {
+		if cmpErr != nil {
+			return EffectiveKitResolution{
+				Tool:        cloneTool(effectiveBundled),
+				BundledTool: cloneTool(effectiveBundled),
+				Origin:      KitOriginBundled,
+				Reason:      "version_compare_failed",
+				Err:         cmpErr,
+			}
+		}
+		if cmp <= 0 {
+			overtakingBundled := effectiveBundled
+			overtakingVerified := false
+			if explicitBundledVersion != "" {
+				if bundled != nil && verifyBundledToolOnDisk(cleanRoot, bundled, opts.Target) {
+					overtakingBundled = cloneTool(bundled)
+					overtakingVerified = true
+				}
+			} else {
+				overtakingVerified = verifyBundledToolOnDisk(cleanRoot, effectiveBundled, opts.Target)
+			}
+			if !overtakingVerified {
+				var verifiedFallback *Tool
+				if cleanRoot != "" && cleanRoot != "." {
+					if recorded, _, readErr := ReadVerifiedBundledKit(cleanRoot, effectiveBundled); readErr == nil && recorded != nil {
+						verifiedFallback = recorded
+					}
+				}
+				return EffectiveKitResolution{
+					Tool:        buildActiveTool(active, effectiveBundled),
+					BundledTool: verifiedFallback,
+					Origin:      KitOriginActive,
+					Active:      active,
+					Reason:      "bundled_overtake_unverified",
+				}
+			}
 			retired := false
 			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
 				retired = true
 			}
 			return EffectiveKitResolution{
-				Tool:         cloneTool(effectiveBundled),
-				BundledTool:  cloneTool(effectiveBundled),
+				Tool:         cloneTool(overtakingBundled),
+				BundledTool:  cloneTool(overtakingBundled),
 				Origin:       KitOriginBundled,
 				RetiredStale: retired,
 				Reason:       "bundled_overtook_active",

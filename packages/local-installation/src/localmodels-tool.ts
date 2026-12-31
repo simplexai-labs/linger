@@ -893,10 +893,16 @@ export interface ToolPrepareDependencies {
 const KIT_LOCK_POLL_MS = 250;
 const KIT_LOCK_WAIT_MS = 10 * 60_000;
 
+interface ResolvedToolForPrepare {
+  source: LocalmodelsToolSource;
+  origin: "active" | "bundled";
+  baseline?: LocalmodelsToolSource;
+}
+
 async function resolveToolForPrepare(
   home: string,
   dependencies: ToolPrepareDependencies,
-): Promise<{ source: LocalmodelsToolSource; origin: "active" | "bundled" }> {
+): Promise<ResolvedToolForPrepare> {
   if (dependencies.source !== undefined && dependencies.origin !== undefined) {
     return {
       source: validateToolSource(dependencies.source),
@@ -904,8 +910,11 @@ async function resolveToolForPrepare(
     };
   }
   const baseline = dependencies.source ?? pinnedToolSource();
+  // Resolve non-destructively before staging so offline failures or aborts
+  // never retire a working active.json; prepareLocalmodelsTool reconciles with
+  // retireStale: true once the prepared kit is verified on disk.
   const resolved = await resolveEffectiveToolSource(home, baseline, {
-    retireStale: true,
+    retireStale: false,
     // Installer and headless callers have no Desktop shell version; the Go
     // Daemon enforces the kit's compatibility when it activates it.
     allowMissingLingerVersion: true,
@@ -919,6 +928,7 @@ async function resolveToolForPrepare(
   return {
     source: validateToolSource(resolved.source),
     origin: resolved.origin,
+    baseline,
   };
 }
 
@@ -1250,10 +1260,11 @@ async function prepareLocalmodelsTool(
   home: string,
   options: Options = {},
   dependencies: ToolPrepareDependencies = {},
-  resolved?: { source: LocalmodelsToolSource; origin: "active" | "bundled" },
+  resolved?: ResolvedToolForPrepare,
 ) {
-  const { source, origin: effectiveOrigin } =
+  const effectiveResolved =
     resolved ?? (await resolveToolForPrepare(home, dependencies));
+  const { source, origin: effectiveOrigin } = effectiveResolved;
   const sharedRuntime = source.pythonRuntime
     ? await prepareSharedPythonRuntime(
         home,
@@ -1313,6 +1324,15 @@ async function prepareLocalmodelsTool(
     options,
     dependencies,
   );
+  if (effectiveResolved.baseline !== undefined && !options.signal?.aborted) {
+    await resolveEffectiveToolSource(home, effectiveResolved.baseline, {
+      retireStale: true,
+      allowMissingLingerVersion: true,
+      ...(dependencies.publicKeys
+        ? { publicKeys: dependencies.publicKeys }
+        : {}),
+    });
+  }
   return {
     ...kit.value,
     changed: kit.changed || Boolean(sharedRuntime?.changed),
@@ -2587,6 +2607,7 @@ export async function installedPinnedTool(
     lingerVersion?: string;
     daemonVersion?: string;
     allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     updateChannel?: string;
     platform?: NodeJS.Platform;
     arch?: string;
@@ -2595,31 +2616,34 @@ export async function installedPinnedTool(
 ): Promise<LocalmodelsToolLocation | undefined> {
   const devTool = configuredDevTool();
   if (devTool) return devTool;
-  const resolved = await resolveEffectiveToolSource(
-    home,
-    pinnedSource ?? pinnedToolSource(),
-    {
-      retireStale: false,
-      ...(options.lingerVersion !== undefined
-        ? { lingerVersion: options.lingerVersion }
-        : {}),
-      ...(options.daemonVersion !== undefined
-        ? { daemonVersion: options.daemonVersion }
-        : {}),
-      ...(options.allowMissingLingerVersion !== undefined
-        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
-        : {}),
-      ...(options.updateChannel !== undefined
-        ? { updateChannel: options.updateChannel }
-        : {}),
-      ...(options.platform ? { platform: options.platform } : {}),
-      ...(options.arch ? { arch: options.arch } : {}),
-      ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
-    },
-  );
+  const baseline = pinnedSource ?? pinnedToolSource();
+  const resolveOptions = {
+    ...(options.lingerVersion !== undefined
+      ? { lingerVersion: options.lingerVersion }
+      : {}),
+    ...(options.daemonVersion !== undefined
+      ? { daemonVersion: options.daemonVersion }
+      : {}),
+    ...(options.allowMissingLingerVersion !== undefined
+      ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
+      : {}),
+    ...(options.updateChannel !== undefined
+      ? { updateChannel: options.updateChannel }
+      : {}),
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.arch ? { arch: options.arch } : {}),
+    ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+  };
+  // Resolve non-destructively before verifying on disk so an offline Shell
+  // upgrade whose newly bundled kit is absent or damaged preserves active.json.
+  const resolved = await resolveEffectiveToolSource(home, baseline, {
+    ...resolveOptions,
+    retireStale: false,
+  });
   const source = resolved.source;
   if (!source) return;
   const directory = kitDirectory(home, source);
+  let location: LocalmodelsToolLocation | undefined;
   try {
     let resolvedRuntimePython: string | undefined;
     if (source.pythonRuntime) {
@@ -2630,7 +2654,7 @@ export async function installedPinnedTool(
       if (!rt) return undefined;
       resolvedRuntimePython = rt.python;
     }
-    return await verifyInstalledWithRepairLock(directory, (access) =>
+    location = await verifyInstalledWithRepairLock(directory, (access) =>
       installedKit(directory, source, access, resolvedRuntimePython),
     );
   } catch (cause) {
@@ -2639,6 +2663,14 @@ export async function installedPinnedTool(
       { cause },
     );
   }
+  if (!location) return undefined;
+  if (options.retireStale) {
+    await resolveEffectiveToolSource(home, baseline, {
+      ...resolveOptions,
+      retireStale: true,
+    });
+  }
+  return location;
 }
 /**
  * The kit this release pins, from the installer's published metadata

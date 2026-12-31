@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -296,6 +297,244 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
 	if explicitRes.Origin != localmodels.KitOriginActive || explicitRes.RetiredStale || explicitHandle.Current().Python != activePy {
 		t.Fatalf("expected explicit requestedChannel=next to persist under default stable policy, got res=%+v", explicitRes)
+	}
+}
+
+func TestReconcileStartupLocalModelsConfigRefreshesBundledJSONAcrossUpgradeQuadrants(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = 0x79
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	keyID := "quadrant-test-key"
+	keys := map[string]ed25519.PublicKey{keyID: priv.Public().(ed25519.PublicKey)}
+
+	base := t.TempDir()
+	toolsRoot := filepath.Join(base, "tools", "localmodels")
+	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldBundledDir, oldPy, oldMod, _ := createStartupKitFixture(t, toolsRoot, strings.Repeat("1", 64), "0.1.0-dev.113", strings.Repeat("1", 40))
+	newBundledDir, newPy, newMod, _ := createStartupKitFixture(t, toolsRoot, strings.Repeat("2", 64), "0.1.0-dev.115", strings.Repeat("2", 40))
+	activeDir, activePy, activeMod, activeManifestSha := createStartupKitFixture(t, toolsRoot, strings.Repeat("3", 64), "0.1.0-dev.120", strings.Repeat("3", 40))
+
+	stateDir, modelsDir := filepath.Join(base, "state"), filepath.Join(base, "models")
+	oldBundledTool := &localmodels.Tool{Python: oldPy, ModuleDirectory: oldMod, StateDirectory: stateDir, BaseDirectory: modelsDir}
+	newBundledTool := &localmodels.Tool{Python: newPy, ModuleDirectory: newMod, StateDirectory: stateDir, BaseDirectory: modelsDir}
+	if err := localmodels.WriteBundledKitRecord(toolsRoot, oldBundledTool); err != nil {
+		t.Fatal(err)
+	}
+
+	target := localmodels.CurrentKitTarget()
+	raw, err := json.Marshal(map[string]any{
+		"schema": 2, "keyId": keyID, "channel": localmodels.KitChannelNext, "sequence": 120,
+		"publishedAt": "2026-12-06T00:00:00Z", "version": "0.1.0.dev120", "npmVersion": "0.1.0-dev.120",
+		"sourceCommit": strings.Repeat("3", 40),
+		"compatibility": map[string]any{
+			"cliContract": "3.1", "archiveLayout": "npm-package-v1", "minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil, "minDaemonVersion": "0.79.0", "kitPythonMinor": "3.12", "maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex": "localmodels.runtime-index/v1", "libraryStatus": "localmodels.library-status/v1",
+				"libraryJob": "localmodels.library-job/v1", "speechStatus": "localmodels.speech-status/v1",
+				"ttsStatus": "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{"speechSidecar": 1, "ttsSidecar": 1},
+		},
+		"rollout":          map[string]any{"percent": 100, "salt": "0.1.0.dev120"},
+		"runtimeVersions":  map[string]string{"claude": "2.1.290", "codex": "0.170.0", "pi": "1.3.0"},
+		"runtimeBaselines": map[string]string{"claude": "2.1.282", "codex": "0.166.0", "pi": "1.2.0"},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":    "https://downloads.example.com/kits/0.1.0.dev120/" + target + ".tgz",
+				"sha256": strings.Repeat("3", 64), "bytes": 102400,
+				"sourceCommit": strings.Repeat("3", 40), "manifestSha256": activeManifestSha,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localmodels.WriteActiveKitRecord(toolsRoot, localmodels.ActiveKitRecord{
+		Schema: localmodels.ActiveKitRecordSchema, ManifestRaw: string(raw),
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw)),
+		Target:    target, KitDir: activeDir, UpdatedAt: "2026-12-06T01:02:03Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shell upgraded oldBundled (dev113) -> newBundled (dev115) while active (dev120) stays newer:
+	// Daemon keeps active (dev120) AND refreshes bundled.json to newBundledDir.
+	handle, res := resolveStartupLocalModelsTool(newBundledTool, map[string]string{
+		"LINGER_APP_VERSION":                "0.2.5",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": localmodels.KitChannelNext,
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
+	if res.Origin != localmodels.KitOriginActive || handle.Current().Python != activePy || handle.Current().ModuleDirectory != activeMod {
+		t.Fatalf("expected active dev120 preserved, got handle=%+v res=%+v", handle.Current(), res)
+	}
+	reconcileStartupLocalModelsConfig("", newBundledTool, res)
+	if gotBundled, gotDir, err := localmodels.ReadVerifiedBundledKit(toolsRoot, nil); err != nil || gotBundled == nil || gotDir != newBundledDir || gotDir == oldBundledDir {
+		t.Fatalf("expected bundled.json refreshed to newBundledDir %q, got dir=%q err=%v", newBundledDir, gotDir, err)
+	}
+
+	// Explicit BundledVersion equal to active (dev120 == dev120) retires active.json
+	// without letting the older bundled.json override the caller's BundledVersion.
+	equalBundledTool := &localmodels.Tool{Python: activePy, ModuleDirectory: activeMod, StateDirectory: stateDir, BaseDirectory: modelsDir}
+	equalRes := localmodels.ResolveEffectiveKit(toolsRoot, equalBundledTool, localmodels.ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{PublicKeys: keys, LingerVersion: "0.2.5", DaemonVersion: "0.79.0"},
+		BundledVersion:           "0.1.0.dev120",
+		UpdateChannel:            localmodels.KitChannelNext,
+		RetireStale:              true,
+	})
+	if equalRes.Origin != localmodels.KitOriginBundled || !equalRes.RetiredStale || equalRes.Reason != "bundled_overtook_active" {
+		t.Fatalf("expected equal bundled version to retire active.json, got %+v", equalRes)
+	}
+	if _, statErr := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected active.json deleted when new_bundled == active, stat err=%v", statErr)
+	}
+	reconcileStartupLocalModelsConfig("", equalBundledTool, equalRes)
+	if gotEqualBundled, gotEqualDir, err := localmodels.ReadVerifiedBundledKit(toolsRoot, nil); err != nil || gotEqualBundled == nil || gotEqualDir != activeDir {
+		t.Fatalf("expected bundled.json refreshed to activeDir %q after equal retirement, got dir=%q err=%v", activeDir, gotEqualDir, err)
+	}
+}
+
+func TestReconcileStartupLocalModelsConfigNeverOverwritesBundledJSONWhenActiveUnretired(t *testing.T) {
+	base := t.TempDir()
+	toolsRoot := filepath.Join(base, "tools", "localmodels")
+	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priorDir, priorPy, priorMod, _ := createStartupKitFixture(t, toolsRoot, strings.Repeat("1", 64), "0.2.0", strings.Repeat("1", 40))
+	activeDir, activePy, activeMod, _ := createStartupKitFixture(t, toolsRoot, strings.Repeat("2", 64), "0.2.1", strings.Repeat("2", 40))
+	priorTool := &localmodels.Tool{Python: priorPy, ModuleDirectory: priorMod}
+	activeTool := &localmodels.Tool{Python: activePy, ModuleDirectory: activeMod}
+	if err := localmodels.WriteBundledKitRecord(toolsRoot, priorTool); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, reason := range []string{"bundled_overtook_active", "active_channel_disallowed"} {
+		reconcileStartupLocalModelsConfig("", activeTool, localmodels.EffectiveKitResolution{
+			Tool:         activeTool,
+			BundledTool:  activeTool,
+			Origin:       localmodels.KitOriginBundled,
+			RetiredStale: false,
+			Reason:       reason,
+		})
+		got, gotDir, err := localmodels.ReadVerifiedBundledKit(toolsRoot, nil)
+		if err != nil || got == nil || gotDir != priorDir || gotDir == activeDir {
+			t.Fatalf("reason=%s with RetiredStale=false overwrote bundled.json: got dir=%q want %q err=%v", reason, gotDir, priorDir, err)
+		}
+	}
+
+	// Startup path with a damaged overtaking bundled kit keeps the verified active kit running,
+	// preserves active.json and bundled.json, and emits no bundled_baseline_refresh_failed warning.
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = 0x81
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	keyID := "unverified-overtake-startup-key"
+	keys := map[string]ed25519.PublicKey{keyID: priv.Public().(ed25519.PublicKey)}
+	target := localmodels.CurrentKitTarget()
+	activeDir2, activePy2, activeMod2, activeManifestSha2 := createStartupKitFixture(t, toolsRoot, strings.Repeat("3", 64), "0.2.1", strings.Repeat("3", 40))
+	damagedDir, damagedPy, damagedMod, _ := createStartupKitFixture(t, toolsRoot, strings.Repeat("4", 64), "0.2.2", strings.Repeat("4", 40))
+	if err := os.WriteFile(filepath.Join(damagedDir, "tool.json"), []byte(`{"corrupt":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema": 2, "keyId": keyID, "channel": localmodels.KitChannelStable, "sequence": 201,
+		"publishedAt": "2026-12-06T00:00:00Z", "version": "0.2.1", "npmVersion": "0.2.1",
+		"sourceCommit": strings.Repeat("3", 40),
+		"compatibility": map[string]any{
+			"cliContract": "3.1", "archiveLayout": "npm-package-v1", "minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil, "minDaemonVersion": "0.79.0", "kitPythonMinor": "3.12", "maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex": "localmodels.runtime-index/v1", "libraryStatus": "localmodels.library-status/v1",
+				"libraryJob": "localmodels.library-job/v1", "speechStatus": "localmodels.speech-status/v1",
+				"ttsStatus": "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{"speechSidecar": 1, "ttsSidecar": 1},
+		},
+		"rollout":          map[string]any{"percent": 100, "salt": "0.2.1"},
+		"runtimeVersions":  map[string]string{"claude": "2.1.290", "codex": "0.170.0", "pi": "1.3.0"},
+		"runtimeBaselines": map[string]string{"claude": "2.1.282", "codex": "0.166.0", "pi": "1.2.0"},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":    "https://downloads.example.com/kits/0.2.1/" + target + ".tgz",
+				"sha256": strings.Repeat("3", 64), "bytes": 102400,
+				"sourceCommit": strings.Repeat("3", 40), "manifestSha256": activeManifestSha2,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localmodels.WriteActiveKitRecord(toolsRoot, localmodels.ActiveKitRecord{
+		Schema: localmodels.ActiveKitRecordSchema, ManifestRaw: string(raw),
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw)),
+		Target:    target, KitDir: activeDir2, UpdatedAt: "2026-12-06T01:02:03Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	damagedTool := &localmodels.Tool{Python: damagedPy, ModuleDirectory: damagedMod}
+	handle, startupRes := resolveStartupLocalModelsTool(damagedTool, map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
+	if startupRes.Origin != localmodels.KitOriginActive || startupRes.Active == nil || startupRes.RetiredStale || startupRes.Reason != "bundled_overtake_unverified" || handle.Current().Python != activePy2 || handle.Current().ModuleDirectory != activeMod2 {
+		t.Fatalf("expected startup to keep verified active kit on damaged overtaking bundled kit, got handle=%+v res=%+v", handle.Current(), startupRes)
+	}
+	if startupRes.BundledTool == nil || startupRes.BundledTool.Python != priorPy || startupRes.BundledTool.ModuleDirectory != priorMod {
+		t.Fatalf("expected startup BundledTool to surface verified bundled.json (%q), got %+v", priorPy, startupRes.BundledTool)
+	}
+	if _, statErr := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); statErr != nil {
+		t.Fatalf("expected active.json preserved on disk: %v", statErr)
+	}
+	reconcileStartupLocalModelsConfig("", damagedTool, startupRes)
+	if got, gotDir, err := localmodels.ReadVerifiedBundledKit(toolsRoot, nil); err != nil || got == nil || gotDir != priorDir {
+		t.Fatalf("expected bundled.json untouched (%q), got dir=%q err=%v", priorDir, gotDir, err)
+	}
+	if strings.Contains(logBuf.String(), "localmodels.bundled_baseline_refresh_failed") {
+		t.Fatalf("unexpected bundled_baseline_refresh_failed warning on bundled_overtake_unverified: %s", logBuf.String())
+	}
+
+	// Without bundled.json, CLI --rollback against damagedTool must NOT fall back to damagedTool
+	// and must keep active.json intact.
+	if err := os.Remove(localmodels.BundledKitFilePath(toolsRoot)); err != nil {
+		t.Fatal(err)
+	}
+	var cliOut bytes.Buffer
+	rbCode := runLocalModelsUpdateCLIWithHooks(
+		context.Background(),
+		[]string{
+			"--rollback", "--offline", "--json",
+			"--tools-root", toolsRoot,
+			"--python", damagedPy,
+			"--module-dir", damagedMod,
+			"--state-dir", filepath.Join(base, "state"),
+			"--base-dir", filepath.Join(base, "models"),
+		},
+		map[string]string{"LINGER_APP_VERSION": "0.2.5"},
+		&cliOut,
+		localModelsUpdateCLIHooks{publicKeys: keys},
+	)
+	if rbCode == 0 {
+		t.Fatalf("expected --rollback without verified bundled.json to fail closed instead of activating damaged kit; out=%s", cliOut.String())
+	}
+	if _, statErr := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); statErr != nil {
+		t.Fatalf("expected active.json preserved after refused rollback: %v", statErr)
 	}
 }
 

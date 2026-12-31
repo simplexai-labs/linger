@@ -1,11 +1,13 @@
 package localmodels
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -969,5 +971,267 @@ func TestHostCompatRecordReadWrite(t *testing.T) {
 		if mode := info.Mode().Perm(); mode != 0o600 {
 			t.Fatalf("host-compat file mode = %04o, want 0600", mode)
 		}
+	}
+}
+
+func TestResolveEffectiveKitPreservesActiveOnUnverifiedOvertakeAndCompareError(t *testing.T) {
+	signer := newTestKitSigner(t, "linger-kit-test", 0x61)
+	base := t.TempDir()
+	toolsRoot := filepath.Join(base, "tools", "localmodels")
+	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	activeSha := strings.Repeat("a", 64)
+	activeDir, activePy, activeMod, activeManifestSha := createFakeKitDir(t, toolsRoot, activeSha, "0.2.1", strings.Repeat("a", 40))
+	raw, sig := buildSignedTestManifest(t, signer, KitChannelStable, "0.2.1", activeSha, strings.Repeat("a", 40), activeManifestSha, "0.2.2")
+	writeActive := func() {
+		t.Helper()
+		if err := WriteActiveKitRecord(toolsRoot, ActiveKitRecord{
+			Schema:      ActiveKitRecordSchema,
+			ManifestRaw: string(raw),
+			Signature:   sig,
+			Target:      CurrentKitTarget(),
+			KitDir:      activeDir,
+			UpdatedAt:   "2026-12-06T01:02:03Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeActive()
+
+	baseOpts := VerifyKitManifestOptions{
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}
+
+	// (a) Absent overtaking bundled kit on disk must NOT retire active.json.
+	absentSha := strings.Repeat("b", 64)
+	absentRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          filepath.Join(toolsRoot, absentSha, "python", "bin", "python3"),
+		ModuleDirectory: filepath.Join(toolsRoot, absentSha, "modules"),
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: baseOpts,
+		BundledVersion:           "0.2.2",
+		RetireStale:              true,
+	})
+	if absentRes.Origin != KitOriginActive || absentRes.Active == nil || absentRes.Tool == nil || absentRes.Tool.Python != activePy || absentRes.Tool.ModuleDirectory != activeMod || absentRes.RetiredStale || absentRes.Reason != "bundled_overtake_unverified" {
+		t.Fatalf("expected absent overtaking bundled kit to keep active kit running, got %+v", absentRes)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("absent overtaking bundled kit deleted active.json: %v", err)
+	}
+
+	// (c) Damaged overtaking bundled kit on disk must NOT retire active.json.
+	damagedSha := strings.Repeat("c", 64)
+	damagedDir, damagedPy, damagedMod, _ := createFakeKitDir(t, toolsRoot, damagedSha, "0.2.2", strings.Repeat("c", 40))
+	if err := os.WriteFile(filepath.Join(damagedDir, "tool.json"), []byte(`{"corrupt":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	damagedRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          damagedPy,
+		ModuleDirectory: damagedMod,
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: baseOpts,
+		BundledVersion:           "0.2.2",
+		RetireStale:              true,
+	})
+	if damagedRes.Origin != KitOriginActive || damagedRes.Active == nil || damagedRes.Tool == nil || damagedRes.Tool.Python != activePy || damagedRes.Tool.ModuleDirectory != activeMod || damagedRes.BundledTool != nil || damagedRes.RetiredStale || damagedRes.Reason != "bundled_overtake_unverified" {
+		t.Fatalf("expected damaged overtaking bundled kit to keep active kit running with nil BundledTool, got %+v", damagedRes)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("damaged overtaking bundled kit deleted active.json: %v", err)
+	}
+
+	// Without bundled.json, KitUpdater.Rollback must refuse (ErrKitNoRollbackTarget) and keep active.json intact.
+	noBaselineUpdater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:    NewToolHandleWithOrigin(damagedRes.Tool, damagedRes.Origin),
+		BundledTool:   damagedRes.BundledTool,
+		ToolsRoot:     toolsRoot,
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	})
+	if _, rbErr := noBaselineUpdater.Rollback(context.Background()); !errors.Is(rbErr, ErrKitNoRollbackTarget) {
+		t.Fatalf("expected ErrKitNoRollbackTarget without verified bundled.json, got %v", rbErr)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("failed rollback deleted active.json: %v", err)
+	}
+
+	// With a verified prior bundled.json, bundled_overtake_unverified must surface that verified baseline
+	// as BundledTool (never damagedDir) so rollback targets priorBundled instead of the damaged kit.
+	priorSha := strings.Repeat("1", 64)
+	_, priorPy, priorMod, _ := createFakeKitDir(t, toolsRoot, priorSha, "0.2.0", strings.Repeat("1", 40))
+	priorTool := &Tool{Python: priorPy, ModuleDirectory: priorMod}
+	if err := WriteBundledKitRecord(toolsRoot, priorTool); err != nil {
+		t.Fatal(err)
+	}
+	damagedWithBaselineRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          damagedPy,
+		ModuleDirectory: damagedMod,
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: baseOpts,
+		BundledVersion:           "0.2.2",
+		RetireStale:              true,
+	})
+	if damagedWithBaselineRes.Origin != KitOriginActive || damagedWithBaselineRes.Reason != "bundled_overtake_unverified" || damagedWithBaselineRes.BundledTool == nil || damagedWithBaselineRes.BundledTool.Python != priorPy || damagedWithBaselineRes.BundledTool.ModuleDirectory != priorMod {
+		t.Fatalf("expected verified bundled.json baseline as BundledTool, got %+v", damagedWithBaselineRes.BundledTool)
+	}
+	withBaselineHandle := NewToolHandleWithOrigin(damagedWithBaselineRes.Tool, damagedWithBaselineRes.Origin)
+	withBaselineUpdater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:    withBaselineHandle,
+		BundledTool:   damagedWithBaselineRes.BundledTool,
+		ToolsRoot:     toolsRoot,
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	})
+	if rbStatus, rbErr := withBaselineUpdater.Rollback(context.Background()); rbErr != nil || rbStatus.State != KitUpdateStateRolledBack || withBaselineHandle.Current().Python != priorPy {
+		t.Fatalf("expected rollback to verified prior bundled.json (%q), got status=%+v cur=%+v err=%v", priorPy, rbStatus, withBaselineHandle.Current(), rbErr)
+	}
+	// Restore active.json and clear bundled.json for subsequent checks.
+	if err := os.Remove(BundledKitFilePath(toolsRoot)); err != nil {
+		t.Fatal(err)
+	}
+	writeActive()
+
+	// (d) npm-package-v2 overtaking bundled kit whose shared Python runtime is missing must NOT retire active.json.
+	v2Sha := strings.Repeat("d", 64)
+	v2Dir := filepath.Join(toolsRoot, v2Sha)
+	v2Mod := filepath.Join(v2Dir, "modules")
+	if err := os.MkdirAll(v2Mod, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rtSha := strings.Repeat("e", 64)
+	target := CurrentKitTarget()
+	parts := strings.Split(target, "-")
+	v2ToolJSON, err := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"archiveLayout": SupportedKitArchiveLayoutV2,
+		"platform":      parts[0],
+		"arch":          parts[1],
+		"sourceCommit":  strings.Repeat("d", 40),
+		"python":        "python/bin/python3",
+		"moduleDir":     "modules",
+		"pythonRuntime": map[string]any{
+			"package":        "@simplexai/localmodels-python-" + target,
+			"version":        "3.12.16",
+			"sha256":         rtSha,
+			"bytes":          40000000,
+			"manifestSha256": strings.Repeat("f", 64),
+			"python":         "python/bin/python3",
+		},
+		"assets": map[string]string{"modules/localmodels/__init__.py": strings.Repeat("1", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v2Dir, "tool.json"), v2ToolJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v2MissingRtRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          filepath.Join(toolsRoot, kitRuntimesDirName, rtSha, "python", "bin", "python3"),
+		ModuleDirectory: v2Mod,
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: baseOpts,
+		BundledVersion:           "0.2.3",
+		RetireStale:              true,
+	})
+	if v2MissingRtRes.Origin != KitOriginActive || v2MissingRtRes.Active == nil || v2MissingRtRes.Tool == nil || v2MissingRtRes.Tool.Python != activePy || v2MissingRtRes.Tool.ModuleDirectory != activeMod || v2MissingRtRes.RetiredStale || v2MissingRtRes.Reason != "bundled_overtake_unverified" {
+		t.Fatalf("expected v2 overtaking kit with missing runtime to keep active kit running, got %+v", v2MissingRtRes)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("v2 overtaking kit with missing runtime deleted active.json: %v", err)
+	}
+
+	// (e) Verified overtaking bundled kit on disk retires active.json cleanly.
+	_, verifiedPy, verifiedMod, _ := createFakeKitDir(t, toolsRoot, absentSha, "0.2.2", strings.Repeat("b", 40))
+	verifiedRes := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          verifiedPy,
+		ModuleDirectory: verifiedMod,
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: baseOpts,
+		BundledVersion:           "0.2.2",
+		RetireStale:              true,
+	})
+	if verifiedRes.Origin != KitOriginBundled || !verifiedRes.RetiredStale || verifiedRes.Reason != "bundled_overtook_active" {
+		t.Fatalf("expected verified overtaking bundled kit to retire active.json, got %+v", verifiedRes)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); !os.IsNotExist(err) {
+		t.Fatalf("expected active.json deleted after verified overtake, stat err=%v", err)
+	}
+}
+
+func TestResolveEffectiveKitExplicitBundledVersionPreservesBundledJSONFallback(t *testing.T) {
+	signer := newTestKitSigner(t, "linger-kit-test", 0x62)
+	base := t.TempDir()
+	toolsRoot := filepath.Join(base, "tools", "localmodels")
+	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldSha := strings.Repeat("1", 64)
+	activeSha := strings.Repeat("2", 64)
+	_, oldPy, oldMod, _ := createFakeKitDir(t, toolsRoot, oldSha, "0.2.0", strings.Repeat("1", 40))
+	activeDir, activePy, activeMod, activeManifestSha := createFakeKitDir(t, toolsRoot, activeSha, "0.2.1", strings.Repeat("2", 40))
+	oldTool := &Tool{Python: oldPy, ModuleDirectory: oldMod}
+	activeTool := &Tool{Python: activePy, ModuleDirectory: activeMod}
+	if err := WriteBundledKitRecord(toolsRoot, oldTool); err != nil {
+		t.Fatal(err)
+	}
+
+	// (a) no_active_record with BundledVersion set and bundled == nil recovers oldTool from bundled.json.
+	noActive := ResolveEffectiveKit(toolsRoot, nil, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{PublicKeys: signer.publicKeys(), LingerVersion: "0.2.5", DaemonVersion: "0.79.0"},
+		BundledVersion:           "0.2.0",
+		RetireStale:              true,
+	})
+	if noActive.Origin != KitOriginBundled || noActive.Tool == nil || noActive.Tool.Python != oldPy {
+		t.Fatalf("expected bundled.json fallback on no_active_record with nil bundled, got %+v", noActive)
+	}
+
+	// (b) active_incompatible / active_channel_disallowed / active_unverified with bundled pointing at activeDir
+	// and BundledVersion set must recover oldTool from bundled.json (never return activeTool).
+	rawNext, sigNext := buildSignedTestManifest(t, signer, KitChannelNext, "0.2.1rc1", activeSha, strings.Repeat("2", 40), activeManifestSha, "0.2.5")
+	if err := WriteActiveKitRecord(toolsRoot, ActiveKitRecord{
+		Schema:      ActiveKitRecordSchema,
+		ManifestRaw: string(rawNext),
+		Signature:   sigNext,
+		Target:      CurrentKitTarget(),
+		KitDir:      activeDir,
+		UpdatedAt:   "2026-12-06T01:02:03Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// active_incompatible (Linger 0.2.2 < minLingerVersion 0.2.5)
+	incompat := ResolveEffectiveKit(toolsRoot, activeTool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{PublicKeys: signer.publicKeys(), LingerVersion: "0.2.2", DaemonVersion: "0.79.0"},
+		BundledVersion:           "0.2.0",
+		RetireStale:              false,
+	})
+	if incompat.Reason != "active_incompatible" || incompat.Tool == nil || incompat.Tool.Python != oldPy {
+		t.Fatalf("expected bundled.json fallback on active_incompatible, got %+v", incompat)
+	}
+
+	// active_unverified (unknown key)
+	unverified := ResolveEffectiveKit(toolsRoot, activeTool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{PublicKeys: map[string]ed25519.PublicKey{}, LingerVersion: "0.2.5", DaemonVersion: "0.79.0"},
+		BundledVersion:           "0.2.0",
+		RetireStale:              false,
+	})
+	if unverified.Reason != "active_unverified" || unverified.Tool == nil || unverified.Tool.Python != oldPy {
+		t.Fatalf("expected bundled.json fallback on active_unverified, got %+v", unverified)
+	}
+
+	// active_channel_disallowed (next under stable policy)
+	disallowed := ResolveEffectiveKit(toolsRoot, activeTool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{PublicKeys: signer.publicKeys(), LingerVersion: "0.2.5", DaemonVersion: "0.79.0"},
+		BundledVersion:           "0.2.0",
+		UpdateChannel:            KitChannelStable,
+		RetireStale:              false,
+	})
+	if disallowed.Reason != "active_channel_disallowed" || disallowed.Tool == nil || disallowed.Tool.Python != oldPy {
+		t.Fatalf("expected bundled.json fallback on active_channel_disallowed, got %+v", disallowed)
 	}
 }

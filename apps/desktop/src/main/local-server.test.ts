@@ -1,5 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  type KeyObject,
+} from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -91,6 +96,15 @@ import {
   ensureLocalmodelsTool,
   localmodelsStateDirectory,
 } from "@linger/local-installation/localmodels-tool";
+import {
+  ACTIVE_KIT_RECORD_SCHEMA,
+  BUNDLED_KIT_RECORD_SCHEMA,
+  activeKitFilePath,
+  bundledKitFilePath,
+  currentKitTarget,
+  localmodelsToolsRoot,
+  writeActiveKitRecord,
+} from "@linger/local-installation/localmodels-active";
 import * as nativeProcess from "@linger/local-installation/native-process";
 import * as teamhubBinaries from "@linger/local-installation/teamhub-binaries";
 import * as verifiedStamps from "@linger/local-installation/verified-stamps";
@@ -9161,6 +9175,502 @@ describe("LocalServerModule after a restart", () => {
       }
     }
   });
+
+  const signTestActiveManifest = (
+    privateKey: KeyObject,
+    keyId: string,
+    target: string,
+    opts: {
+      version: string;
+      sha256: string;
+      bytes: number;
+      sourceCommit: string;
+      manifestSha256: string;
+      url: string;
+      sequence: number;
+    },
+  ) => {
+    const manifestRaw = `${JSON.stringify({
+      schema: 2,
+      keyId,
+      channel: "stable",
+      sequence: opts.sequence,
+      publishedAt: "2026-12-06T01:02:03Z",
+      version: opts.version,
+      npmVersion: opts.version,
+      sourceCommit: opts.sourceCommit,
+      compatibility: {
+        cliContract: "3.1",
+        archiveLayout: "npm-package-v1",
+        minLingerVersion: "0.2.2",
+        maxLingerVersion: null,
+        minDaemonVersion: "0.79.0",
+        kitPythonMinor: "3.12",
+        maxCatalogModels: 256,
+        diskSchemas: {
+          runtimeIndex: "localmodels.runtime-index/v1",
+          libraryStatus: "localmodels.library-status/v1",
+          libraryJob: "localmodels.library-job/v1",
+          speechStatus: "localmodels.speech-status/v1",
+          ttsStatus: "localmodels.tts-status/v1",
+        },
+        httpContracts: { speechSidecar: 1, ttsSidecar: 1 },
+      },
+      capabilities: { library: "2.1", speech: "1.1", tts: "1.0" },
+      rollout: { percent: 100, salt: opts.version },
+      runtimeVersions: { claude: "2.1.290", codex: "0.170.0", pi: "1.3.0" },
+      runtimeBaselines: { claude: "2.1.282", codex: "0.166.0", pi: "1.2.0" },
+      kits: {
+        [target]: {
+          url: opts.url,
+          sha256: opts.sha256,
+          bytes: opts.bytes,
+          sourceCommit: opts.sourceCommit,
+          manifestSha256: opts.manifestSha256,
+        },
+      },
+    })}\n`;
+    const signature = cryptoSign(
+      null,
+      Buffer.from(manifestRaw, "utf8"),
+      privateKey,
+    ).toString("base64");
+    return { manifestRaw, signature };
+  };
+
+  const writeMinimalKitOnDisk = (
+    toolsRoot: string,
+    sha256: string,
+    sourceCommit: string,
+    version: string,
+    corruptInit?: string,
+  ) => {
+    const kitDir = path.join(toolsRoot, sha256);
+    const py = path.join(kitDir, "python", "python");
+    const modDir = path.join(kitDir, "modules");
+    const initBody = `__version__ = "${version}"`;
+    mkdirSync(path.dirname(py), { recursive: true });
+    mkdirSync(path.join(modDir, "localmodels"), { recursive: true });
+    writeFileSync(py, "py", { mode: 0o755 });
+    writeFileSync(
+      path.join(modDir, "localmodels", "__init__.py"),
+      corruptInit ?? initBody,
+    );
+    writeFileSync(
+      path.join(modDir, "localmodels", "inference.py"),
+      "# adapter",
+    );
+    writeFileSync(
+      path.join(modDir, "localmodels", "engine-update-policy.json"),
+      "{}",
+    );
+    const toolJson = JSON.stringify({
+      schemaVersion: 1,
+      platform: process.platform,
+      arch: process.arch,
+      sourceCommit,
+      python: "python/python",
+      moduleDir: "modules",
+      assets: {
+        "python/python": sha256Hex("py"),
+        "modules/localmodels/__init__.py": sha256Hex(initBody),
+        "modules/localmodels/inference.py": sha256Hex("# adapter"),
+        "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
+      },
+    });
+    writeFileSync(path.join(kitDir, "tool.json"), toolJson, { mode: 0o600 });
+    return { kitDir, py, modDir, manifestSha256: sha256Hex(toolJson) };
+  };
+
+  const seedByokDistributionHome = (
+    home: string,
+    target: string,
+    localmodelsTool: Record<string, unknown>,
+  ) => {
+    writeFileSync(
+      path.join(path.dirname(home), "installer", "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        nativeSources: [{ target }],
+        localmodelsTool,
+      }),
+    );
+    mkdirSync(path.join(home, "desktop"), { recursive: true });
+    mkdirSync(path.dirname(regionFile(home)), { recursive: true });
+    writeFileSync(
+      regionFile(home),
+      JSON.stringify({
+        schema: REGION_SCHEMA,
+        region: "global",
+        resolved_at: new Date().toISOString(),
+        method: "probe",
+      }),
+    );
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo: "/source",
+        origin: "http://localhost:3000",
+      }),
+    );
+    writeFileSync(
+      path.join(home, "resume-runtime.json"),
+      JSON.stringify({
+        setupChoice: "byok",
+        environment: { LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi" },
+      }),
+    );
+  };
+
+  it("keeps active.json and bundled.json intact when background staging fails offline on bundled_overtook_active, then retires and refreshes once staging succeeds", async () => {
+    const info = vi.spyOn(silentLog, "info");
+    const warn = vi.spyOn(silentLog, "warn");
+    try {
+      const root = tempDirectory();
+      const archive = buildLocalmodelsArchive(root);
+      const newBundledSource = {
+        url: "https://cdn.example/localmodels-overtake-0.2.12.tgz",
+        sha256: archive.sha256,
+        bytes: archive.bytes.length,
+        version: "0.2.12",
+        sourceCommit: "a".repeat(40),
+        manifestSha256: archive.manifestSha256,
+      };
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const keyId = "linger-kit-bg-test";
+      const target = currentKitTarget();
+
+      let online = false;
+      const stageFetcher = ((input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === newBundledSource.url && online) {
+          return Promise.resolve(
+            new Response(archive.bytes, {
+              headers: { "content-length": String(archive.bytes.length) },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }) as typeof fetch;
+
+      for (const phase of ["offline", "online"] as const) {
+        online = phase === "online";
+        info.mockClear();
+        warn.mockClear();
+        const f = fixture(
+          {
+            platform: process.platform,
+            arch: process.arch,
+            version: "0.2.9",
+            kitPublicKeys: { [keyId]: publicKey },
+            fetch: stageFetcher,
+          },
+          enrolled,
+          (home) => seedByokDistributionHome(home, target, newBundledSource),
+        );
+        const toolsRoot = localmodelsToolsRoot(f.home);
+        const oldBundled = writeMinimalKitOnDisk(
+          toolsRoot,
+          "6".repeat(64),
+          "6".repeat(40),
+          "0.2.10",
+        );
+        writeFileSync(
+          bundledKitFilePath(toolsRoot),
+          `${JSON.stringify({
+            schema: BUNDLED_KIT_RECORD_SCHEMA,
+            kitDir: oldBundled.kitDir,
+            python: oldBundled.py,
+            moduleDirectory: oldBundled.modDir,
+            version: "0.2.10",
+            updatedAt: "2026-12-05T00:00:00Z",
+          })}\n`,
+          { mode: 0o600 },
+        );
+        const active = writeMinimalKitOnDisk(
+          toolsRoot,
+          "7".repeat(64),
+          "7".repeat(40),
+          "0.2.11",
+        );
+        const signed = signTestActiveManifest(privateKey, keyId, target, {
+          version: "0.2.11",
+          sha256: "7".repeat(64),
+          bytes: 102400,
+          sourceCommit: "7".repeat(40),
+          manifestSha256: active.manifestSha256,
+          url: `https://downloads.example.com/kits/0.2.11/${target}.tgz`,
+          sequence: 201,
+        });
+        await writeActiveKitRecord(toolsRoot, {
+          schema: ACTIVE_KIT_RECORD_SCHEMA,
+          manifestRaw: signed.manifestRaw,
+          signature: signed.signature,
+          target,
+          kitDir: active.kitDir,
+          updatedAt: "2026-12-06T01:02:03Z",
+        });
+        f.host.ctx.config.update({
+          updateChannel: "stable",
+          runtimeEnvironment: {
+            LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+            LINGER_LOCALMODELS_PYTHON: active.py,
+            LINGER_LOCALMODELS_MODULE_DIR: active.modDir,
+            LINGER_LOCALMODELS_STATE: path.join(
+              f.home,
+              "runtime",
+              "localmodels",
+              "state",
+            ),
+            LINGER_LOCALMODELS_BASE_DIR: path.join(
+              f.home,
+              "runtime",
+              "localmodels",
+              "models",
+            ),
+          },
+        });
+        try {
+          await f.host.start();
+          if (phase === "offline") {
+            await waitForInstaller(() => {
+              expect(warn).toHaveBeenCalledWith(
+                "local_server.background_tool_failed",
+                expect.objectContaining({ error: expect.any(String) }),
+              );
+            });
+            expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+            expect(
+              JSON.parse(readFileSync(bundledKitFilePath(toolsRoot), "utf8")),
+            ).toMatchObject({ kitDir: oldBundled.kitDir, version: "0.2.10" });
+            expect(
+              f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+            ).toBe(active.py);
+          } else {
+            await waitForInstaller(() => {
+              expect(warn.mock.calls).toEqual([]);
+              expect(info).toHaveBeenCalledWith(
+                "local_server.background_tool_ready",
+                expect.objectContaining({
+                  sha256: newBundledSource.sha256.slice(0, 12),
+                  origin: "bundled",
+                  version: "0.2.12",
+                  reason: "bundled_overtook_active",
+                  retiredStale: true,
+                }),
+              );
+            });
+            expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+            expect(
+              JSON.parse(readFileSync(bundledKitFilePath(toolsRoot), "utf8")),
+            ).toMatchObject({
+              kitDir: path.join(toolsRoot, newBundledSource.sha256),
+              version: "0.2.12",
+            });
+            expect(
+              f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+            ).toBe(path.join(toolsRoot, newBundledSource.sha256, "modules"));
+          }
+        } finally {
+          await f.host.stop("quit");
+        }
+      }
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it.each(["active_to_active", "active_to_bundled"] as const)(
+    "bails out cleanly when active.json transitions concurrently (%s) during background staging",
+    async (transition) => {
+      const info = vi.spyOn(silentLog, "info");
+      const warn = vi.spyOn(silentLog, "warn");
+      try {
+        const root = tempDirectory();
+        const a1Archive = buildLocalmodelsArchive(path.join(root, "a1"));
+        const target = currentKitTarget();
+        const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+        const keyId = `linger-kit-race-${transition}`;
+        const a1Url = `https://cdn.example/active-a1-${transition}.tgz`;
+
+        const hooks: { onA1Fetch?: () => Promise<void> } = {};
+        let fetchSettled = false;
+        const stageFetcher = (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === a1Url) {
+            await hooks.onA1Fetch?.();
+            fetchSettled = true;
+            return new Response(a1Archive.bytes, {
+              headers: { "content-length": String(a1Archive.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch;
+
+        const bundledToolJson = JSON.stringify({
+          schemaVersion: 1,
+          platform: process.platform,
+          arch: process.arch,
+          sourceCommit: "1".repeat(40),
+          python: "python/python",
+          moduleDir: "modules",
+          assets: {
+            "python/python": sha256Hex("py"),
+            "modules/localmodels/__init__.py": sha256Hex(
+              '__version__ = "0.2.10"',
+            ),
+            "modules/localmodels/inference.py": sha256Hex("# adapter"),
+            "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
+          },
+        });
+        const bundledSource = {
+          url: `https://cdn.example/bundled-0.2.10-${transition}.tgz`,
+          sha256: "1".repeat(64),
+          bytes: 102400,
+          version: "0.2.10",
+          sourceCommit: "1".repeat(40),
+          manifestSha256: sha256Hex(bundledToolJson),
+        };
+        const f = fixture(
+          {
+            platform: process.platform,
+            arch: process.arch,
+            version: "0.2.9",
+            kitPublicKeys: { [keyId]: publicKey },
+            fetch: stageFetcher,
+          },
+          enrolled,
+          (home) => seedByokDistributionHome(home, target, bundledSource),
+        );
+        const toolsRoot = localmodelsToolsRoot(f.home);
+        const bundledOnDisk = writeMinimalKitOnDisk(
+          toolsRoot,
+          "1".repeat(64),
+          "1".repeat(40),
+          "0.2.10",
+        );
+        writeFileSync(
+          bundledKitFilePath(toolsRoot),
+          `${JSON.stringify({
+            schema: BUNDLED_KIT_RECORD_SCHEMA,
+            kitDir: path.join(toolsRoot, "9".repeat(64)),
+            python: path.join(toolsRoot, "9".repeat(64), "python", "python"),
+            moduleDirectory: path.join(toolsRoot, "9".repeat(64), "modules"),
+            version: "0.2.9",
+            updatedAt: "2026-12-05T00:00:00Z",
+          })}\n`,
+          { mode: 0o600 },
+        );
+        const a1OnDisk = writeMinimalKitOnDisk(
+          toolsRoot,
+          a1Archive.sha256,
+          "a".repeat(40),
+          "0.2.10",
+          "corrupted-before-repair",
+        );
+        const a1Signed = signTestActiveManifest(privateKey, keyId, target, {
+          version: "0.2.11",
+          sha256: a1Archive.sha256,
+          bytes: a1Archive.bytes.length,
+          sourceCommit: "a".repeat(40),
+          manifestSha256: a1Archive.manifestSha256,
+          url: a1Url,
+          sequence: 201,
+        });
+        await writeActiveKitRecord(toolsRoot, {
+          schema: ACTIVE_KIT_RECORD_SCHEMA,
+          manifestRaw: a1Signed.manifestRaw,
+          signature: a1Signed.signature,
+          target,
+          kitDir: a1OnDisk.kitDir,
+          updatedAt: "2026-12-06T01:02:03Z",
+        });
+        const a2OnDisk = writeMinimalKitOnDisk(
+          toolsRoot,
+          "b".repeat(64),
+          "b".repeat(40),
+          "0.2.12",
+        );
+        const a2Signed = signTestActiveManifest(privateKey, keyId, target, {
+          version: "0.2.12",
+          sha256: "b".repeat(64),
+          bytes: 102400,
+          sourceCommit: "b".repeat(40),
+          manifestSha256: a2OnDisk.manifestSha256,
+          url: `https://cdn.example/active-a2-${transition}.tgz`,
+          sequence: 202,
+        });
+        hooks.onA1Fetch = async () => {
+          if (transition === "active_to_active") {
+            await writeActiveKitRecord(toolsRoot, {
+              schema: ACTIVE_KIT_RECORD_SCHEMA,
+              manifestRaw: a2Signed.manifestRaw,
+              signature: a2Signed.signature,
+              target,
+              kitDir: a2OnDisk.kitDir,
+              updatedAt: "2026-12-06T02:00:00Z",
+            });
+          } else {
+            rmSync(activeKitFilePath(toolsRoot), { force: true });
+          }
+        };
+
+        const runtimeEvents = vi.fn();
+        const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
+        try {
+          await f.host.start();
+          await waitForInstaller(() => expect(fetchSettled).toBe(true));
+          await waitForInstaller(() => {
+            expect(
+              info.mock.calls.filter(
+                ([event]) =>
+                  event === "local_server.background_tool_superseded",
+              ),
+            ).toHaveLength(1);
+          });
+          expect(
+            JSON.parse(readFileSync(bundledKitFilePath(toolsRoot), "utf8")),
+          ).toMatchObject({ kitDir: bundledOnDisk.kitDir, version: "0.2.10" });
+          expect(info).toHaveBeenCalledWith(
+            "local_server.background_tool_superseded",
+            expect.objectContaining({
+              initial_origin: "active",
+              initial_sha256: a1Archive.sha256.slice(0, 12),
+              final_origin:
+                transition === "active_to_active" ? "active" : "bundled",
+              final_sha256:
+                transition === "active_to_active"
+                  ? "b".repeat(12)
+                  : bundledSource.sha256.slice(0, 12),
+              reason:
+                transition === "active_to_active"
+                  ? "active_newer_than_bundled"
+                  : "no_active_record",
+            }),
+          );
+          expect(warn.mock.calls).toEqual([]);
+          expect(
+            info.mock.calls.filter(
+              ([event]) => event === "local_server.background_tool_ready",
+            ),
+          ).toEqual([]);
+          expect(
+            f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+          ).toBeUndefined();
+          expect(runtimeEvents).toHaveBeenCalledTimes(1);
+        } finally {
+          offRuntime();
+          await f.host.stop("quit");
+        }
+      } finally {
+        warn.mockRestore();
+        info.mockRestore();
+      }
+    },
+  );
 
   it("resumes BYOK without staging a Kit when LINGER_LOCALMODELS_DEV_PYTHON is half-configured", async () => {
     const warn = vi.spyOn(silentLog, "warn");
