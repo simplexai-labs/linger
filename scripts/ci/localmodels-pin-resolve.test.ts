@@ -208,12 +208,89 @@ describe("PEP 440 a/b/rc/dev parsing and CLI flags", () => {
       npmVersion: "0.1.0-dev.116",
       isPrerelease: true,
     });
+    expect(parseLocalmodelsVersion("0.1.0.dev71.1")).toEqual({
+      version: "0.1.0.dev71.1",
+      npmVersion: "0.1.0-dev.71.1",
+      isPrerelease: true,
+    });
+    expect(parseLocalmodelsVersion("0.1.0b2.1")).toEqual({
+      version: "0.1.0b2.1",
+      npmVersion: "0.1.0-b.2.1",
+      isPrerelease: true,
+    });
+
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev71")).toBe(1);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0-dev.71.1")).toBe(0);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev72")).toBe(-1);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-alpha.1")).toBe(0);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2")).toBe(1);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0rc1")).toBe(-1);
+
+    for (const pair of [
+      { version: "0.1.0a1", npmVersion: "0.1.0-alpha.1" },
+      { version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1" },
+    ]) {
+      const release = buildSyntheticRelease({
+        version: pair.version,
+        channel: "next",
+        mutateManifest: (doc) => {
+          doc.npmVersion = pair.npmVersion;
+        },
+      });
+      const publicKeys = Object.fromEntries(
+        Object.entries(release.publicKeys).map(([id, spki]) => [
+          id,
+          parseEd25519SpkiBase64(spki),
+        ]),
+      );
+      const verified = verifyAndValidateLocalmodelsManifest(
+        release.manifestBytes,
+        release.manifestSignature!,
+        {
+          publicKeys,
+          target: "linux-x64",
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.83.0",
+        },
+      );
+      expect(verified.manifest.version).toBe(pair.version);
+      expect(verified.manifest.npmVersion).toBe(pair.npmVersion);
+    }
+
+    const mismatched = buildSyntheticRelease({
+      version: "0.1.0a1",
+      channel: "next",
+      mutateManifest: (doc) => {
+        doc.npmVersion = "0.1.0-beta.1";
+      },
+    });
+    const mismatchedKeys = Object.fromEntries(
+      Object.entries(mismatched.publicKeys).map(([id, spki]) => [
+        id,
+        parseEd25519SpkiBase64(spki),
+      ]),
+    );
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(
+        mismatched.manifestBytes,
+        mismatched.manifestSignature!,
+        {
+          publicKeys: mismatchedKeys,
+          target: "linux-x64",
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.83.0",
+        },
+      ),
+    ).toThrow(/does not match npmVersion/);
 
     for (const npmStyle of [
       "0.2.5-a.1",
+      "0.2.5-alpha.1",
       "0.2.5-b.2",
+      "0.2.5-beta.2.1",
       "0.2.5-rc.1",
       "0.2.5-dev.1",
+      "0.2.5-dev.71.1",
     ]) {
       expect(() => parseLocalmodelsVersion(npmStyle), npmStyle).toThrow(
         /PEP 440/,

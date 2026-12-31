@@ -385,25 +385,67 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 	t.Parallel()
 	cases := []struct {
 		name          string
+		lingerVersion string
 		customize     manifestCustomizeFunc
 		wantReason    string
 		wantMinLinger string
 	}{
 		{
-			name: "unsupported cliContract major 6",
+			name:          "unsupported cliContract major 6",
+			lingerVersion: "0.2.5",
 			customize: func(doc map[string]any) {
 				doc["compatibility"].(map[string]any)["cliContract"] = "6.0"
 			},
 			wantReason:    string(ErrCodeIncompatibleCLIContract),
-			wantMinLinger: "0.2.2",
+			wantMinLinger: "",
 		},
 		{
-			name: "minLingerVersion above current",
+			name:          "minLingerVersion above current",
+			lingerVersion: "0.2.5",
 			customize: func(doc map[string]any) {
 				doc["compatibility"].(map[string]any)["minLingerVersion"] = "0.9.0"
 			},
 			wantReason:    string(ErrCodeIncompatibleLingerVersion),
 			wantMinLinger: "0.9.0",
+		},
+		{
+			name:          "maxLingerVersion exceeded omits minLingerVersion",
+			lingerVersion: "0.2.5",
+			customize: func(doc map[string]any) {
+				doc["compatibility"].(map[string]any)["maxLingerVersion"] = "0.2.4"
+			},
+			wantReason:    string(ErrCodeIncompatibleLingerVersion),
+			wantMinLinger: "",
+		},
+		{
+			name:          "missing LingerVersion omits minLingerVersion",
+			lingerVersion: "",
+			wantReason:    string(ErrCodeIncompatibleLingerVersion),
+			wantMinLinger: "",
+		},
+		{
+			name:          "non-semver LingerVersion omits minLingerVersion",
+			lingerVersion: "dev",
+			wantReason:    string(ErrCodeIncompatibleLingerVersion),
+			wantMinLinger: "",
+		},
+		{
+			name:          "minDaemonVersion above current omits minLingerVersion",
+			lingerVersion: "0.2.5",
+			customize: func(doc map[string]any) {
+				doc["compatibility"].(map[string]any)["minDaemonVersion"] = "0.80.0"
+			},
+			wantReason:    string(ErrCodeIncompatibleDaemonVersion),
+			wantMinLinger: "",
+		},
+		{
+			name:          "maxCatalogModels above cap omits minLingerVersion",
+			lingerVersion: "0.2.5",
+			customize: func(doc map[string]any) {
+				doc["compatibility"].(map[string]any)["maxCatalogModels"] = DefaultMaxKitCatalogModels + 1
+			},
+			wantReason:    string(ErrCodeIncompatibleCatalogLimit),
+			wantMinLinger: "",
 		},
 	}
 
@@ -433,7 +475,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 				StateDirectory:     env.stateDir,
 				BaseDirectory:      env.baseDir,
 				ComputerID:         "comp-1",
-				LingerVersion:      "0.2.5",
+				LingerVersion:      tc.lingerVersion,
 				DaemonVersion:      "0.79.0",
 				UpdateChannel:      KitChannelNext,
 				PublicKeys:         env.signer.publicKeys(),
@@ -3916,5 +3958,136 @@ func TestKitUpdaterNpmFallbackSameVersionMirrorFailover(t *testing.T) {
 	st, err := u.Check(context.Background(), KitCheckOptions{Channel: KitChannelStable})
 	if err != nil || st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.2.10" || m1Hits.Load() != 1 || m2Hits.Load() != 1 {
 		t.Fatalf("got st=%+v err=%v hits=(%d,%d), want available 0.2.10 hits=(1,1)", st, err, m1Hits.Load(), m2Hits.Load())
+	}
+}
+
+func TestKitUpdaterLastAppliedAtHydrationAndRollbackLifecycle(t *testing.T) {
+	t.Parallel()
+	env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+	v114 := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("4", 40), fakeKitPythonConfig{})
+	raw114, sig114 := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, v114, nil, nil)
+	v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
+	raw115, sig115 := signKitManifestForArchive(t, env.signer, KitChannelNext, 115, v115, nil, nil)
+
+	var serve115 atomic.Bool
+	target := CurrentKitTarget()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/next/manifest.json":
+			if serve115.Load() {
+				_, _ = w.Write(raw115)
+			} else {
+				_, _ = w.Write(raw114)
+			}
+		case "/cli/localmodels/channels/next/manifest.json.sig":
+			if serve115.Load() {
+				_, _ = w.Write([]byte(sig115))
+			} else {
+				_, _ = w.Write([]byte(sig114))
+			}
+		case "/cli/localmodels/0.1.0.dev114/" + target + ".tgz":
+			_, _ = w.Write(v114.archiveBytes)
+		case "/cli/localmodels/0.1.0.dev115/" + target + ".tgz":
+			_, _ = w.Write(v115.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var clockMu sync.Mutex
+	clockNow := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+	setClock := func(ts time.Time) {
+		clockMu.Lock()
+		clockNow = ts
+		clockMu.Unlock()
+	}
+	nextNow := func() time.Time {
+		clockMu.Lock()
+		cur := clockNow
+		clockNow = clockNow.Add(time.Second)
+		clockMu.Unlock()
+		return cur
+	}
+	makeUpdater := func(extraEnv map[string]string) *KitUpdater {
+		return NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-ts",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
+			Environment:        extraEnv,
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			Now:                nextNow,
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+	}
+	verifyOpts := VerifyKitManifestOptions{
+		PublicKeys:    env.signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}
+
+	u1 := makeUpdater(nil)
+	defer u1.Close()
+	if st := u1.Status(); st.LastAppliedAt != "" {
+		t.Fatalf("bundled origin must have empty LastAppliedAt, got %q", st.LastAppliedAt)
+	}
+
+	// 1. Apply v114 at T1 -> single nowStr matches active.json UpdatedAt despite ticking clock.
+	st114, err := u1.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext})
+	if err != nil || st114.CurrentVersion != "0.1.0.dev114" || st114.LastAppliedAt == "" {
+		t.Fatalf("apply v114 failed: st=%+v err=%v", st114, err)
+	}
+	active114, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil || st114.LastAppliedAt != active114.Record.UpdatedAt || active114.Record.RequestedChannel != KitChannelNext {
+		t.Fatalf("v114 mismatch: st.LastAppliedAt=%q active=%+v err=%v", st114.LastAppliedAt, active114, err)
+	}
+
+	// 2. Restart hydrates LastAppliedAt from active.json; dev origin always keeps LastAppliedAt empty.
+	uRestart := makeUpdater(nil)
+	defer uRestart.Close()
+	if st := uRestart.Status(); st.CurrentOrigin != KitOriginActive || st.LastAppliedAt != st114.LastAppliedAt {
+		t.Fatalf("restarted updater did not hydrate LastAppliedAt: got %q want %q", st.LastAppliedAt, st114.LastAppliedAt)
+	}
+	uDev := makeUpdater(map[string]string{"LINGER_LOCALMODELS_DEV_PYTHON": env.bundled.Python})
+	defer uDev.Close()
+	if st := uDev.Status(); st.CurrentOrigin != KitOriginDev || st.LastAppliedAt != "" {
+		t.Fatalf("dev origin must keep LastAppliedAt empty, got %+v", st)
+	}
+
+	// 3. Apply v115 at T2 -> rollback at T3 restores v114's T1 UpdatedAt and RequestedChannel.
+	setClock(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC))
+	serve115.Store(true)
+	st115, err := uRestart.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext})
+	if err != nil || st115.CurrentVersion != "0.1.0.dev115" || st115.LastAppliedAt == "" || st115.LastAppliedAt == st114.LastAppliedAt {
+		t.Fatalf("apply v115 failed or reused T1 timestamp: st=%+v err=%v", st115, err)
+	}
+	active115, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil || st115.LastAppliedAt != active115.Record.UpdatedAt {
+		t.Fatalf("v115 drifted between LastAppliedAt=%q and active.json UpdatedAt=%v (err=%v)", st115.LastAppliedAt, active115, err)
+	}
+
+	setClock(time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC))
+	rb114, err := uRestart.Rollback(context.Background())
+	if err != nil || rb114.State != KitUpdateStateRolledBack || rb114.CurrentOrigin != KitOriginActive || rb114.LastAppliedAt != st114.LastAppliedAt {
+		t.Fatalf("rollback to v114 should restore LastAppliedAt=%q, got st=%+v err=%v", st114.LastAppliedAt, rb114, err)
+	}
+	activeAfterRb, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil || activeAfterRb.Record.UpdatedAt != st114.LastAppliedAt || activeAfterRb.Record.RequestedChannel != KitChannelNext {
+		t.Fatalf("active.json after rollback = %+v (err=%v), want UpdatedAt=%q RequestedChannel=next", activeAfterRb, err, st114.LastAppliedAt)
+	}
+
+	// 4. Rollback from v114 to bundled clears LastAppliedAt.
+	setClock(time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC))
+	rbBundled, err := uRestart.Rollback(context.Background())
+	if err != nil || rbBundled.State != KitUpdateStateRolledBack || rbBundled.CurrentOrigin != KitOriginBundled || rbBundled.LastAppliedAt != "" {
+		t.Fatalf("rollback to bundled must clear LastAppliedAt, got st=%+v err=%v", rbBundled, err)
 	}
 }

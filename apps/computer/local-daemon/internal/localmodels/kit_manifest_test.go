@@ -316,4 +316,73 @@ func TestKitManifestEdgeCases(t *testing.T) {
 	if !errors.As(compatErr, &daemonErr) || daemonErr.Code != ErrCodeIncompatibleDaemonVersion {
 		t.Fatalf("expected incompatible_daemon_version for daemon=%s min=%s, got %v", computerPkg.Version, higherDaemon, compatErr)
 	}
+	if npmVer, ok := ToNpmSemver("0.1.0.dev71.1"); !ok || npmVer != "0.1.0-dev.71.1" {
+		t.Fatalf("ToNpmSemver(0.1.0.dev71.1) = (%q, %v), want (0.1.0-dev.71.1, true)", npmVer, ok)
+	}
+	if npmVer, ok := ToNpmSemver("0.1.0b2.1"); !ok || npmVer != "0.1.0-b.2.1" {
+		t.Fatalf("ToNpmSemver(0.1.0b2.1) = (%q, %v), want (0.1.0-b.2.1, true)", npmVer, ok)
+	}
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"0.1.0.dev71.1", "0.1.0.dev71", 1},
+		{"0.1.0.dev71.1", "0.1.0-dev.71.1", 0},
+		{"0.1.0.dev71.1", "0.1.0.dev72", -1},
+		{"0.1.0a1", "0.1.0-alpha.1", 0},
+		{"0.1.0b2.1", "0.1.0-beta.2", 1},
+	} {
+		if cmp, err := CompareKitVersion(tc.a, tc.b); err != nil || cmp != tc.want {
+			t.Fatalf("CompareKitVersion(%q, %q) = (%d, %v), want (%d, nil)", tc.a, tc.b, cmp, err, tc.want)
+		}
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"0.1.0-dev.71.1", "0.1.0.dev71.1"},
+		{"0.1.0-alpha.1", "0.1.0a1"},
+		{"0.1.0-beta.2.1", "0.1.0b2.1"},
+	} {
+		if got := npmSemverToPEP440(tc.in); got != tc.want {
+			t.Fatalf("npmSemverToPEP440(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	preSigner := newTestKitSigner(t, "test-alpha-beta", 0x91)
+	for _, tc := range []struct {
+		name       string
+		version    string
+		npmVersion string
+		wantErr    bool
+	}{
+		{name: "alpha_alias", version: "0.1.0a1", npmVersion: "0.1.0-alpha.1"},
+		{name: "beta_hotfix_alias", version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1"},
+		{name: "mismatched_tag", version: "0.1.0a1", npmVersion: "0.1.0-beta.1", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(first.ManifestRaw), &doc); err != nil {
+				t.Fatalf("unmarshal base vector: %v", err)
+			}
+			doc["keyId"] = preSigner.keyID
+			doc["version"] = tc.version
+			doc["npmVersion"] = tc.npmVersion
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			_, _, verifyErr := VerifyAndValidateKitManifest(raw, preSigner.sign(raw), VerifyKitManifestOptions{
+				PublicKeys:    preSigner.publicKeys(),
+				Target:        "linux-x64",
+				LingerVersion: "0.2.5",
+				DaemonVersion: "0.79.0",
+			})
+			if tc.wantErr {
+				var mErr *KitManifestError
+				if !errors.As(verifyErr, &mErr) || mErr.Code != ErrCodeInvalidManifest {
+					t.Fatalf("expected invalid_manifest for %s vs %s, got %v", tc.version, tc.npmVersion, verifyErr)
+				}
+			} else if verifyErr != nil {
+				t.Fatalf("expected %s vs %s to verify cleanly, got %v", tc.version, tc.npmVersion, verifyErr)
+			}
+		})
+	}
 }

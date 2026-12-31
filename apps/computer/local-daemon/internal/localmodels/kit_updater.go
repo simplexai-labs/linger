@@ -67,8 +67,8 @@ var (
 	// ErrKitNoRollbackTarget indicates there is no verified previous kit to restore.
 	ErrKitNoRollbackTarget = errors.New("no previous localmodels kit available for rollback")
 
-	npmDevSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-dev\.(\d+)$`)
-	npmPreSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-(a|b|rc)\.(\d+)$`)
+	npmDevSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-dev\.(\d+(?:\.\d+)*)$`)
+	npmPreSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-(a|alpha|b|beta|rc)\.(\d+(?:\.\d+)*)$`)
 )
 
 // KitUpdateState names the observable lifecycle state of KitUpdater.
@@ -558,19 +558,25 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	if disabled {
 		initialState = KitUpdateStateDisabled
 	}
-	curVer, curOrig, _, _ := u.inspectCurrentKit()
+	cur := u.inspectCurrentKitInfo()
 	curEngines := u.inspectCurrentEngines()
 	if devMode {
-		curOrig = KitOriginDev
+		cur.origin = KitOriginDev
+		cur.activeUpdatedAt = ""
+	}
+	lastAppliedAt := ""
+	if cur.origin == KitOriginActive {
+		lastAppliedAt = cur.activeUpdatedAt
 	}
 	u.status = KitUpdateStatus{
 		State:            initialState,
-		CurrentVersion:   curVer,
-		CurrentOrigin:    curOrig,
+		CurrentVersion:   cur.version,
+		CurrentOrigin:    cur.origin,
 		CurrentEngines:   curEngines,
+		LastAppliedAt:    lastAppliedAt,
 		AutoCheckEnabled: u.autoCheckEnabled,
 	}
-	u.hydrateAutoUpdateState(curVer, curOrig, &u.status)
+	u.hydrateAutoUpdateState(cur.version, cur.origin, &u.status)
 	if curTool == nil {
 		handle.updater = u
 	}
@@ -594,16 +600,21 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	if u == nil {
 		return KitUpdateStatus{State: KitUpdateStateDisabled}
 	}
-	curVer, curOrig, _, _ := u.inspectCurrentKit()
+	cur := u.inspectCurrentKitInfo()
 	curEngines := u.inspectCurrentEngines()
 	rollbackAvail, prevVer := u.inspectRollbackTarget()
 	u.mu.Lock()
 	snap := cloneKitUpdateStatus(u.status)
-	if curVer != "" {
-		snap.CurrentVersion = curVer
+	if cur.version != "" {
+		snap.CurrentVersion = cur.version
 	}
-	if curOrig != "" {
-		snap.CurrentOrigin = curOrig
+	if cur.origin != "" {
+		snap.CurrentOrigin = cur.origin
+	}
+	if cur.origin != KitOriginActive {
+		snap.LastAppliedAt = ""
+	} else if snap.LastAppliedAt == "" && cur.activeUpdatedAt != "" {
+		snap.LastAppliedAt = cur.activeUpdatedAt
 	}
 	if len(curEngines) > 0 {
 		snap.CurrentEngines = curEngines
@@ -961,11 +972,17 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			if IsCompatibilityError(compatErr) {
 				var mErr *KitManifestError
 				_ = errors.As(compatErr, &mErr)
+				minLingerVersion := ""
+				if mErr.Code == ErrCodeIncompatibleLingerVersion && IsValidSemver(verifyOpts.LingerVersion) {
+					if minCmp, cmpErr := CompareSemver(verifyOpts.LingerVersion, manifest.Compatibility.MinLingerVersion); cmpErr == nil && minCmp < 0 {
+						minLingerVersion = manifest.Compatibility.MinLingerVersion
+					}
+				}
 				cand := &incompatibleCandidate{
 					channel:          manifest.Channel,
 					version:          manifest.Version,
 					reason:           string(mErr.Code),
-					minLingerVersion: manifest.Compatibility.MinLingerVersion,
+					minLingerVersion: minLingerVersion,
 					message:          mErr.Message,
 				}
 				if bestIncompat == nil || compareKitVersionGT(cand.version, bestIncompat.version) {
@@ -1853,9 +1870,8 @@ func (u *KitUpdater) commitActivationLocked(
 		}
 	}
 
-	appliedAt := u.now().UTC().Format(time.RFC3339)
 	if recordSilentAudit {
-		u.recordAutoUpdateSuccess(cand, prevVersion, appliedAt)
+		u.recordAutoUpdateSuccess(cand, prevVersion, nowStr)
 	} else {
 		u.clearAutoUpdateAfterManualAction(cand.manifest.Version, cand.kit.SHA256)
 	}
@@ -1893,10 +1909,10 @@ func (u *KitUpdater) commitActivationLocked(
 		s.ErrorMessage = ""
 		s.RolledBackFrom = ""
 		s.RolledBackTo = ""
-		s.LastAppliedAt = appliedAt
+		s.LastAppliedAt = nowStr
 		s.AutoUpdated = recordSilentAudit
 		if recordSilentAudit {
-			s.AutoUpdatedAt = appliedAt
+			s.AutoUpdatedAt = nowStr
 		} else {
 			s.AutoUpdatedAt = ""
 		}
@@ -2072,6 +2088,10 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		}
 		targetOrigin = KitOriginActive
 		targetVersion = prevManifest.Version
+		restoredUpdatedAt := strings.TrimSpace(prevSnap.UpdatedAt)
+		if _, parseErr := time.Parse(time.RFC3339, restoredUpdatedAt); parseErr != nil {
+			restoredUpdatedAt = u.now().UTC().Format(time.RFC3339)
+		}
 		rec := ActiveKitRecord{
 			Schema:           ActiveKitRecordSchema,
 			ManifestKind:     prevSnap.ManifestKind,
@@ -2079,7 +2099,7 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 			Signature:        prevSnap.Signature,
 			Target:           prevSnap.Target,
 			KitDir:           prevDir,
-			UpdatedAt:        u.now().UTC().Format(time.RFC3339),
+			UpdatedAt:        restoredUpdatedAt,
 			RequestedChannel: prevSnap.RequestedChannel,
 		}
 		writePrevious = &rec
@@ -2178,6 +2198,10 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 	u.clearAutoUpdateAfterManualAction("", "")
 	rollbackAvail, nextPrevVer := u.inspectRollbackTarget()
 	restoredEngines := u.inspectCurrentEngines()
+	restoredAppliedAt := ""
+	if targetOrigin == KitOriginActive && writePrevious != nil {
+		restoredAppliedAt = strings.TrimSpace(writePrevious.UpdatedAt)
+	}
 	snap := u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateRolledBack
 		s.CurrentVersion = targetVersion
@@ -2194,6 +2218,7 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		s.RolledBackTo = targetVersion
 		s.ErrorCode = ""
 		s.ErrorMessage = ""
+		s.LastAppliedAt = restoredAppliedAt
 		s.AutoUpdated = false
 		s.AutoUpdatedAt = ""
 		s.PreviousVersion = nextPrevVer
@@ -2889,7 +2914,14 @@ func npmSemverToPEP440(npmVer string) string {
 		return match[1] + ".dev" + match[2]
 	}
 	if match := npmPreSemverPattern.FindStringSubmatch(trimmed); match != nil {
-		return match[1] + match[2] + match[3]
+		tag := match[2]
+		switch tag {
+		case "alpha":
+			tag = "a"
+		case "beta":
+			tag = "b"
+		}
+		return match[1] + tag + match[3]
 	}
 	return trimmed
 }
@@ -2934,26 +2966,46 @@ func (u *KitUpdater) verifyManifestOptions() VerifyKitManifestOptions {
 	}
 }
 
-func (u *KitUpdater) inspectCurrentKit() (version string, origin KitOrigin, activeSequence int64, activeChannel string) {
+type currentKitInfo struct {
+	version         string
+	origin          KitOrigin
+	activeSequence  int64
+	activeChannel   string
+	activeUpdatedAt string
+}
+
+func (u *KitUpdater) inspectCurrentKitInfo() currentKitInfo {
 	if u == nil {
-		return "", KitOriginBundled, 0, ""
+		return currentKitInfo{origin: KitOriginBundled}
 	}
-	origin = u.toolHandle.ActiveOrigin()
+	origin := u.toolHandle.ActiveOrigin()
 	if u.disabled && IsDevLocalModelsEnvironment(u.environment) {
 		origin = KitOriginDev
 	}
 	if origin == KitOriginActive && u.toolsRoot != "" {
 		if active, err := ReadVerifiedActiveKit(u.toolsRoot, u.verifyManifestOptions()); err == nil && active != nil {
-			return active.Manifest.Version, KitOriginActive, active.Manifest.Sequence, active.Manifest.Channel
+			return currentKitInfo{
+				version:         active.Manifest.Version,
+				origin:          KitOriginActive,
+				activeSequence:  active.Manifest.Sequence,
+				activeChannel:   active.Manifest.Channel,
+				activeUpdatedAt: strings.TrimSpace(active.Record.UpdatedAt),
+			}
 		}
 	}
+	var version string
 	if tool := u.toolHandle.Current(); tool != nil {
 		version = tool.VersionFromDisk()
 	}
 	if version == "" {
 		version = u.bundledVersion
 	}
-	return version, origin, 0, ""
+	return currentKitInfo{version: version, origin: origin}
+}
+
+func (u *KitUpdater) inspectCurrentKit() (version string, origin KitOrigin, activeSequence int64, activeChannel string) {
+	info := u.inspectCurrentKitInfo()
+	return info.version, info.origin, info.activeSequence, info.activeChannel
 }
 
 func (u *KitUpdater) inspectCurrentEngines() map[string]string {
