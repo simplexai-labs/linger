@@ -536,7 +536,7 @@ describe("Message Markdown", () => {
   });
 
   it.each([
-    "plugin前端交互评审助手",
+    "plugin\u524d\u7aef\u4ea4\u4e92\u8bc4\u5ba1\u52a9\u624b",
     "VeryLongUnbreakableAgentDisplayNameForNarrowMessageBubbles",
   ])(
     "constrains long Agent mentions so they truncate inside narrow bubbles: %s",
