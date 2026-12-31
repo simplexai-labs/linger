@@ -28,17 +28,19 @@ func TestReadPiMinimalSkillsSkipsFIFO(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	var readGot, discoveredGot []PiSkillEntry
+	var readGot, discoveredGot, readFullGot, discoveredFullGot []PiSkillEntry
 	go func() {
 		defer close(done)
 		readGot = ReadPiMinimalSkills(ws)
 		discoveredGot = DiscoverCommonMinimalSkills(viewsRoot)
+		readFullGot = ReadPiSkills(ws, PiSkillIndexModeFull)
+		discoveredFullGot = DiscoverCommonPiSkills(viewsRoot, PiSkillIndexModeFull)
 	}()
 
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("ReadPiMinimalSkills/DiscoverCommonMinimalSkills hung on FIFO SKILL.md")
+		t.Fatal("ReadPiSkills/DiscoverCommonPiSkills hung on FIFO SKILL.md")
 	}
 
 	want := []PiSkillEntry{{Name: "regular", Hint: "Regular skill"}}
@@ -47,5 +49,12 @@ func TestReadPiMinimalSkillsSkipsFIFO(t *testing.T) {
 	}
 	if !reflect.DeepEqual(discoveredGot, want) {
 		t.Fatalf("DiscoverCommonMinimalSkills = %#v, want %#v", discoveredGot, want)
+	}
+	wantFull := []PiSkillEntry{{Name: "regular", Hint: "Regular skill."}}
+	if !reflect.DeepEqual(readFullGot, wantFull) {
+		t.Fatalf("ReadPiSkills(full) = %#v, want %#v", readFullGot, wantFull)
+	}
+	if !reflect.DeepEqual(discoveredFullGot, wantFull) {
+		t.Fatalf("DiscoverCommonPiSkills(full) = %#v, want %#v", discoveredFullGot, wantFull)
 	}
 }

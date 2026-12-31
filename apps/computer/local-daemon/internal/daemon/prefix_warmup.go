@@ -196,12 +196,12 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	if target.ContextTokens <= uint64(math.MaxInt) {
 		contextWindow = int(target.ContextTokens)
 	}
-	useMinimalSkills := useMinimal && native.UsesMinimalSkillIndexForModel(target.PiModel, "", contextWindow, r.DisableMicroPrefix)
+	skillMode := native.PiSkillIndexModeForModel(target.PiModel, "", contextWindow, r.DisableMicroPrefix)
 	var pinnedSkills []native.PiSkillEntry
-	if useMinimalSkills && strings.TrimSpace(r.ContextViewsDir) != "" {
-		pinnedSkills = native.DiscoverCommonMinimalSkills(r.ContextViewsDir)
+	if !r.DisableMicroPrefix && skillMode != native.PiSkillIndexModeNative && strings.TrimSpace(r.ContextViewsDir) != "" {
+		pinnedSkills = native.DiscoverCommonPiSkills(r.ContextViewsDir, skillMode)
 	}
-	if skillBlock := native.FormatPiMinimalSkillIndex(pinnedSkills); skillBlock != "" {
+	if skillBlock := native.FormatPiSkillIndex(skillMode, pinnedSkills); skillBlock != "" {
 		guides = append(guides, skillBlock)
 	}
 	if r.TempBase != "" {
@@ -311,7 +311,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	// Commit immediately once RAM pins succeed so live Runs reuse the warmed
 	// prefix while optional background SSD effort pins run, and cancellation
 	// during disk effort warm-up never discards valid RAM pins.
-	r.PinnedSkills.Commit(target.PiModel, gen, pinnedSkills)
+	r.PinnedSkills.CommitWithMode(target.PiModel, gen, skillMode, pinnedSkills)
 
 	steps := make([]idlePrefixStep, 0, len(idle)*len(prepared)+1)
 	for _, step := range idle {
@@ -513,30 +513,52 @@ func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefi
 	return r.runWithOptions()(ctx, profile, opts, instructionsPath, req.Model, req.Effort, req.Request, mcpConfig)
 }
 
-// applyPinnedMinimalSkills embeds a model's warmed minimal <skills> block
-// immediately before the static-prefix boundary of a Pi OperationSpec when the
-// live context window uses the minimal skill index and every pinned (Name,
-// Hint) entry matches the Run's workspace byte for byte. Any extra workspace
-// skills are appended at the tail in <additional-skills>.
-func (d *Daemon) applyPinnedMinimalSkills(spec *provider.OperationSpec) {
-	if d == nil || d.pinnedMinimalSkills == nil || spec == nil || spec.Provider != "pi" || spec.SkillsIndexed {
+// applyPiStaticSkills embeds the Daemon-owned Pi <skills> block (minimal or
+// full mode) at the static-prefix boundary of a Pi OperationSpec when
+// micro_prefix is enabled and a static-prefix boundary is present. When a
+// warmed model has matching pinned entries for the same mode, the pinned subset
+// sits before StaticPrefixBytes (advancing StaticPrefixBytes past <skills>) and
+// any extra workspace skills are appended at the tail inside
+// <additional-skills> so even superset Rooms share the warmed prefix.
+// Otherwise (for unpinned BYOK/cloud models or non-superset workspaces), all
+// actual workspace skills are placed immediately after staticPrefix at the
+// start of the dynamic tail without advancing StaticPrefixBytes, so Rooms with
+// differing skill sets keep byte-identical SystemPrompt[:StaticPrefixBytes]
+// (preserving explicit prompt-cache breakpoints) while Rooms with matching
+// skill sets also share byte-identical prompts through the end of <skills>.
+func (d *Daemon) applyPiStaticSkills(spec *provider.OperationSpec) {
+	if d == nil || spec == nil || spec.Provider != "pi" || spec.SkillsIndexed || d.executor.DisableMicroPrefix {
 		return
 	}
 	if spec.StaticPrefixBytes <= 0 || spec.StaticPrefixBytes > len(spec.SystemPrompt) {
 		return
 	}
-	if !native.UsesMinimalSkillIndexForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, d.executor.DisableMicroPrefix) {
-		return
-	}
-	effectiveModel := resolveEffectivePiModel(spec.Model, spec.DefaultModel)
-	pinned := d.pinnedMinimalSkills.Get(effectiveModel)
-	prefixBlock, extraBlock, matched := native.SplitPinnedPiMinimalSkills(spec.WorkingDirectory, pinned)
-	if !matched {
-		return
-	}
 	staticPrefix := spec.SystemPrompt[:spec.StaticPrefixBytes]
 	tail := spec.SystemPrompt[spec.StaticPrefixBytes:]
 	if tail != "" && !strings.HasPrefix(tail, "\n\n") {
+		return
+	}
+	mode := native.PiSkillIndexModeForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, d.executor.DisableMicroPrefix)
+	if mode == native.PiSkillIndexModeNative {
+		return
+	}
+	actual := native.ReadPiSkills(spec.WorkingDirectory, mode)
+	if len(actual) == 0 {
+		return
+	}
+	var prefixBlock, extraBlock string
+	var matched bool
+	if d.pinnedMinimalSkills != nil {
+		effectiveModel := resolveEffectivePiModel(spec.Model, spec.DefaultModel)
+		pinned, pinnedMode := d.pinnedMinimalSkills.GetWithMode(effectiveModel)
+		if pinnedMode == mode && len(pinned) > 0 {
+			prefixBlock, extraBlock, matched = native.SplitPinnedPiSkillsFromActual(mode, actual, pinned)
+		}
+	}
+	if !matched {
+		prefixBlock = native.FormatPiSkillIndex(mode, actual)
+	}
+	if prefixBlock == "" {
 		return
 	}
 	rest := strings.TrimPrefix(tail, "\n\n")
@@ -545,22 +567,26 @@ func (d *Daemon) applyPinnedMinimalSkills(spec *provider.OperationSpec) {
 	if strings.TrimSpace(rest) != "" {
 		parts = append(parts, rest)
 	}
-	if strings.TrimSpace(extraBlock) != "" {
+	if matched && strings.TrimSpace(extraBlock) != "" {
 		parts = append(parts, extraBlock)
 	}
 	spec.SystemPrompt = strings.Join(parts, "\n\n")
-	spec.StaticPrefixBytes = len(staticPrefix) + len("\n\n") + len(prefixBlock)
+	if matched {
+		spec.StaticPrefixBytes = len(staticPrefix) + len("\n\n") + len(prefixBlock)
+	} else {
+		spec.StaticPrefixBytes = len(staticPrefix)
+	}
 	spec.SkillsIndexed = true
 }
 
-// reuseOrApplyPinnedMinimalSkills reuses the pre-admission pinned-skill result
+// reuseOrApplyPiStaticSkills reuses the pre-admission static-skill result
 // computed on prepared when all skill-selection inputs are unchanged, avoiding
 // a second .agents/skills filesystem walk under admissionMu.
-func (d *Daemon) reuseOrApplyPinnedMinimalSkills(
+func (d *Daemon) reuseOrApplyPiStaticSkills(
 	spec *provider.OperationSpec,
 	prepared provider.OperationSpec,
-	prePinnedSystemPrompt string,
-	prePinnedStaticPrefixBytes int,
+	preIndexedSystemPrompt string,
+	preIndexedStaticPrefixBytes int,
 ) {
 	if spec == nil {
 		return
@@ -570,14 +596,14 @@ func (d *Daemon) reuseOrApplyPinnedMinimalSkills(
 		spec.DefaultModel == prepared.DefaultModel &&
 		spec.ContextWindow == prepared.ContextWindow &&
 		spec.WorkingDirectory == prepared.WorkingDirectory &&
-		spec.SystemPrompt == prePinnedSystemPrompt &&
-		spec.StaticPrefixBytes == prePinnedStaticPrefixBytes {
+		spec.SystemPrompt == preIndexedSystemPrompt &&
+		spec.StaticPrefixBytes == preIndexedStaticPrefixBytes {
 		spec.SystemPrompt = prepared.SystemPrompt
 		spec.StaticPrefixBytes = prepared.StaticPrefixBytes
 		spec.SkillsIndexed = prepared.SkillsIndexed
 		return
 	}
-	d.applyPinnedMinimalSkills(spec)
+	d.applyPiStaticSkills(spec)
 }
 
 func (v *staticVoicePrefix) valid() bool {
