@@ -58,6 +58,18 @@ const TOOLS = [
           dateTo: { type: "string", description: "--date-to YYYY-MM-DD" },
           eventFrom: { type: "string", description: "--event-from YYYY-MM-DD" },
           eventTo: { type: "string", description: "--event-to YYYY-MM-DD" },
+          asOf: { type: "string", description: "--as-of YYYY-MM-DD" },
+          scope: {
+            type: "string",
+            enum: ["originals", "summaries"],
+            description: "--scope originals|summaries",
+          },
+          page: {
+            type: "integer",
+            minimum: 1,
+            maximum: 10,
+            description: "--page 1..10",
+          },
         },
       },
     },
