@@ -729,4 +729,52 @@ describe("Session fact extraction", () => {
       ),
     ).rejects.toBe(offline);
   });
+
+  it("deduplicates identical window metadata and rejects colliding sha256 with differing eventDate or context", async () => {
+    const [window] = factWindows(
+      chunkSource("## 2026-05-01T09:00:00Z · Ann\n\nConfirmed, let's proceed."),
+    );
+    const jan = {
+      window: window!,
+      index: 0,
+      total: 1,
+      eventDate: new Date("2024-01-15T12:00:00Z"),
+      context: "Conversation session on 2024-01-15",
+    };
+    const jun = {
+      window: window!,
+      index: 0,
+      total: 1,
+      eventDate: new Date("2024-06-20T12:00:00Z"),
+      context: "Conversation session on 2024-06-20",
+    };
+    let calls = 0;
+    const deduped = await extractWindowBatch(
+      [jan, jan],
+      owner,
+      chainOf(async () => {
+        calls += 1;
+        return {
+          windows: [
+            {
+              window_sha256: window!.sha256,
+              facts: [fact("Proceeded")],
+            },
+          ],
+        };
+      }),
+    );
+    expect(calls).toBe(1);
+    expect(deduped.get(window!.sha256)).toHaveLength(1);
+    expect(factBatchKey([jan])).not.toBe(factBatchKey([jun]));
+    let rejectedChainRuns = 0;
+    const rejectChain: MemoryModelChainRunner = async () => {
+      rejectedChainRuns += 1;
+      throw new Error("runChain should not be invoked for colliding batches");
+    };
+    await expect(
+      extractWindowBatch([jan, jun], owner, rejectChain),
+    ).rejects.toThrow(/identical window\.sha256/i);
+    expect(rejectedChainRuns).toBe(0);
+  });
 });

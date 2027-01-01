@@ -251,6 +251,7 @@ async function refreshWiki(
       mode,
       outputDirectory: next,
       generationId: `${label}-${publications}`,
+      now: new Date(publishedAt),
     });
   });
   if (!ok) {

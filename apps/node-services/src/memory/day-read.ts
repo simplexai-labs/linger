@@ -1,5 +1,6 @@
 // The nightly day read: one memory Agent task reads a day's raw conversations
-// once and writes both memory.md edits and the Daily report, memory.md first.
+// once, proposes memory.md edits and the Daily report, and commits the Daily
+// report before saving memory.md.
 // Each write is checked as its own task does it (the memory.md quote check,
 // the Daily schema and rendering); a rejected one is fixed in the next step.
 // A day too large for one task falls back to the separate Daily and
@@ -206,6 +207,23 @@ export async function runDayRead(
     duration_ms: Date.now() - startedAt,
   });
 
+  let dailyPath: string | undefined;
+  if (staged.daily) {
+    await applyCheckedDaily(options, collection, staged.daily);
+    dailyPath = collection.requiredOutputs.dailyMemoryPath;
+  } else {
+    writeMemoryLog(
+      "memory_day_read_incomplete",
+      {
+        memory_subject_key: options.subject.memorySubjectKey,
+        date: options.date,
+        missing: "daily",
+      },
+      "ERROR",
+    );
+    dailyPath = await writeDailyReport(options, collection);
+  }
+
   let memory = { changed: false, edits: 0, dropped: 0 };
   if (staged.memory) {
     memory = {
@@ -276,22 +294,6 @@ export async function runDayRead(
       collection.sessionFiles,
       store,
     );
-  }
-  let dailyPath: string | undefined;
-  if (staged.daily) {
-    await applyCheckedDaily(options, collection, staged.daily);
-    dailyPath = collection.requiredOutputs.dailyMemoryPath;
-  } else {
-    writeMemoryLog(
-      "memory_day_read_incomplete",
-      {
-        memory_subject_key: options.subject.memorySubjectKey,
-        date: options.date,
-        missing: "daily",
-      },
-      "ERROR",
-    );
-    dailyPath = await writeDailyReport(options, collection);
   }
   return { dailyPath, memory, merged: true };
 }

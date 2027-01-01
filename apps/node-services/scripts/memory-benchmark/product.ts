@@ -280,6 +280,7 @@ export async function openProduct(options: {
           mode,
           outputDirectory: next,
           generationId: `night-${date}`,
+          now: new Date(`${date}T23:00:00+08:00`),
         });
       });
       // A failed refresh keeps the previous publication.

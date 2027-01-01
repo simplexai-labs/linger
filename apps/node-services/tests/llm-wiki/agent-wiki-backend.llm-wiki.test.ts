@@ -2079,4 +2079,20 @@ describe("strictWikiPageSchema", () => {
         );
     expect(problems).toEqual([]);
   });
+
+  it("uses request.now instead of host wall-clock time when rendering wiki pages", async () => {
+    const replayDate = new Date("2023-05-12T00:00:00.000Z");
+    const { request } = await generate(
+      async (directory) => [await chatInput(directory)],
+      fakeModel(),
+      {},
+      { now: replayDate },
+    );
+    const page = await readFile(
+      join(request.outputDirectory, "clients/acme-robotics.md"),
+      "utf8",
+    );
+    expect(page).toContain('"at": "2023-05-12T00:00:00.000Z"');
+    expect(page).toContain("- 2023-05-12 Created.");
+  });
 });
