@@ -7860,6 +7860,118 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
   });
 
+  it("pins the original hub when retrying failed custom downloads without custom.url and preserves explicit custom.url", async () => {
+    const explicitUrl =
+      "https://modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/qwen3-8b-q4_k_m.gguf";
+    const cases = [
+      {
+        errorCode: "HUB_AUTH_REQUIRED",
+        expectedInput: "https://modelscope.cn/models/Qwen/Qwen3-14B-GGUF",
+        hub: "modelscope",
+        name: "Qwen3 14B MS",
+        repoId: "Qwen/Qwen3-14B-GGUF",
+      },
+      {
+        errorCode: "HUB_FORBIDDEN",
+        expectedInput: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        hub: "huggingface",
+        name: "Llama 3.3 8B HF",
+        repoId: "meta-llama/Llama-3.3-8B-GGUF",
+      },
+      {
+        errorCode: "HUB_AUTH_REQUIRED",
+        expectedInput: explicitUrl,
+        fileName: "qwen3-8b-q4_k_m.gguf",
+        hub: "modelscope",
+        name: "Qwen3 8B Explicit",
+        repoId: "Qwen/Qwen3-8B-GGUF",
+        url: explicitUrl,
+      },
+      {
+        errorCode: "DOWNLOAD_FAILED",
+        expectedInput: "https://modelscope.cn/models/Qwen/Qwen3-32B-GGUF",
+        hub: "modelscope",
+        name: "Qwen3 32B MS Sync",
+        repoId: "Qwen/Qwen3-32B-GGUF",
+        url: "",
+      },
+    ] as const;
+
+    const fixture = setup([
+      labView({
+        models: cases.map((item) =>
+          modelView(
+            localModel({
+              custom: {
+                format: "gguf",
+                hub: item.hub,
+                repo_id: item.repoId,
+                shard_count: 1,
+                standby_on_restart: true,
+                ...("url" in item ? { url: item.url } : {}),
+                variant_id: "q4_k_m",
+              },
+              error: { code: item.errorCode },
+              id: `custom:${item.hub}:${item.repoId}:q4_k_m`,
+              name: item.name,
+              origin: "custom",
+              state: "failed",
+            }),
+          ),
+        ),
+      }),
+    ]);
+    const probes: unknown[] = [];
+    const errorBody = {
+      code: "LOCAL_MODEL_HUB_FORBIDDEN",
+      message: "Access forbidden",
+      request_id: "req-ms-forbidden",
+    };
+    fixture.runtime.server
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download",
+        () => Response.json({ error: errorBody }, { status: 409 }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe",
+        ({ body }) => {
+          probes.push(body);
+          return Response.json({ hub_http_status: 403, outcome: "gated" });
+        },
+      );
+
+    await renderPage(fixture);
+    await findModels();
+
+    for (const [index, entry] of cases.entries()) {
+      fireEvent.click(
+        screen.getByRole("button", { name: `Resume download ${entry.name}` }),
+      );
+      const dialog = await screen.findByRole("dialog", { name: "Add model" });
+      expect(
+        within(dialog).getByLabelText("Search models or paste a model link"),
+      ).toHaveValue(entry.expectedInput);
+      expect(
+        await within(dialog).findByLabelText("Access token"),
+      ).toHaveAttribute(
+        "placeholder",
+        entry.hub === "modelscope" ? "ms_…" : "hf_…",
+      );
+      expect(probes[index]).toEqual({
+        ...("fileName" in entry ? { file_name: entry.fileName } : {}),
+        hub: entry.hub,
+        target: entry.expectedInput,
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Add model" })).toBeNull(),
+      );
+    }
+    expect(probes).toHaveLength(cases.length);
+  });
+
   it("prioritizes discrete GPU VRAM over larger system RAM in the free-memory readout", async () => {
     const fixture = setup([
       labView({
