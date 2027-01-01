@@ -1,6 +1,9 @@
 import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/teamhub-types";
 
-import { isRunInterruption } from "./runtime-failure-message";
+import {
+  isReplyDeliveryFailure,
+  isRunInterruption,
+} from "./runtime-failure-message";
 import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import {
   isEphemeralFrontierActivity,
@@ -230,8 +233,11 @@ export function projectRuntimeActivityPath(
               event.outcome === "completed"
                 ? "attention"
                 : event.outcome === "failed" &&
-                    !isRunInterruption(event.failure)
-                  ? "failed"
+                    (isReplyDeliveryFailure(event.failure) ||
+                      !isRunInterruption(event.failure))
+                  ? isReplyDeliveryFailure(event.failure)
+                    ? "attention"
+                    : "failed"
                   : "canceled",
           });
         }

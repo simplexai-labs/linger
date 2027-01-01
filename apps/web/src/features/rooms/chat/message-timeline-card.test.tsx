@@ -3477,6 +3477,40 @@ describe("Room Message timeline cards", () => {
     },
   ] as const;
 
+  it("shows an undelivered reply as a completed task with a warning", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <AgentTerminalRunNotices
+            runStatuses={[runStatus({ status: "aborted" })]}
+            runtimePresentationEventsByRunStatusId={{
+              "run-status-1": [
+                {
+                  ...runtimeTerminalStatusRecord("2", "failed"),
+                  event: {
+                    type: "status.changed",
+                    status: "stopped",
+                    outcome: "failed",
+                    failure: {
+                      code: "reply_undelivered",
+                      runtime_type: "codex",
+                    },
+                  },
+                },
+              ],
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent(
+      "Codex: The task finished, but its reply didn't reach this chat. Check what it changed before running it again.",
+    );
+    expect(notice).not.toHaveTextContent(/Couldn't finish/i);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it.each(terminalFailureCases)("explains $code on the timeline", (failure) => {
     render(
       <QueryClientProvider client={new QueryClient()}>

@@ -4,6 +4,7 @@ import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
+  isReplyDeliveryFailure,
   runtimeFailureDiagnostic,
   runtimeFailureMessage,
   runtimeFailureReason,
@@ -47,6 +48,13 @@ describe("Runtime failure messages", () => {
     expect(
       runtimeFailureMessage(translate, { code, runtime_type: "codex" }),
     ).toBe(translate(message));
+  });
+
+  it("recognizes reply-delivery failures without calling them task failures", () => {
+    expect(isReplyDeliveryFailure({ code: "reply_undelivered" })).toBe(true);
+    expect(isReplyDeliveryFailure({ code: "reply_not_sent" })).toBe(true);
+    expect(isReplyDeliveryFailure({ code: "execution_failed" })).toBe(false);
+    expect(isReplyDeliveryFailure(undefined)).toBe(false);
   });
 
   it("leaves the Runtime and its version out of the cause", () => {

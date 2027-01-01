@@ -44,6 +44,7 @@ import {
   type RuntimeActivityPathItem,
 } from "./runtime-activity-path";
 import {
+  isReplyDeliveryFailure,
   runtimeFailureDiagnostic,
   runtimeFailureMessage,
 } from "./runtime-failure-message";
@@ -1041,8 +1042,9 @@ function OutcomeRow({
     item.tone === "failed" || item.failure
       ? runtimeFailureMessage(t, item.failure)
       : t(m.runCanceled);
+  const replyDeliveryWarning = isReplyDeliveryFailure(item.failure);
   const message =
-    item.tone === "attention"
+    item.tone === "attention" && !replyDeliveryWarning
       ? t(m.followUpUnconfirmed)
       : item.unconfirmedFollowUps
         ? runtimeFollowUpWarning(t, baseMessage)

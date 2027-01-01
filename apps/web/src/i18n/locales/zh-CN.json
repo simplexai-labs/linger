@@ -2084,8 +2084,8 @@
     "failureTimeout": "耗时太久。试试拆成小步。",
     "failureExecutionFailed": "它的 AI 应用出了问题，请重试。",
     "failureExecutionOutcomeUnknown": "有一步的结果未知，重试前请先检查。",
-    "failureReplyUndelivered": "它的回复没送到这个对话。",
-    "failureReplyNotSent": "它完成了但没有回复。请再问一次。",
+    "failureReplyUndelivered": "任务已完成，但回复没有送达此对话。重新运行前请先检查它改了什么。",
+    "failureReplyNotSent": "任务已完成，但没有向此对话发送回复。重新运行前请先检查它改了什么。",
     "failureInterrupted": "运行已中断。再问之前先看看结果。",
     "failureComputerUnavailable": "它的电脑不可用。",
     "failureCleanupUnconfirmed": "无法确认它已停止。请检查它已经执行的操作，然后在运行它的电脑上重新启动 Linger，再重试。",
@@ -2456,7 +2456,8 @@
     "connector_search_target_failed": "搜索 {target}",
     "connector_post_target_failed": "在 {target} 中发布消息",
     "connector_draft_target_failed": "在 {target} 中撰写草稿",
-    "connector_update_target_failed": "更新 {target} 中的内容"
+    "connector_update_target_failed": "更新 {target} 中的内容",
+    "stateCompletedWithWarning": "已完成，但有提醒"
   },
   "starterAgent": {
     "anotherMeDescription": "{name} 的私人助手",
