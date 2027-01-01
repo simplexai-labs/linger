@@ -32,6 +32,7 @@ import {
   type AgentAvatarStatus,
 } from "../members/agent-avatar-status-context";
 import {
+  isReplyDeliveryFailure,
   isRunInterruption,
   runtimeFailureMessage,
   runtimeFailureReason,
@@ -782,6 +783,7 @@ function TypingDots({ className = "" }: { className?: string }) {
 type AgentRuntimeState =
   | "Canceled"
   | "Completed"
+  | "Completed with warning"
   | "Failed"
   | "Needs attention"
   | "Recovering"
@@ -795,6 +797,7 @@ type AgentRuntimeState =
 const stateLabels: Record<AgentRuntimeState, Message<string>> = {
   Canceled: m.stateCanceled,
   Completed: m.stateCompleted,
+  "Completed with warning": m.stateCompletedWithWarning,
   Failed: m.stateFailed,
   "Needs attention": m.stateNeedsAttention,
   Recovering: m.stateRecovering,
@@ -832,6 +835,7 @@ function isLiveAgentRunStatus(runtimeStatus: AgentRunStatusView) {
     isRunWorking(runtimeStatus.runStatus) &&
     runtimeStatus.state !== "Canceled" &&
     runtimeStatus.state !== "Completed" &&
+    runtimeStatus.state !== "Completed with warning" &&
     runtimeStatus.state !== "Failed" &&
     runtimeStatus.state !== "Stopped" &&
     runtimeStatus.state !== "Needs attention"
@@ -1032,7 +1036,9 @@ function resolveAgentRuntimeStatusSegment({
     if (priority > (phase ? livePhasePriority(phase) : 0)) phase = activity;
   }
   const unconfirmed = Boolean(terminalOutcome && unconfirmedInputIds?.length);
-  const state: AgentRuntimeState =
+  const replyDeliveryWarning =
+    terminalOutcome === "failed" && isReplyDeliveryFailure(failure);
+  const baseState: AgentRuntimeState =
     unconfirmed && terminalOutcome !== "failed"
       ? "Needs attention"
       : terminalOutcome === "completed"
@@ -1058,6 +1064,9 @@ function resolveAgentRuntimeStatusSegment({
                       : status === "thinking"
                         ? "Thinking"
                         : "Working";
+  const state: AgentRuntimeState = replyDeliveryWarning
+    ? "Completed with warning"
+    : baseState;
   // Like grok-bot's, the status line names what the Agent did last and plays
   // the entries of its current group in order (see statusLineQueue). Dots
   // wait for the Agent's first Activity or thinking, and Working follows a
@@ -1076,7 +1085,7 @@ function resolveAgentRuntimeStatusSegment({
     indicator: "clock",
     transient: "fallback",
   };
-  const baseLine: AgentStatusLineContent =
+  const baseLineForOutcome: AgentStatusLineContent =
     state === "Failed"
       ? {
           tone: "danger",
@@ -1169,6 +1178,12 @@ function resolveAgentRuntimeStatusSegment({
                           : first && activities.length === 0
                             ? { tone: "wait" }
                             : working;
+  const baseLine: AgentStatusLineContent = replyDeliveryWarning
+    ? {
+        tone: "warn",
+        text: runtimeFailureMessage(t, failure),
+      }
+    : baseLineForOutcome;
   const visibilityLine =
     runStatus && runStatus.status === "active" && !runStatus.replied
       ? visibilityLineContent(runStatus, t)
@@ -1178,6 +1193,7 @@ function resolveAgentRuntimeStatusSegment({
     !terminalOutcome &&
     state !== "Failed" &&
     state !== "Stopped" &&
+    state !== "Completed with warning" &&
     state !== "Needs attention" &&
     !phase &&
     status !== "waiting_background" &&
@@ -1839,6 +1855,7 @@ function isTerminalDockStatus(row: AgentRunStatusView): boolean {
   return (
     row.state === "Failed" ||
     row.state === "Stopped" ||
+    row.state === "Completed with warning" ||
     row.state === "Needs attention"
   );
 }

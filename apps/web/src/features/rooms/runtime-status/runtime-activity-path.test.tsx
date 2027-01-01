@@ -178,8 +178,10 @@ describe("Runtime activity path", () => {
       expect(screen.getByText("Unconfirmed")).toBeVisible();
     },
   );
-  it("shows an interrupted Run as a stop and any other failure as an error", () => {
-    const stopped = (code: "interrupted" | "timeout") =>
+  it("shows an interrupted Run as a stop, a reply-delivery failure as attention, and any other failure as an error", () => {
+    const stopped = (
+      code: "interrupted" | "timeout" | "reply_undelivered" | "reply_not_sent",
+    ) =>
       projectRuntimeActivityPath(
         [
           record("1", {
@@ -198,7 +200,39 @@ describe("Runtime activity path", () => {
     expect(stopped("timeout")).toEqual([
       expect.objectContaining({ kind: "outcome", tone: "failed" }),
     ]);
+    expect(stopped("reply_undelivered")).toEqual([
+      expect.objectContaining({ kind: "outcome", tone: "attention" }),
+    ]);
+    expect(stopped("reply_not_sent")).toEqual([
+      expect.objectContaining({ kind: "outcome", tone: "attention" }),
+    ]);
   });
+  it("renders an undelivered reply as a warning instead of a failed task", () => {
+    render(
+      <RuntimeActivityPath
+        records={[
+          record("1", {
+            type: "status.changed",
+            status: "stopped",
+            outcome: "failed",
+            failure: { code: "reply_undelivered", runtime_type: "codex" },
+          }),
+        ]}
+        lifecycle="ended"
+        embedded
+      />,
+    );
+    expect(
+      screen.getByText(
+        "The task finished, but its reply didn't reach this chat. Check what it changed before running it again.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("Failed")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Technical details" }),
+    ).toBeNull();
+  });
+
   it("names the cause and keeps the diagnostic and raw error collapsed under Technical details", () => {
     const detail =
       "Request timed out.: Connect Timeout Error (attempted address: 10.0.0.8:3425, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)";

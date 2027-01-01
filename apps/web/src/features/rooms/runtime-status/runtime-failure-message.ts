@@ -38,6 +38,18 @@ export function isRunInterruption(failure?: RuntimeExecutionFailure): boolean {
   return failure?.code === "interrupted";
 }
 
+/**
+ * The work finished, but the Room could not show its reply. This is not a
+ * failed task: rerunning it can repeat files and messages it already changed.
+ */
+export function isReplyDeliveryFailure(
+  failure?: RuntimeExecutionFailure,
+): boolean {
+  return (
+    failure?.code === "reply_undelivered" || failure?.code === "reply_not_sent"
+  );
+}
+
 /** Why a Run failed, or "Couldn't finish" alone when its cause is not known. */
 export function runtimeFailureMessage(
   t: Translate,

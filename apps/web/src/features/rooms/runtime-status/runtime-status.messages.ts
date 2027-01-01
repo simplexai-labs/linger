@@ -8,6 +8,7 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   // The state of a Run, as an Agent's avatar and the status line name it.
   stateCanceled: "Canceled",
   stateCompleted: "Completed",
+  stateCompletedWithWarning: "Completed with warning",
   stateFailed: "Failed",
   stateNeedsAttention: "Needs attention",
   stateRecovering: "Recovering",
@@ -248,8 +249,10 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   failureExecutionFailed: "Something went wrong in its AI app. Try again.",
   failureExecutionOutcomeUnknown:
     "A step's result is unknown. Check it before retrying.",
-  failureReplyUndelivered: "Its reply didn't reach this chat.",
-  failureReplyNotSent: "It finished without replying. Ask again.",
+  failureReplyUndelivered:
+    "The task finished, but its reply didn't reach this chat. Check what it changed before running it again.",
+  failureReplyNotSent:
+    "The task finished without a reply to this chat. Check what it changed before running it again.",
   failureInterrupted:
     "The run was interrupted. Check the result before asking again.",
   failureComputerUnavailable: "Its computer wasn't available.",
