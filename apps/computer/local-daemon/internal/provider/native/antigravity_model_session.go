@@ -161,6 +161,7 @@ func (s *AntigravityModelSessions) Run(
 	runtime AntigravityModelRuntime,
 	call AntigravityModelCall,
 ) (AntigravityModelAnswer, error) {
+	runtime.Environment = AntigravityEnvironment(runtime.Environment)
 	sig := antigravityModelSessionSignature(runtime, call)
 	if runtime.Logger == nil {
 		runtime.Logger = slog.Default()

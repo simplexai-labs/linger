@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -991,5 +993,120 @@ func TestAntigravityRuntimeHomeKeepsInHomeSiblingAuthFilesWhileSourceUnchanged(t
 	prepare()
 	if retires != 1 || exists(unifiedPath) || exists(sessionPath) || exists(filepath.Join(destAppData, antigravityOAuthTokenFile)) {
 		t.Fatalf("signed out: retires=%d, want 1 with every auth file removed", retires)
+	}
+}
+
+func TestAntigravitySettingsProjectionStripsModelProvider(t *testing.T) {
+	const source = `{"modelProvider":"gemini","customModelsConfig":{"models":[]},"gcp":{"project":"a"},"model":"gemini-4-neon","permissions":{"allow":true},"theme":"dark"}`
+	const projected = `{"customModelsConfig":{"models":[]},"gcp":{"project":"a"},"model":"gemini-4-neon","permissions":{"allow":true},"theme":"dark"}`
+	write := func(t *testing.T, path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(t *testing.T, data string) (map[string]string, string) {
+		t.Helper()
+		env := map[string]string{"HOME": t.TempDir()}
+		dir := filepath.Join(env["HOME"], ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "settings.json")
+		write(t, path, data)
+		return env, path
+	}
+	check := func(t *testing.T, path, want string) {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]any
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			t.Errorf("settings = %q, want %s", raw, want)
+			return
+		}
+		got, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("settings = %s, want %s", got, want)
+		}
+	}
+	for _, tc := range []struct{ name, input, want string }{
+		{"siblings", source, projected},
+		{"BOM", "\xef\xbb\xbf" + `{"ModelProvider":"gemini","theme":"dark"}`, `{"theme":"dark"}`},
+		{"sole", `{"modelProvider":"gemini"}`, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, path := seed(t, tc.input)
+			root := t.TempDir()
+			prepare := func(wantRetires int) string {
+				t.Helper()
+				retires := 0
+				home, err := PrepareAntigravityRuntimeHome(t.Context(), root, env, antigravityTestIdentity(), func(string) error {
+					retires++
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dest := filepath.Join(AntigravityAppDataDir(home.Path), "settings.json")
+				if err := home.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if retires != wantRetires {
+					t.Errorf("retires = %d, want %d", retires, wantRetires)
+				}
+				return dest
+			}
+			check(t, prepare(1), tc.want)
+			dest := prepare(0)
+			if tc.name == "siblings" {
+				write(t, dest, source)
+				check(t, prepare(1), tc.want)
+			}
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != tc.input {
+				t.Errorf("source changed: %q, err=%v", raw, err)
+			}
+		})
+	}
+	t.Run("seed", func(t *testing.T) {
+		env, _ := seed(t, source)
+		dir := t.TempDir()
+		if err := SeedAntigravityAppDataDir(dir, env); err != nil {
+			t.Fatal(err)
+		}
+		check(t, filepath.Join(dir, "settings.json"), projected)
+	})
+	t.Run("fingerprint", func(t *testing.T) {
+		env, path := seed(t, source)
+		base := AntigravityAuthFingerprint(env)
+		for _, tc := range []struct {
+			from, to string
+			same     bool
+		}{
+			{`"gemini"`, `""`, true}, {`"a"`, `"b"`, false}, {`"dark"`, `"light"`, false},
+		} {
+			write(t, path, strings.Replace(source, tc.from, tc.to, 1))
+			if same := AntigravityAuthFingerprint(env) == base; same != tc.same {
+				t.Errorf("replace %s with %s: same fingerprint = %t, want %t", tc.from, tc.to, same, tc.same)
+			}
+		}
+	})
+}
+
+func TestSanitizeAntigravitySettings(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	for _, raw := range []string{"", bom, "null", "[]", "{", bom + `{ "theme": "dark" }`} {
+		if got := string(sanitizeAntigravitySettings([]byte(raw))); got != raw {
+			t.Errorf("got %q, want %q", got, raw)
+		}
+	}
+	raw := bom + `{"modelProvider":"a","MODELPROVIDER":"b","nested":{"modelProvider":1}}`
+	if got := string(sanitizeAntigravitySettings([]byte(raw))); got != `{"nested":{"modelProvider":1}}` {
+		t.Fatalf("projected settings = %s", got)
 	}
 }

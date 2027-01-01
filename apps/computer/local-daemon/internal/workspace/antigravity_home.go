@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -296,7 +297,36 @@ func readAntigravitySeedFile(sourceDir, name string) ([]byte, error) {
 	if data == nil {
 		data = []byte{}
 	}
+	if name == antigravitySettingsFile {
+		data = sanitizeAntigravitySettings(data)
+	}
 	return data, nil
+}
+
+func sanitizeAntigravitySettings(raw []byte) []byte {
+	utf8BOM := []byte{0xef, 0xbb, 0xbf}
+	trimmed := bytes.TrimPrefix(raw, utf8BOM)
+	if len(trimmed) == 0 {
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
+		return raw
+	}
+	count := len(fields)
+	for key := range fields {
+		if strings.EqualFold(key, "modelProvider") {
+			delete(fields, key)
+		}
+	}
+	if len(fields) == count {
+		return raw
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 func antigravityAuthSourcesDigest(sources map[string][]byte) string {

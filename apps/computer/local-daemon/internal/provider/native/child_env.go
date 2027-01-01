@@ -50,6 +50,36 @@ func claudeEnvironmentForOS(env map[string]string, goos string) map[string]strin
 	return cloned
 }
 
+// AntigravityEnvironment copies env without parent sessions or Gemini routing overrides.
+func AntigravityEnvironment(env map[string]string) map[string]string {
+	out := maps.Clone(env)
+	maps.DeleteFunc(out, func(key, _ string) bool { return antigravityExcludedKey(key) })
+	return out
+}
+
+func antigravityExcludedKey(key string) bool {
+	switch strings.ToUpper(key) {
+	case "GOOGLE_GEMINI_BASE_URL", "GEMINI_BASE_URL", "GEMINI_API_BASE_URL", "GEMINI_MODEL":
+		return true
+	}
+	return parentAgentSessionKey(key)
+}
+
+func antigravityInvocation(inv Invocation) Invocation {
+	base := inv.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	inv.Env = make([]string, 0, len(base))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if !antigravityExcludedKey(key) {
+			inv.Env = append(inv.Env, entry)
+		}
+	}
+	return inv
+}
+
 // claudeInvocation returns a copy of inv whose child environment applies
 // ClaudeEnvironment's defaults without mutating inv.Env.
 func claudeInvocation(inv Invocation) Invocation {
@@ -144,16 +174,16 @@ var claudeSessionKeys = []string{
 func childEnvironment(env map[string]string) []string {
 	kept := make(map[string]string, len(env))
 	for key, value := range env {
-		if !claudeSessionKey(key) && !strings.EqualFold(key, piWarmupEnvKey) {
+		if !parentAgentSessionKey(key) && !strings.EqualFold(key, piWarmupEnvKey) {
 			kept[key] = value
 		}
 	}
 	return renderEnvironment(kept)
 }
 
-func claudeSessionKey(key string) bool {
+func parentAgentSessionKey(key string) bool {
 	upper := strings.ToUpper(key)
-	if strings.HasPrefix(upper, "CLAUDECODE_") {
+	if strings.HasPrefix(upper, "ANTIGRAVITY_") || strings.HasPrefix(upper, "CLAUDECODE_") {
 		return true
 	}
 	for _, reserved := range claudeSessionKeys {

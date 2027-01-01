@@ -359,6 +359,8 @@ func prioritizeNewerManagedCandidate(ctx context.Context, kind string, candidate
 	versionEnv := options.Environment
 	if kind == "claude" {
 		versionEnv = native.ClaudeEnvironment(options.Environment)
+	} else if kind == "antigravity" {
+		versionEnv = native.AntigravityEnvironment(options.Environment)
 	}
 	probeOne := func(candidate *executableCandidate) (string, error) {
 		if candidate.versionChecked {
@@ -455,6 +457,8 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 		versionEnv := options.Environment
 		if kind == "claude" {
 			versionEnv = native.ClaudeEnvironment(options.Environment)
+		} else if kind == "antigravity" {
+			versionEnv = native.AntigravityEnvironment(options.Environment)
 		}
 		command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
 		var err error
@@ -498,6 +502,9 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 		}
 		defer release()
 		environment = prepared
+	}
+	if kind == "antigravity" {
+		environment = native.AntigravityEnvironment(environment)
 	}
 	outcome := probeRuntime(probe, kind, candidate.canonical, environment, probeBudget, probeOptions{
 		runtimeHomeRoot:               options.RuntimeHomeRoot,

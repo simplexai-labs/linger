@@ -1817,6 +1817,12 @@ signed-out runs fail immediately instead of waiting for a browser login, and an
 automatic retry with `--settings '{"modelProvider":"gemini"}'` when Google
 sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 
+- Seeded `settings.json` omits `modelProvider` so user settings cannot override
+  an active Google sign-in. The source file stays unchanged. Live checks use
+  a temporary Runtime home and workspace.
+- Antigravity launches strip parent `ANTIGRAVITY_*` session markers and
+  unmanaged Gemini overrides for endpoints and models (`GOOGLE_GEMINI_BASE_URL`,
+  `GEMINI_BASE_URL`, `GEMINI_API_BASE_URL`, and `GEMINI_MODEL`).
 - Discovery runs `agy --version`, then an ACP `initialize`, then an empty
   `session/new` in an isolated temporary directory seeded with the user's
   OAuth token files (`antigravity-oauth-token`,

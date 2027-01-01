@@ -111,6 +111,7 @@ func probeRuntimeProtocol(ctx context.Context, runtimeType, executable string, e
 		payload = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"linger-computer-doctor","title":"Linger Computer Doctor","version":"1.0.0"},"capabilities":null}}` + "\n"
 
 	case "antigravity":
+		environment = native.AntigravityEnvironment(environment)
 		probeArgs, releaseProbe, err := native.PrepareAntigravityProtocolProbe(tempBase)
 		if err != nil {
 			slog.Warn("runner.runtime_probe.prepare_failed", "runtime_type", runtimeType, "error", redact.Text(err.Error()))

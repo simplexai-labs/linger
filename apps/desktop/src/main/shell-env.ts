@@ -396,10 +396,14 @@ export const runtimeSearchPath = (
   return [...new Set(directories)].join(pathImpl.delimiter);
 };
 
-// An app opened from an agent session's terminal (e.g. `open -a` inside
-// Claude Code) inherits that session's identity and, when the host manages
-// the provider, its gateway URL, token and model ids, which are invalid
-// outside the host. A Dock or Finder launch has none of them.
+const INHERITED_PARENT_AGENT_SESSION_KEY =
+  /^(CLAUDECODE($|_)|CLAUDE_CODE_|CLAUDE_AGENT_SDK_|ANTIGRAVITY_)/i;
+// loginShellEnvironment starts a clean shell, so only explicit session markers
+// are dropped from `login`; user profile CLAUDE_CODE_* exports stay intact.
+const LOGIN_SHELL_AGENT_SESSION_KEY =
+  /^(CLAUDECODE($|_)|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION_ID|SSE_PORT)$|CLAUDE_AGENT_SDK_|ANTIGRAVITY_)/i;
+
+// Drop Claude Code and Antigravity session markers and host-managed credentials.
 const withoutParentAgentSession = (
   env: Readonly<Record<string, string>>,
 ): Record<string, string> => {
@@ -407,7 +411,7 @@ const withoutParentAgentSession = (
   return Object.fromEntries(
     Object.entries(env).filter(
       ([key]) =>
-        !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK_)/i.test(key) &&
+        !INHERITED_PARENT_AGENT_SESSION_KEY.test(key) &&
         !(hostManagedProvider && /^ANTHROPIC_/i.test(key)),
     ),
   );
@@ -428,6 +432,7 @@ export const withLoginShell = (
   for (const [key, value] of Object.entries(login ?? {}))
     if (
       merged[key] === undefined &&
+      !LOGIN_SHELL_AGENT_SESSION_KEY.test(key) &&
       !SHELL_ONLY_VARIABLES.has(key) &&
       !/^path$/i.test(key)
     )

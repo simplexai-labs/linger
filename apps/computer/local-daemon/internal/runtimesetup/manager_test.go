@@ -513,6 +513,7 @@ func TestStartAntigravityPTYOAuthCapturesOpenerAndAcceptsCode(t *testing.T) {
 	codeFile := filepath.Join(dir, "submitted-code.txt")
 	fakeAgy := filepath.Join(dir, "agy")
 	script := "#!/bin/sh\n" +
+		`[ "$HOME" = ` + shellSingleQuote(dir) + ` ] && [ -z "$GEMINI_MODEL$ANTIGRAVITY_ID" ] || exit 1` + "\n" +
 		"if [ ! -t 0 ]; then\n" +
 		"  echo 'no tty' >&2\n" +
 		"  exit 1\n" +
@@ -530,8 +531,10 @@ func TestStartAntigravityPTYOAuthCapturesOpenerAndAcceptsCode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	session, err := startAntigravityOAuth(ctx, fakeAgy, map[string]string{
-		"HOME": dir,
-		"PATH": "/usr/bin:/bin",
+		"HOME":           dir,
+		"GEMINI_MODEL":   "ambient",
+		"ANTIGRAVITY_ID": "parent",
+		"PATH":           "/usr/bin:/bin",
 	})
 	if err != nil {
 		t.Fatalf("startAntigravityOAuth failed: %v", err)

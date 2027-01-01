@@ -75,6 +75,8 @@ func runAgyProtocolHelper(metaPath string, args []string) int {
 		switch args[i] {
 		case "--gemini-dir":
 			geminiDir = args[i+1]
+		case "--add-dir":
+			continue
 		case "--log-file":
 			logFile = args[i+1]
 		default:
@@ -227,6 +229,14 @@ func runAgyProtocolHelper(metaPath string, args []string) int {
 				})
 				fmt.Println(string(update))
 			}
+		case "session/prompt":
+			settings, _ := os.ReadFile(filepath.Join(geminiDir, "antigravity-cli", "settings.json"))
+			token, _ := os.ReadFile(filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token"))
+			if string(settings) != `{"theme":"dark"}` || string(token) != "fixture" || os.Getenv("GEMINI_MODEL") != "" {
+				return 6
+			}
+			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"probe-session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OK"}}}}`)
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":1,"totalTokens":11}}}`+"\n", request.ID)
 		case "session/set_config_option":
 			if logPath := os.Getenv(testAgyProtocolSetConfigFile); logPath != "" {
 				if file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
@@ -612,4 +622,42 @@ func TestProtocolProbeProcess(t *testing.T) {
 		os.Exit(5)
 	}
 	os.Exit(0)
+}
+
+func TestAntigravityLiveReplyUsesSeededTemporaryHome(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, base := t.TempDir(), t.TempDir()
+	source := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"settings.json": `{"modelProvider":"gemini","theme":"dark"}`, "antigravity-oauth-token": "fixture"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metaFile := filepath.Join(home, "meta.json")
+	env := map[string]string{"HOME": home, "USERPROFILE": home, "GEMINI_MODEL": "ambient", testAgyProtocolHelperEnv: metaFile}
+	reply, err := antigravityLiveReply(t.Context(), executable, env, base, 10*time.Second)
+	if err != nil || reply != "OK" {
+		t.Fatalf("reply=%q err=%v", reply, err)
+	}
+	data, err := os.ReadFile(metaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct{ GeminiDir, Cwd string }
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(meta.GeminiDir)
+	if !isPathWithin(base, root) || meta.Cwd != filepath.Join(root, "workspace") {
+		t.Fatalf("unexpected live paths: %+v", meta)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("live root cleanup: %v", err)
+	}
 }

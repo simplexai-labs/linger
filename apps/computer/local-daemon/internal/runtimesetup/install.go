@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -219,7 +220,7 @@ func (m *Manager) runFallbackInstall(
 
 func runAntigravityUpdater(ctx context.Context, executable string, env map[string]string) error {
 	cmd := exec.CommandContext(ctx, executable, "update")
-	return runSetupCommand(ctx, cmd, env)
+	return runSetupCommand(ctx, cmd, native.AntigravityEnvironment(env))
 }
 
 func runOfficialInstaller(ctx context.Context, runtimeKind string, env map[string]string) error {

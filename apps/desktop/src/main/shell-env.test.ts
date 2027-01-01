@@ -517,3 +517,70 @@ describe("withLoginShell Windows single PATH key", () => {
     expect(posixEnv.FOO).toBe("1");
   });
 });
+
+describe("withLoginShell parent agent session isolation", () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    it(`filters app and login session variables on ${platform}`, () => {
+      const app = {
+        ANTIGRAVITY_CONVERSATION_ID: "parent",
+        ANTIGRAVITY_ROOT_CONVERSATION_ID: "root",
+        ANTIGRAVITY_GEMINI_DIR: "parent-dir",
+        antigravity_cli_alias: "alias",
+        CLAUDE_CODE_HOST_AUTH_ENV_VAR: "ANTHROPIC_AUTH_TOKEN",
+      };
+      const login = {
+        CLAUDECODE: "1",
+        ClaudeCode_Parent: "1",
+        CLAUDE_CODE_ENTRYPOINT: "cli",
+        CLAUDE_CODE_EXECPATH: "/usr/local/bin/claude",
+        CLAUDE_CODE_SESSION_ID: "session",
+        CLAUDE_CODE_SSE_PORT: "12345",
+        CLAUDE_AGENT_SDK_VERSION: "1",
+        ANTIGRAVITY_CONVERSATION_ID: "shell",
+      };
+      const keep = {
+        AGY_CLI_GRAPHICS: "1",
+        LINGER_ANTIGRAVITY_PATH: "/bin/agy",
+        ANTHROPIC_BASE_URL: "https://gateway.example",
+        ANTHROPIC_AUTH_TOKEN: "user-token",
+      };
+      const merged = withLoginShell(app, { ...login, ...keep }, "/home/me", {
+        platform,
+      });
+      expect(merged).toMatchObject(keep);
+      const sessionKeys = Object.keys({ ...app, ...login });
+      expect(sessionKeys.filter((key) => key in merged)).toEqual([]);
+    });
+
+    it(`preserves user CLAUDE_CODE_* login exports while stripping inherited CLAUDE_CODE_* on ${platform}`, () => {
+      const app = {
+        CLAUDE_CODE_OAUTH_TOKEN: "inherited-token",
+        CLAUDE_CODE_HOST_AUTH_ENV_VAR: "ANTHROPIC_AUTH_TOKEN",
+        CLAUDE_CODE_INHERITED_ONLY: "drop-me",
+      };
+      const login = {
+        CLAUDE_CODE_OAUTH_TOKEN: "shell-oauth-token",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_CODE_USE_VERTEX: "1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0",
+        CLAUDE_CODE_ENTRYPOINT: "cli",
+        CLAUDE_CODE_EXECPATH: "/usr/local/bin/claude",
+        CLAUDE_CODE_SESSION_ID: "session-1",
+        CLAUDE_CODE_SSE_PORT: "12345",
+      };
+      const merged = withLoginShell(app, login, "/home/me", { platform });
+      expect(merged).toMatchObject({
+        CLAUDE_CODE_OAUTH_TOKEN: "shell-oauth-token",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_CODE_USE_VERTEX: "1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0",
+      });
+      expect(merged.CLAUDE_CODE_HOST_AUTH_ENV_VAR).toBeUndefined();
+      expect(merged.CLAUDE_CODE_INHERITED_ONLY).toBeUndefined();
+      expect(merged.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+      expect(merged.CLAUDE_CODE_EXECPATH).toBeUndefined();
+      expect(merged.CLAUDE_CODE_SESSION_ID).toBeUndefined();
+      expect(merged.CLAUDE_CODE_SSE_PORT).toBeUndefined();
+    });
+  }
+});

@@ -222,3 +222,26 @@ func TestRuntimeCheckOverlaysManagedPiHomeAndScrubsUserPiDir(t *testing.T) {
 		}
 	})
 }
+
+func TestAntigravityLoginKeepsUserHome(t *testing.T) {
+	f := newFixture(t)
+	f.deps.environment = map[string]string{
+		"HOME": f.home, "USERPROFILE": f.home, "ANTIGRAVITY_ID": "parent", "GEMINI_MODEL": "ambient", "GOOGLE_API_KEY": "fixture",
+	}
+	f.deps.checkRuntime = func(context.Context, string, runtimeRequest) (runtimeCheck, error) {
+		return runtimeCheck{diagnostic: runtimeDiagnostic{Type: "antigravity", Status: "ready", ExecutablePath: "agy"}}, nil
+	}
+	var env []string
+	f.deps.runInteractive = func(cmd *exec.Cmd) (int, error) { env = cmd.Env; return 0, nil }
+	if code := f.run("runtime", "login", "antigravity"); code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, f.stderr.String())
+	}
+	for _, entry := range []string{"HOME=" + f.home, "USERPROFILE=" + f.home, "GOOGLE_API_KEY=fixture"} {
+		if !slices.Contains(env, entry) {
+			t.Errorf("missing %q", entry)
+		}
+	}
+	if slices.Contains(env, "ANTIGRAVITY_ID=parent") || slices.Contains(env, "GEMINI_MODEL=ambient") {
+		t.Fatal("login inherited parent overrides")
+	}
+}

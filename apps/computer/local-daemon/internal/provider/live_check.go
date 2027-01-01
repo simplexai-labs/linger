@@ -58,7 +58,7 @@ func checkLive(ctx context.Context, diagnostic RuntimeDiagnostic, environment ma
 	if diagnostic.Type == "antigravity" {
 		// agy's print mode signs in only with Google; ACP, which Runs use,
 		// also accepts a Gemini API key.
-		stdout, err = antigravityLiveReply(ctx, diagnostic.ExecutablePath, environment, timeout)
+		stdout, err = antigravityLiveReply(ctx, diagnostic.ExecutablePath, environment, tempBase, timeout)
 	} else if diagnostic.Type == "pi" {
 		selected := selectPiLiveCheckModel(diagnostic.Models)
 		if selected == "" {

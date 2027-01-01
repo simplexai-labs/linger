@@ -112,6 +112,7 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	inv = antigravityInvocation(inv)
 	env := invocationEnvironment(inv)
 	if localworkspace.AntigravityUserAppDataDir(env) == "" {
 		return result, errors.New("Antigravity probe requires HOME")

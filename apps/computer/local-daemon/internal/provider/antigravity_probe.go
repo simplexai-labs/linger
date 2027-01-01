@@ -3,11 +3,15 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
 // probeAntigravityAuthentication opens an empty ACP session: Antigravity
@@ -76,13 +80,28 @@ func antigravityProbeOutcome(ctx context.Context, started time.Time, probe nativ
 	return runtimeProbeOutcome{Status: "ready", catalog: &probe.Models}
 }
 
-// antigravityLiveReply runs the live-check prompt as one ACP turn in HOME.
-func antigravityLiveReply(ctx context.Context, executable string, environment map[string]string, timeout time.Duration) (string, error) {
+func antigravityLiveReply(ctx context.Context, executable string, environment map[string]string, tempBase string, timeout time.Duration) (reply string, err error) {
+	root, removeRoot, err := localworkspace.PrivateTempRoot(tempBase, "linger-antigravity-live-")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if removeErr := removeRoot(); removeErr != nil && err == nil {
+			err = fmt.Errorf("remove Antigravity live-check home: %w", removeErr)
+		}
+	}()
+	workDir := filepath.Join(root, "workspace")
+	if err := privatefs.EnsureDir(workDir); err != nil {
+		return "", err
+	}
+	if err := localworkspace.SeedAntigravityAppDataDir(localworkspace.AntigravityAppDataDir(root), environment); err != nil {
+		return "", err
+	}
 	backend, err := native.Open("antigravity", native.Profile{Program: executable, Env: environment})
 	if err != nil {
 		return "", err
 	}
-	run, err := backend.Start(ctx, liveCheckPrompt, native.RunSpec{Dir: environment["HOME"], Budget: timeout})
+	run, err := backend.Start(ctx, liveCheckPrompt, native.RunSpec{Dir: workDir, RuntimeHome: root, Budget: timeout})
 	if err != nil {
 		return "", err
 	}

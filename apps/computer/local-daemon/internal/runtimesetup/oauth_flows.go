@@ -20,6 +20,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
 const (
@@ -636,6 +637,7 @@ func startCodexOAuth(ctx context.Context, executable, method string, env map[str
 }
 
 func startAntigravityOAuth(ctx context.Context, executable string, env map[string]string) (*OAuthSession, error) {
+	env = native.AntigravityEnvironment(env)
 	session, err := startAntigravityPTYOAuth(ctx, executable, env)
 	if errors.Is(err, errPTYUnsupported) {
 		return nil, &SetupError{

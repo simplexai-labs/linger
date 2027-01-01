@@ -756,6 +756,7 @@ func InvokeAntigravityModel(
 	profile Profile,
 	opts AntigravityModelInvokeOptions,
 ) (outcome Outcome, reportedModel string, err error) {
+	profile.Env = AntigravityEnvironment(profile.Env)
 	outcome, reportedModel, sawAuth, err := invokeAntigravityModelAttempt(ctx, profile, opts, false)
 	if err == nil && sawAuth && ctx.Err() == nil && outcome.ExitConfirmed && antigravityHasAPIKey(profile.Env) {
 		retryOpts := opts

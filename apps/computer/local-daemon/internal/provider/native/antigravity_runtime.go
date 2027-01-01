@@ -203,6 +203,7 @@ var antigravityACPDialect = &acpDialect{
 }
 
 func newAntigravityRuntime(profile Profile) Runtime {
+	profile.Env = AntigravityEnvironment(profile.Env)
 	return newACPRuntime(profile, antigravityACPDialect)
 }
 

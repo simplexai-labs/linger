@@ -65,6 +65,8 @@ func TestAntigravityModelSessionsReuseProcessAndSubtractDeltaUsage(t *testing.T)
 		t.Fatalf("turn 1 answer = %+v", ans1)
 	}
 
+	runtimeCfg.Environment["GEMINI_MODEL"] = "ignored"
+	runtimeCfg.Environment["ANTIGRAVITY_CONVERSATION_ID"] = "parent"
 	ans2, err := sessions.Run(t.Context(), runtimeCfg, AntigravityModelCall{
 		Session:      "task-1",
 		Instructions: "System rules.\nSchema v1.",

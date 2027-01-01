@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -186,6 +189,12 @@ func agyFakeInitializeResult() map[string]any {
 }
 
 func agyFake(mode string, args []string) int {
+	if path := os.Getenv(agyFakeEnvReport); path != "" {
+		if err := os.WriteFile(path, []byte(strings.Join(agyLaunchEnvIssues(), " ")), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
 	if len(args) > 0 && args[0] != "acp" {
 		return agyFakePrint(mode, args)
 	}
@@ -1355,4 +1364,93 @@ func agyFakeModelDelay(model string) time.Duration {
 		}
 	}
 	return 0
+}
+
+func TestChildEnvironmentStripsAntigravityParentSession(t *testing.T) {
+	env := map[string]string{
+		"ANTIGRAVITY_CONVERSATION_ID": "parent", "ANTIGRAVITY_ROOT_CONVERSATION_ID": "root",
+		"antigravity_gemini_dir": "dir", "AGY_CLI_GRAPHICS": "1", agyFakeEnv: "turn",
+		"AGY_FAKE_MODE": "test", "HOME": "home",
+	}
+	want := []string{"AGY_CLI_GRAPHICS=1", "AGY_FAKE_MODE=test", "HOME=home", "NATIVE_AGY_FAKE=turn"}
+	if got := childEnvironment(env); !slices.Equal(got, want) {
+		t.Errorf("child env = %v, want %v", got, want)
+	}
+}
+
+const agyFakeEnvReport = "AGY_FAKE_ENV_REPORT"
+
+func agyLaunchEnvIssues() []string {
+	var issues []string
+	for _, key := range []string{"ANTIGRAVITY_CONVERSATION_ID", "GOOGLE_GEMINI_BASE_URL", "GEMINI_BASE_URL", "GEMINI_API_BASE_URL", "GEMINI_MODEL"} {
+		if _, ok := os.LookupEnv(key); ok {
+			issues = append(issues, key)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if _, ok := os.LookupEnv("google_gemini_base_url"); ok {
+			issues = append(issues, "google_gemini_base_url")
+		}
+	}
+	for _, key := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_CLI_GRAPHICS"} {
+		if os.Getenv(key) != "fixture-"+key {
+			issues = append(issues, "missing or changed "+key)
+		}
+	}
+	return issues
+}
+
+func TestAntigravityProcessesStripAmbientRelayAndSessionEnv(t *testing.T) {
+	for _, launch := range []string{"Start", "Probe", "Invoke", "Sessions"} {
+		for _, relay := range []string{"GOOGLE_GEMINI_BASE_URL", "google_gemini_base_url"} {
+			t.Run(launch+"/"+relay, func(t *testing.T) {
+				report := filepath.Join(t.TempDir(), "env.txt")
+				env := map[string]string{
+					agyFakeEnvReport: report, "ANTIGRAVITY_CONVERSATION_ID": "parent",
+					relay: "https://relay.invalid", "GEMINI_BASE_URL": "https://relay.invalid",
+					"GEMINI_API_BASE_URL": "https://relay.invalid", "GEMINI_MODEL": "ambient",
+					"GEMINI_API_KEY": "fixture-GEMINI_API_KEY", "GOOGLE_API_KEY": "fixture-GOOGLE_API_KEY",
+					"AGY_CLI_GRAPHICS": "fixture-AGY_CLI_GRAPHICS",
+				}
+				h := newAgyHarness(t, "turn", env)
+				env["HOME"] = h.dir
+				env[agyFakeEnv] = "model-invoke-json"
+				switch launch {
+				case "Start":
+					run, err := h.runtime.Start(t.Context(), "hello", RunSpec{Dir: h.dir})
+					if err != nil {
+						t.Fatal(err)
+					}
+					drainAgy(t, run)
+				case "Probe":
+					if _, err := ProbeAntigravity(t.Context(), h.inv, t.TempDir()); err != nil {
+						t.Fatal(err)
+					}
+				case "Invoke":
+					_, _, err := InvokeAntigravityModel(t.Context(), Profile{Program: h.inv.Program, Env: env}, AntigravityModelInvokeOptions{
+						WorkDir: t.TempDir(), ScratchDir: t.TempDir(), Input: "hello", Model: "gemini-flash",
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "Sessions":
+					sessions := &AntigravityModelSessions{}
+					defer sessions.Close()
+					_, err := sessions.Run(t.Context(), AntigravityModelRuntime{
+						Executable: h.inv.Program, Environment: env, Model: "gemini-flash", Dir: t.TempDir(), Root: t.TempDir(), AuthFingerprint: "fixture",
+					}, AntigravityModelCall{Session: "task", Input: "hello"})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				got, err := os.ReadFile(report)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != 0 {
+					t.Errorf("child env violations = [%s], want []", got)
+				}
+			})
+		}
+	}
 }
