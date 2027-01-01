@@ -35,6 +35,22 @@ describe("RoomMembersSection", () => {
     resetLanguageForTest();
   });
 
+  it("shows an Agent member's runtime and model", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomMembers(runtime);
+    await renderPanel(runtime);
+
+    const row = await screen.findByRole("button", {
+      name: "Open Codex profile",
+    });
+    expect(await within(row).findByText(/gpt-5\.4/i)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure Codex" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Runtime settings" }),
+    ).toBeVisible();
+  });
+
   it("issues Add member when the browser connectivity manager reports offline", async () => {
     const runtime = await runtimeWithOnlyCurrentMember();
 

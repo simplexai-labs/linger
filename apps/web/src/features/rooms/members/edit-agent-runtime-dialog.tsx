@@ -1,6 +1,12 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -88,6 +94,7 @@ export function EditAgentRuntimeDialog({
   onClose,
   onSave,
   registration,
+  skipUnchanged = false,
   tenantId,
 }: {
   busy?: boolean;
@@ -99,6 +106,8 @@ export function EditAgentRuntimeDialog({
   onClose: () => void;
   onSave: (input: AgentRuntimeUpdateInput) => void;
   registration: TeamHubTenantAgent;
+  /** Close without a write when the effective target matches the opened form. */
+  skipUnchanged?: boolean;
   tenantId: string;
 }) {
   const t = useT();
@@ -113,6 +122,14 @@ export function EditAgentRuntimeDialog({
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
   const { enabledPlugins, activePlugin, modelOptions } = selection;
+  const initialTarget = useRef(
+    typeof target === "undefined" ? undefined : target,
+  );
+  useEffect(() => {
+    if (initialTarget.current === undefined && target !== undefined) {
+      initialTarget.current = target;
+    }
+  }, [target]);
   const modelIsAvailable = Boolean(selection.selectedModel);
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
@@ -202,6 +219,19 @@ export function EditAgentRuntimeDialog({
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave || !target || isPending || busy) return;
+    const initial = initialTarget.current;
+    if (
+      skipUnchanged &&
+      initial &&
+      initial.computerId === target.computerId &&
+      initial.model === target.model &&
+      (initial.reasoningEffort ?? "") === (target.reasoningEffort ?? "") &&
+      initial.runtimeType === target.runtimeType &&
+      initial.workspaceGrantId === target.workspaceGrantId
+    ) {
+      onClose();
+      return;
+    }
     onSave({ runtime: agentRuntimeUpdate(target) });
   }
 

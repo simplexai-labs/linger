@@ -23,6 +23,12 @@ export const roomSettingsMessages = defineMessages("roomSettings", {
 
   roomMembers: "Room members",
   roomActions: "Room actions",
+  agentSetup: "Agent setup",
+  agentRuntimeScope:
+    "Runtime changes apply to this Agent in every Room, even if you don't add it here.",
+  runtimeChanged:
+    "This Agent's Runtime changed elsewhere. Close and reopen to reload before saving.",
+  configureAgent: "Configure",
   // The tag on an Agent the person looking at the list created.
   roleOwner: "owner",
   roleMember: "member",

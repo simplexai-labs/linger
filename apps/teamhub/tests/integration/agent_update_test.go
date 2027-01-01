@@ -65,6 +65,17 @@ func TestTenantAgentUpdateCommitsWithoutAgentService(t *testing.T) {
 	if status != http.StatusConflict || !containsJSONText(body, "AGENT_CONFIGURATION_CONFLICT") || len(agentManagement.notifiedSnapshot()) != 1 {
 		t.Fatalf("repeated update status=%d body=%s notified=%v", status, body, agentManagement.notifiedSnapshot())
 	}
+	// Retrying with the revision the first response returned succeeds.
+	update["expected_configuration_revision"] = updated.ConfigurationRevision
+	status, _, body = env.request(alice, http.MethodPatch, requestPath, update, "")
+	if status != http.StatusOK {
+		t.Fatalf("refreshed update status=%d body=%s", status, body)
+	}
+	var refreshed tenantAgentUpdateView
+	decode(t, body, &refreshed)
+	if refreshed.ConfigurationRevision != updated.ConfigurationRevision+1 {
+		t.Fatalf("refreshed registration=%+v", refreshed)
+	}
 }
 
 func TestTenantAgentUpdateSwitchesRuntimeWithinPlacement(t *testing.T) {
