@@ -11,6 +11,7 @@ import { chatMessages } from "../chat/chat.messages";
 import {
   roomMembersQueryOptions,
   teamHubIdentityQueryOptions,
+  tenantAgentAvailabilityQueryOptions,
   tenantAgentsQueryOptions,
   tenantRoomsQueryOptions,
 } from "../room-queries";
@@ -45,6 +46,17 @@ export function RoomAddMembersDialog({
     enabled: selected.length > 0,
     retry: false,
   });
+  const availability = useQuery({
+    ...tenantAgentAvailabilityQueryOptions(client, tenantId),
+    enabled: selected.length > 0,
+    retry: false,
+  });
+  const busyByActorId = new Map(
+    (availability.data?.items ?? []).map((snapshot) => [
+      snapshot.actor_id,
+      snapshot.availability.active_task_count > 0,
+    ]),
+  );
   const selectedAgents = selected.flatMap((actor) => {
     const agent = agents.data?.items.find(
       (candidate) => candidate.actor.id === actor.id,
@@ -134,10 +146,15 @@ export function RoomAddMembersDialog({
               <h3 className="px-2 text-xs font-medium leading-5 text-muted-foreground">
                 {t(m.agentSetup)}
               </h3>
+              <p className="px-2 text-xs leading-5 text-muted-foreground">
+                {t(m.agentRuntimeScope)}
+              </p>
               {selectedAgents.map((agent) => (
                 <RoomAgentConfiguration
                   agent={agent}
+                  busy={busyByActorId.get(agent.actor.id) ?? false}
                   client={client}
+                  disabled={submit.isPending}
                   editable={agent.created_by.id === currentActorId}
                   key={agent.actor.id}
                   tenantId={tenantId}

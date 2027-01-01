@@ -28,6 +28,10 @@ import {
 
 import { RoomAddMembersDialog } from "./members/room-add-members-dialog";
 import { RoomCreator } from "./room-creator";
+import {
+  tenantAgentAvailabilityQueryKey,
+  tenantAgentsQueryKey,
+} from "./room-queries";
 
 describe("Room creation", () => {
   beforeEach(() => {
@@ -35,6 +39,12 @@ describe("Room creation", () => {
       configurable: true,
       value: function (this: HTMLElement) {
         this.style.display = "flex";
+      },
+    });
+    defineGlobalProperty(HTMLElement.prototype, "hidePopover", {
+      configurable: true,
+      value: function (this: HTMLElement) {
+        this.style.display = "none";
       },
     });
     vi.stubGlobal(
@@ -454,7 +464,37 @@ describe("Room creation", () => {
     await screen.findByRole("dialog", { name: "Runtime settings" });
     const save = await screen.findByRole("button", { name: "Save Runtime" });
     await waitFor(() => expect(save).toBeEnabled());
+    // An unchanged save must not detach a starter Agent from Another Me.
     fireEvent.click(save);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Runtime settings" }),
+      ).toBeNull(),
+    );
+    expect(
+      runtime.server.requestsTo(
+        "PATCH",
+        "/v0/tenants/{tenantId}/agents/{agentId}",
+      ),
+    ).toHaveLength(0);
+
+    fireEvent.click(
+      within(setup).getByRole("button", { name: "Configure Codex" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    const thinking = await screen.findByRole("combobox", {
+      name: "Agent thinking depth",
+    });
+    await waitFor(() => expect(thinking).toBeEnabled());
+    fireEvent.click(thinking);
+    const list = await screen.findByRole("listbox");
+    fireEvent.click(await within(list).findByRole("option", { name: /High/ }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    const saveChanged = await screen.findByRole("button", {
+      name: "Save Runtime",
+    });
+    await waitFor(() => expect(saveChanged).toBeEnabled());
+    fireEvent.click(saveChanged);
     await waitFor(() =>
       expect(
         runtime.server.requestsTo(
@@ -469,8 +509,9 @@ describe("Room creation", () => {
     )[0]!;
     await expect(request.json()).resolves.toMatchObject({
       expected_configuration_revision: 1,
-      runtime: { model: "openai/gpt-5.4" },
+      runtime: { model: "openai/gpt-5.4", reasoning_effort: "high" },
     });
+    await waitFor(() => expect(within(setup).getByText(/High/)).toBeVisible());
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -507,6 +548,184 @@ describe("Room creation", () => {
     expect(
       within(setup).queryByRole("button", { name: "Configure Lev8 GTM" }),
     ).toBeNull();
+  });
+  it("blocks saving when the Agent changes elsewhere while Configure is open", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomCreation(runtime);
+    acceptRoomMembers(runtime);
+    acceptTenantAgentUpdates(runtime);
+    const queryClient = createAppQueryClient();
+    const room = await createRoom(runtime, "Team launch");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomAddMembersDialog
+              onClose={vi.fn()}
+              roomId={room.id}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose existing members" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Choose members" });
+    fireEvent.change(screen.getByLabelText("Search members"), {
+      target: { value: "Codex" },
+    });
+    fireEvent.click(
+      await within(picker).findByRole("button", { name: /Codex/ }),
+    );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    fireEvent.click(
+      within(setup).getByRole("button", { name: "Configure Codex" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    // Another client changes the Agent while this form is open.
+    const codex = runtime.seed.tenantAgents.find(
+      (agent) => agent.actor.id === "actor-codex",
+    )!;
+    const models = runtime.seed.localComputers[0]!.runtimes[0]!.models;
+    models.push({
+      ...models[0]!,
+      id: "openai/gpt-5.5",
+      label: "GPT-5.5",
+    });
+    codex.runtime = { ...codex.runtime, model: "openai/gpt-5.5" };
+    codex.configuration_revision = 2;
+    await queryClient.invalidateQueries({
+      queryKey: tenantAgentsQueryKey("tenant-northstar"),
+    });
+    await screen.findByText(/changed elsewhere/);
+    const save = screen.getByRole("button", { name: "Save Runtime" });
+    expect(save).toBeDisabled();
+    await waitFor(() =>
+      expect(within(setup).getByText(/GPT-5\.5/)).toBeVisible(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Runtime settings" }),
+      ).toBeNull(),
+    );
+    expect(
+      runtime.server.requestsTo(
+        "PATCH",
+        "/v0/tenants/{tenantId}/agents/{agentId}",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("disables Save while the Agent is busy and enables it when idle", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomCreation(runtime);
+    acceptRoomMembers(runtime);
+    acceptTenantAgentUpdates(runtime);
+    const queryClient = createAppQueryClient();
+    const room = await createRoom(runtime, "Team launch");
+    const codex = runtime.seed.tenantAgents.find(
+      (agent) => agent.actor.id === "actor-codex",
+    )!;
+    codex.availability.active_task_count = 1;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomAddMembersDialog
+              onClose={vi.fn()}
+              roomId={room.id}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose existing members" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Choose members" });
+    fireEvent.change(screen.getByLabelText("Search members"), {
+      target: { value: "Codex" },
+    });
+    fireEvent.click(
+      await within(picker).findByRole("button", { name: /Codex/ }),
+    );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    fireEvent.click(
+      within(setup).getByRole("button", { name: "Configure Codex" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    await screen.findByText(
+      "Wait for this Agent to finish before saving changes.",
+    );
+    const save = screen.getByRole("button", { name: "Save Runtime" });
+    expect(save).toBeDisabled();
+    codex.availability.active_task_count = 0;
+    await queryClient.invalidateQueries({
+      queryKey: tenantAgentAvailabilityQueryKey("tenant-northstar"),
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+  });
+  it("disables Configure while adding members is in flight", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomCreation(runtime);
+    const members = new TeamHubTestServer();
+    acceptRoomMembers({ ...runtime, server: members });
+    const room = await createRoom(runtime, "Pending add");
+    let release!: () => void;
+    let started!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const startedAdding = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    runtime.server.on(
+      "PUT",
+      "/v0/rooms/{roomId}/members/{actorId}",
+      async ({ request }) => {
+        started();
+        await held;
+        return members.fetch(request);
+      },
+    );
+    const onClose = vi.fn();
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomAddMembersDialog
+              onClose={onClose}
+              roomId={room.id}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose existing members" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Choose members" });
+    fireEvent.change(screen.getByLabelText("Search members"), {
+      target: { value: "Codex" },
+    });
+    fireEvent.click(
+      await within(picker).findByRole("button", { name: /Codex/ }),
+    );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    fireEvent.click(screen.getByRole("button", { name: "Add members" }));
+    await startedAdding;
+    await waitFor(() =>
+      expect(
+        within(setup).getByRole("button", { name: "Configure Codex" }),
+      ).toBeDisabled(),
+    );
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 });
 

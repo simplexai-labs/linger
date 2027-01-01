@@ -3323,7 +3323,9 @@
     "openSharedLink": "打开分享链接",
     "openSharedLinkFrom": "打开 {date} 的分享链接",
     "revoke": "撤销",
-    "revoked": "已撤销"
+    "revoked": "已撤销",
+    "agentRuntimeScope": "Runtime 修改会作用于该 Agent 在所有 Room 中的运行设置，即使不把它加入当前 Room。",
+    "runtimeChanged": "该 Agent 的 Runtime 已在别处修改。请关闭并重新打开后再保存。"
   },
   "pocketNotes": {
     "panel": "随手记",

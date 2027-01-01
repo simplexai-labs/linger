@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -26,6 +27,22 @@ const loadEditAgentRuntimeDialog = () => import("./edit-agent-runtime-dialog");
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await loadEditAgentRuntimeDialog()).EditAgentRuntimeDialog,
 }));
+
+/** Whether a dialog's Runtime payload changes anything the user can see. */
+function sameAgentRuntime(
+  existing: TeamHubTenantAgent["runtime"],
+  next: AgentRuntimeUpdateInput["runtime"],
+): boolean {
+  return (
+    existing.model === next.model &&
+    existing.placement?.type === next.placement?.type &&
+    existing.placement?.computer_id === next.placement?.computer_id &&
+    existing.placement?.runtime_type === next.placement?.runtime_type &&
+    existing.placement?.workspace_grant_id ===
+      next.placement?.workspace_grant_id &&
+    (existing.reasoning_effort ?? "") === (next.reasoning_effort ?? "")
+  );
+}
 
 /**
  * The Agent's harness, model and effort. Display-only: the member row mounts
@@ -65,25 +82,40 @@ export function ConfigureAgentRuntimeButton({
   busy = false,
   className,
   client,
+  disabled = false,
   tenantId,
 }: {
   agent: TeamHubTenantAgent;
   busy?: boolean;
   className?: string;
   client: TeamHubClient;
+  disabled?: boolean;
   tenantId: string;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
+  // Capture the registration and revision together. A directory refresh while
+  // the form is open must not pair new props with fields read from the old
+  // registration; the stale form is blocked until it is reopened.
+  const [editing, setEditing] = useState<TeamHubTenantAgent | null>(null);
+  const stale =
+    editing !== null &&
+    editing.configuration_revision !== agent.configuration_revision;
   const update = useMutation({
-    mutationFn: async (runtimeInput: AgentRuntimeUpdateInput) =>
+    mutationFn: async ({
+      registration,
+      runtime,
+    }: {
+      registration: TeamHubTenantAgent;
+      runtime: AgentRuntimeUpdateInput["runtime"];
+    }) =>
       await teamHubData(
         client.api.PATCH("/v0/tenants/{tenantId}/agents/{agentId}", {
-          params: { path: { tenantId, agentId: agent.actor.id } },
+          params: { path: { tenantId, agentId: registration.actor.id } },
           body: {
-            expected_configuration_revision: agent.configuration_revision,
-            runtime: runtimeInput.runtime,
+            expected_configuration_revision:
+              registration.configuration_revision,
+            runtime,
           },
         }),
       ),
@@ -116,24 +148,25 @@ export function ConfigureAgentRuntimeButton({
           queryKey: tenantLocalModelsQueryKey(tenantId),
         }),
       ]);
-      setOpen(false);
+      setEditing(null);
     },
   });
   const close = () => {
     if (update.isPending) return;
     update.reset();
-    setOpen(false);
+    setEditing(null);
   };
-  const label = `${t(m.configureAgent)} ${agent.actor.display_name}`;
+  const label = `${t(m.configureAgent)} ${actorDisplayName(agent.actor, t)}`;
   return (
     <>
       <Button
         aria-label={label}
         className={className}
-        disabled={update.isPending}
+        disabled={disabled || update.isPending}
         onClick={() => {
+          if (disabled) return;
           update.reset();
-          setOpen(true);
+          setEditing(agent);
         }}
         size="compact"
         title={label}
@@ -141,16 +174,24 @@ export function ConfigureAgentRuntimeButton({
       >
         {t(m.configureAgent)}
       </Button>
-      {open ? (
+      {editing ? (
         <Suspense fallback={null}>
           <EditAgentRuntimeDialog
-            busy={busy}
+            busy={busy || stale}
             client={client}
-            error={update.error?.message}
+            error={stale ? t(m.runtimeChanged) : update.error?.message}
             isPending={update.isPending}
             onClose={close}
-            onSave={(input) => update.mutate(input)}
-            registration={agent}
+            onSave={(input) => {
+              if (stale) return;
+              if (sameAgentRuntime(editing.runtime, input.runtime)) {
+                close();
+                return;
+              }
+              update.mutate({ registration: editing, runtime: input.runtime });
+            }}
+            registration={editing}
+            skipUnchanged
             tenantId={tenantId}
           />
         </Suspense>
@@ -165,20 +206,25 @@ export function ConfigureAgentRuntimeButton({
  */
 export function RoomAgentConfiguration({
   agent,
+  busy = false,
   client,
+  disabled = false,
   editable = true,
   tenantId,
 }: {
   agent: TeamHubTenantAgent;
+  busy?: boolean;
   client: TeamHubClient;
+  disabled?: boolean;
   editable?: boolean;
   tenantId: string;
 }) {
+  const t = useT();
   return (
-    <div className="flex min-w-0 items-center gap-2 rounded-md border border-border px-2.5 py-2">
-      <div className="min-w-0 flex-1">
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border px-2.5 py-2">
+      <div className="min-w-0">
         <div className="truncate text-xs font-medium text-app-body">
-          {agent.actor.display_name}
+          {actorDisplayName(agent.actor, t)}
         </div>
         <AgentRuntimeSummary
           agent={agent}
@@ -187,11 +233,15 @@ export function RoomAgentConfiguration({
         />
       </div>
       {editable ? (
-        <ConfigureAgentRuntimeButton
-          agent={agent}
-          client={client}
-          tenantId={tenantId}
-        />
+        <div>
+          <ConfigureAgentRuntimeButton
+            agent={agent}
+            busy={busy}
+            client={client}
+            disabled={disabled}
+            tenantId={tenantId}
+          />
+        </div>
       ) : null}
     </div>
   );
