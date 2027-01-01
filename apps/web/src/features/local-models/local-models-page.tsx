@@ -109,6 +109,7 @@ import {
 import {
   downloadLocalComputerCustomModel,
   type CustomModelDownloadInput,
+  type CustomModelHub,
 } from "./custom-models-queries";
 import { customModelsMessages as cm } from "./custom-models.messages";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -173,6 +174,24 @@ const RelinkLocalModelDialog = lazy(() =>
     default: mod.RelinkLocalModelDialog,
   })),
 );
+
+const customRepoIdPattern = /^[^/\s]+\/[^/\s?#]+$/;
+
+function customRetryInitialInput(target: {
+  readonly hub: CustomModelHub;
+  readonly repoId: string;
+  readonly url?: string;
+}): string {
+  const url = target.url?.trim();
+  if (url) return url;
+  const repoId = target.repoId.trim().replace(/^\/+|\/+$/g, "");
+  if (!customRepoIdPattern.test(repoId)) return repoId;
+  return target.hub === "modelscope"
+    ? `https://modelscope.cn/models/${repoId}`
+    : target.hub === "huggingface"
+      ? `https://huggingface.co/${repoId}`
+      : repoId;
+}
 
 function setupAction(view?: LocalModelsView) {
   if (view?.reason?.code === "TOOL_INACTIVE") return m.libraryEnable;
@@ -1193,9 +1212,11 @@ function Library({
       ) {
         setFailure(null);
         setDialog({
-          initialInput:
-            find(input.modelId)?.model.custom?.url ||
-            input.customDownload.repo_id,
+          initialInput: customRetryInitialInput({
+            hub: input.customDownload.hub,
+            repoId: input.customDownload.repo_id,
+            url: find(input.modelId)?.model.custom?.url,
+          }),
           kind: "addModel",
         });
         return;
@@ -1557,7 +1578,11 @@ function Library({
       const code = entry.model.error?.code;
       if (code === "HUB_AUTH_REQUIRED" || code === "HUB_FORBIDDEN") {
         setDialog({
-          initialInput: custom.url || custom.repo_id,
+          initialInput: customRetryInitialInput({
+            hub: custom.hub,
+            repoId: custom.repo_id,
+            url: custom.url,
+          }),
           kind: "addModel",
         });
         return;
