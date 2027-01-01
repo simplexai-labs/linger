@@ -323,7 +323,7 @@ it("probes bundled computer helpers across every versioned app-* folder and flat
     close,
     "Call ${UN}ProbeAppLocks",
     "Pop $3",
-    'StrCmp $3 "1" locked',
+    'StrCmp $3 "1" probe_locked',
     'Delete "$INSTDIR\\Linger.exe"',
   );
   const stop = block("Function ${UN}StopLinger", "FunctionEnd");
@@ -862,4 +862,71 @@ it("keeps English and SimpChinese NSIS LangStrings and placeholders in 1-to-1 pa
       placeholders(enText),
     );
   }
+});
+
+it("gives every MessageBox an explicit /SD silent default", () => {
+  const messageBoxes = script
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^MessageBox\s+/.test(line));
+
+  expect(messageBoxes.length).toBeGreaterThanOrEqual(5);
+  for (const line of messageBoxes) {
+    expect(line).toMatch(
+      /\s\/SD\s+(?:IDOK|IDCANCEL|IDABORT|IDRETRY|IDIGNORE|IDYES|IDNO)\b/,
+    );
+  }
+
+  expect(block("Function ${UN}CloseLinger", "FunctionEnd")).toContain(
+    "/SD IDCANCEL IDRETRY again",
+  );
+  expect(block("Function RemoveLegacyInstall", "FunctionEnd")).toContain(
+    "/SD IDCANCEL IDRETRY retry",
+  );
+});
+
+it("retries transient lock probes briefly in CloseLinger before prompting or aborting", () => {
+  const closeRaw = block("Function ${UN}CloseLinger", "FunctionEnd");
+  for (const un of ["", "un."] as const) {
+    const expanded = expandUn(closeRaw, un);
+    order(
+      expanded,
+      "retry:",
+      "StrCpy $1 0",
+      "probe:",
+      `Call ${un}ProbeAppLocks`,
+      "Pop $3",
+      'StrCmp $3 "1" probe_locked',
+      'IfFileExists "$INSTDIR\\Linger.exe" 0 done',
+      'Delete "$INSTDIR\\Linger.exe"',
+      "IfErrors 0 done",
+      "probe_locked:",
+      "IntCmp $1 3 locked 0 locked",
+      "IntOp $1 $1 + 1",
+      "Sleep 250",
+      "Goto probe",
+      "locked:",
+      "/SD IDCANCEL IDRETRY again",
+      "Abort",
+    );
+
+    const labels = [...expanded.matchAll(/^\s*([A-Za-z_]\w*):$/gm)].map(
+      (match) => match[1],
+    );
+    expect(new Set(labels).size).toBe(labels.length);
+  }
+});
+
+it("aborts install if WriteUninstaller fails or leaves Uninstall Linger.exe missing", () => {
+  const section = block('Section "Linger"', "SectionEnd");
+  order(
+    section,
+    "ClearErrors",
+    'WriteUninstaller "$INSTDIR\\Uninstall Linger.exe"',
+    "IfErrors uninstaller_write_failed",
+    'IfFileExists "$INSTDIR\\Uninstall Linger.exe" uninstaller_write_ok',
+    "uninstaller_write_failed:",
+    'Abort "Failed to write Linger uninstaller."',
+    "uninstaller_write_ok:",
+  );
 });

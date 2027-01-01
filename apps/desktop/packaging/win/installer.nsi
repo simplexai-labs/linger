@@ -225,16 +225,24 @@ FunctionEnd
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
   retry:
+  ; Retry transient scanner locks briefly before prompting or aborting in /S.
+  StrCpy $1 0
+  probe:
   ClearErrors
   Call ${UN}ProbeAppLocks
   Pop $3
-  StrCmp $3 "1" locked
+  StrCmp $3 "1" probe_locked
   ClearErrors
   IfFileExists "$INSTDIR\Linger.exe" 0 done
   Delete "$INSTDIR\Linger.exe"
   IfErrors 0 done
+  probe_locked:
+  IntCmp $1 3 locked 0 locked
+  IntOp $1 $1 + 1
+  Sleep 250
+  Goto probe
   locked:
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." IDRETRY again
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." /SD IDCANCEL IDRETRY again
   Abort
   again:
 !if "${UN}" == ""
@@ -257,7 +265,7 @@ Function RemoveLegacyInstall
   IfFileExists "${LEGACY_INSTDIR}\Linger.exe" 0 removed
   Delete "${LEGACY_INSTDIR}\Linger.exe"
   IfErrors 0 removed
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." IDRETRY retry
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." /SD IDCANCEL IDRETRY retry
   Abort
   removed:
   RMDir /r "${LEGACY_INSTDIR}"
@@ -461,6 +469,11 @@ Section "Linger"
   FileClose $0
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall Linger.exe"
+  IfErrors uninstaller_write_failed
+  IfFileExists "$INSTDIR\Uninstall Linger.exe" uninstaller_write_ok
+  uninstaller_write_failed:
+  Abort "Failed to write Linger uninstaller."
+  uninstaller_write_ok:
   ; The app writes its notification id into this shortcut (index.ts).
   CreateShortcut "$SMPROGRAMS\Linger.lnk" "$INSTDIR\Linger.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Linger"
