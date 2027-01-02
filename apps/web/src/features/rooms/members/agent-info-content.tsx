@@ -1,4 +1,5 @@
 /* eslint-disable jsx-a11y/no-autofocus -- The name input is mounted only after an explicit edit action. */
+import { Message01Icon } from "@hugeicons/core-free-icons";
 import {
   lazy,
   Suspense,
@@ -8,6 +9,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 
 import {
   inlineNameButtonClassName,
@@ -54,6 +58,9 @@ export function AgentInfoContent({
   detailsActions,
   dialogs,
   onEditIdentity,
+  onOpenDirectChat,
+  openDirectChatError,
+  openDirectChatPending = false,
   roomId,
   runtimeDetails,
   tenantId,
@@ -72,6 +79,9 @@ export function AgentInfoContent({
   dialogs?: ReactNode;
   runtimeDetails?: ReactNode;
   onEditIdentity?: () => void;
+  onOpenDirectChat?: () => void;
+  openDirectChatError?: string;
+  openDirectChatPending?: boolean;
   /** Routines are listed per Room, so the Routines tab needs the open Room. */
   roomId?: string;
 }) {
@@ -90,6 +100,29 @@ export function AgentInfoContent({
         onSaveName={onSaveName}
         onEdit={onEditIdentity}
       />
+      {onOpenDirectChat ? (
+        <div className="flex shrink-0 flex-col items-center px-4 pb-3">
+          <Button
+            loading={openDirectChatPending}
+            onClick={onOpenDirectChat}
+            size="compact"
+            tone="subtle"
+          >
+            {openDirectChatPending ? null : (
+              <Icon icon={Message01Icon} size={16} />
+            )}
+            {t(agentInfoMessages.openDirectChat)}
+          </Button>
+          {openDirectChatError ? (
+            <p
+              className="mt-1.5 text-center text-xs text-app-danger"
+              role="alert"
+            >
+              {openDirectChatError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="shrink-0 px-4 pb-4">
         <div
           className="mx-auto flex w-fit max-w-full gap-1.5"

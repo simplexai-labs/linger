@@ -26,6 +26,7 @@ export const roomSettingsMessages = defineMessages("roomSettings", {
   // The tag on an Agent the person looking at the list created.
   roleOwner: "owner",
   roleMember: "member",
+  openDirectChatWith: "Open direct chat with {name}",
   removeMember: "Remove {name}",
   removeMemberTitle: "Remove {name}?",
   removeMemberDescription: "They will lose access to this Room.",
