@@ -162,8 +162,9 @@ function inlinePlainText(
           /\\([!-/:-@[-`{-~])/g,
           (_, char: string) => `\uE000${escaped.push(char) - 1}\uE001`,
         )
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        // Reduce images to their alt text before parsing an enclosing link.
+        .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
         .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
         .replace(/<((?:https?|mailto):[^>\s]+)>/g, "$1");
       if (transformInline) {

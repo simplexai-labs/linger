@@ -23,6 +23,24 @@ describe("markdownPlainText", () => {
     expect(markdownPlainText(markdown)).toBe(plain);
   });
 
+  it("keeps the label and following prose for links with parentheses", () => {
+    const text =
+      "See [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)) and ![chart](plot(2).png).";
+    expect(markdownPlainText(text)).toBe("See Mercury and chart.");
+    expect(stripMarkdownForTts(text)).toBe("See Mercury and chart.");
+    expect(markdownPlainText("([notes](notes.md))")).toBe("(notes)");
+  });
+
+  it.each([
+    ["[![CI](badge.svg)](https://example.com/build)", "CI"],
+    ["[![chart](plot(2).png)](https://example.com/view_(1))", "chart"],
+    ["[![CI](badge.svg)][ci-ref]", "CI"],
+    ["Use []() in C++", "Use []() in C++"],
+  ])("preserves labels and literal text in %j", (markdown, plain) => {
+    expect(markdownPlainText(markdown)).toBe(plain);
+    expect(stripMarkdownForTts(markdown)).toBe(plain);
+  });
+
   it("drops web-search citation markers", () => {
     expect(
       markdownPlainText(
