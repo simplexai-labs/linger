@@ -578,7 +578,11 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 	}
 	maxWidth := clampLiveViewportMaxWidth(req.MaxWidth)
 	quality := clampLiveViewportQuality(req.Quality)
-	captureCtx, cancel := context.WithTimeout(r.Context(), liveViewportCaptureTimeout)
+	captureTimeout := b.captureTimeout
+	if captureTimeout <= 0 {
+		captureTimeout = liveViewportCaptureTimeout
+	}
+	captureCtx, cancel := context.WithTimeout(r.Context(), captureTimeout)
 	defer cancel()
 
 	// Preserve a strict global lock hierarchy to prevent AB-BA deadlocks with
@@ -592,7 +596,11 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		holdCtx := captureCtx
 		var holdCancel context.CancelFunc
 		if hasCached {
-			holdCtx, holdCancel = context.WithTimeout(captureCtx, userChromeFrameBusyWait)
+			busyWait := b.userChromeBusyWait
+			if busyWait <= 0 {
+				busyWait = userChromeFrameBusyWait
+			}
+			holdCtx, holdCancel = context.WithTimeout(captureCtx, busyWait)
 		}
 		if b.beforeUserChromeHoldWait != nil {
 			b.beforeUserChromeHoldWait()

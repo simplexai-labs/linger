@@ -13,69 +13,108 @@ import (
 
 // The actual supervised Kit reads isolated state. No weights or engines are needed.
 func TestKitManagementAcrossSetupAndDaemon(t *testing.T) {
-	tool, env := lifecycleKit(t)
-	if !tool.hasManagement() {
-		t.Skip("Kit predates HTTP management")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	doc, err := InspectSetup(ctx, *tool, env, SetupInspectOptions{})
-	if err != nil || !doc.OK || !doc.IncludeModels || !json.Valid(doc.Library) {
-		t.Fatalf("setup inspect: %v, %+v", err, doc.Error)
-	}
+	t.Parallel()
 	const missing = "not-in-the-catalog:ZZ"
-	check, err := CheckSetupModel(ctx, *tool, env, missing, false)
-	if err != nil || check.Code != "MODEL_UNKNOWN" {
-		t.Fatalf("setup check: %v, %+v", err, check)
-	}
-	lib := New(Options{Tool: tool, Environment: env, IdleUnloadTTL: -1})
-	defer lib.Close()
-	c, err := lib.modelClient(ctx, tool, lib.toolHandle.Generation())
-	if err != nil || c == nil || c.management == "" || c.management == c.token {
-		t.Fatal("missing private Kit management credential", err)
-	}
-	if _, _, err := c.runManagement(ctx, libraryActions, map[string]string{"action": "load", "model": "--help"}); err == nil {
-		t.Fatal("invalid action accepted")
-	}
-	var buf strings.Builder
-	result, err := streamLibraryAction(ctx, lib, Action{Name: ActionLoad, Model: missing}, &buf)
-	if err != nil || result == nil || result.Event != "error" || result.Code != "MODEL_UNKNOWN" {
-		t.Fatalf("worker failure: %+v %v %s", result, err, buf.String())
-	}
-	deadline, _ := ctx.Deadline()
-	if refusal, answered := lib.Act(ctx, Action{Name: ActionDownload, Model: missing}, deadline); !answered || refusal == nil || refusal.Code != "MODEL_UNKNOWN" {
-		t.Fatalf("download refusal: %+v, answered=%v", refusal, answered)
-	}
-	gpu := false
-	speech := NewSpeech(SpeechOptions{Library: lib, Environment: env})
-	defer speech.Close()
-	tts := NewTts(TtsOptions{Library: lib, Environment: env})
-	defer tts.Close()
-	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
-		t.Fatalf("speech configure: %+v", refusal)
-	}
-	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
-		t.Fatalf("TTS configure: %+v", refusal)
-	}
-	// Web clients may send any setting with any action, but the Kit rejects those the verb does not use.
-	keep := int64(900)
-	for _, name := range []string{SpeechActionLoad, SpeechActionDownload} {
-		if refusal, ok := speech.Act(ctx, SpeechAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
-			t.Errorf("speech %s: %+v", name, refusal)
+
+	t.Run("setup inspect", func(t *testing.T) {
+		t.Parallel()
+		tool, env := lifecycleKit(t)
+		if !tool.hasManagement() {
+			t.Skip("Kit predates HTTP management")
 		}
-		if refusal, ok := tts.Act(ctx, TtsAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
-			t.Errorf("TTS %s: %+v", name, refusal)
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		doc, err := InspectSetup(ctx, *tool, env, SetupInspectOptions{})
+		if err != nil || !doc.OK || !doc.IncludeModels || !json.Valid(doc.Library) {
+			t.Fatalf("setup inspect: %v, %+v", err, doc.Error)
 		}
-	}
-	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionUnload, Model: missing}, deadline); !ok || refusal != nil {
-		t.Errorf("speech unload: %+v", refusal)
-	}
-	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionUnload, Model: missing}, deadline); !ok || refusal != nil {
-		t.Errorf("TTS unload: %+v", refusal)
-	}
+	})
+
+	t.Run("setup check", func(t *testing.T) {
+		t.Parallel()
+		tool, env := lifecycleKit(t)
+		if !tool.hasManagement() {
+			t.Skip("Kit predates HTTP management")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		check, err := CheckSetupModel(ctx, *tool, env, missing, false)
+		if err != nil || check.Code != "MODEL_UNKNOWN" {
+			t.Fatalf("setup check: %v, %+v", err, check)
+		}
+	})
+
+	t.Run("daemon", func(t *testing.T) {
+		t.Parallel()
+		tool, env := lifecycleKit(t)
+		if !tool.hasManagement() {
+			t.Skip("Kit predates HTTP management")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		t.Cleanup(cancel)
+		lib := New(Options{Tool: tool, Environment: env, IdleUnloadTTL: -1})
+		t.Cleanup(lib.Close)
+		c, err := lib.modelClient(ctx, tool, lib.toolHandle.Generation())
+		if err != nil || c == nil || c.management == "" || c.management == c.token {
+			t.Fatal("missing private Kit management credential", err)
+		}
+		if _, _, err := c.runManagement(ctx, libraryActions, map[string]string{"action": "load", "model": "--help"}); err == nil {
+			t.Fatal("invalid action accepted")
+		}
+		deadline, _ := ctx.Deadline()
+		t.Run("library", func(t *testing.T) {
+			t.Parallel()
+			var buf strings.Builder
+			result, err := streamLibraryAction(ctx, lib, Action{Name: ActionLoad, Model: missing}, &buf)
+			if err != nil || result == nil || result.Event != "error" || result.Code != "MODEL_UNKNOWN" {
+				t.Fatalf("worker failure: %+v %v %s", result, err, buf.String())
+			}
+			if refusal, answered := lib.Act(ctx, Action{Name: ActionDownload, Model: missing}, deadline); !answered || refusal == nil || refusal.Code != "MODEL_UNKNOWN" {
+				t.Fatalf("download refusal: %+v, answered=%v", refusal, answered)
+			}
+		})
+		t.Run("speech", func(t *testing.T) {
+			t.Parallel()
+			gpu := false
+			keep := int64(900)
+			speech := NewSpeech(SpeechOptions{Library: lib, Environment: env})
+			defer speech.Close()
+			if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
+				t.Fatalf("speech configure: %+v", refusal)
+			}
+			// Web clients may send any setting with any action, but the Kit rejects those the verb does not use.
+			for _, name := range []string{SpeechActionLoad, SpeechActionDownload} {
+				if refusal, ok := speech.Act(ctx, SpeechAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
+					t.Errorf("speech %s: %+v", name, refusal)
+				}
+			}
+			if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionUnload, Model: missing}, deadline); !ok || refusal != nil {
+				t.Errorf("speech unload: %+v", refusal)
+			}
+		})
+		t.Run("tts", func(t *testing.T) {
+			t.Parallel()
+			gpu := false
+			keep := int64(900)
+			tts := NewTts(TtsOptions{Library: lib, Environment: env})
+			defer tts.Close()
+			if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
+				t.Fatalf("TTS configure: %+v", refusal)
+			}
+			for _, name := range []string{SpeechActionLoad, SpeechActionDownload} {
+				if refusal, ok := tts.Act(ctx, TtsAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
+					t.Errorf("TTS %s: %+v", name, refusal)
+				}
+			}
+			if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionUnload, Model: missing}, deadline); !ok || refusal != nil {
+				t.Errorf("TTS unload: %+v", refusal)
+			}
+		})
+	})
 }
 
 func TestKitManagementReconnectOnlyReadsEvents(t *testing.T) {
+	t.Parallel()
 	var posts, reads int
 	var key string
 	const owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -122,11 +161,12 @@ func TestKitManagementReconnectOnlyReadsEvents(t *testing.T) {
 }
 
 func TestKitManagementModelLifecycle(t *testing.T) {
+	t.Parallel()
 	tool, env := lifecycleKit(t)
 	if !tool.hasManagement() {
 		t.Skip("Kit predates HTTP management")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	env["LOCALMODELS_DEBUG"] = "simulate:download_ms=150,load_ms=20,vram_gb=24"
 	lib := oneShotLibrary(tool, env, "")

@@ -73,6 +73,7 @@ func TestWindowRunnerGuardsAndCleanup(t *testing.T) {
 	var seenProfile, seenProxy string
 	runner := NewWindowRunner(WindowOptions{
 		DesktopCheck: func([]string) error { return nil },
+		Preflight:    ValidatePublicURL,
 		ReadWindow: func(_ context.Context, _, profileDir, targetURL, proxyURL string, _ []string, _ bool) (windowSnapshot, error) {
 			seenProfile = profileDir
 			seenProxy = proxyURL
@@ -297,6 +298,7 @@ func TestWindowRunnerSerializationCloseAndDecoder(t *testing.T) {
 	var firstOnce sync.Once
 	runner := NewWindowRunner(WindowOptions{
 		DesktopCheck: func([]string) error { return nil },
+		Preflight:    ValidatePublicURL,
 		ReadWindow: func(_ context.Context, _, _, targetURL, _ string, _ []string, _ bool) (windowSnapshot, error) {
 			cur := active.Add(1)
 			defer active.Add(-1)
@@ -458,6 +460,7 @@ func TestBridgeCH3RoutingAndAutoCaptchaFallback(t *testing.T) {
 
 	winRunner := NewWindowRunner(WindowOptions{
 		DesktopCheck:      func([]string) error { return nil },
+		Preflight:         ValidatePublicURL,
 		ReachabilityProbe: func(context.Context, string) error { return nil },
 		ReadWindow: func(_ context.Context, _, _, targetURL, _ string, _ []string, isSERP bool) (windowSnapshot, error) {
 			if isSERP {

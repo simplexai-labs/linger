@@ -424,6 +424,7 @@ func findLocalChromeBinary() string {
 }
 
 func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
+	t.Parallel()
 	chromeBin := findLocalChromeBinary()
 	if chromeBin == "" {
 		t.Skip("no local Chrome/Chromium binary available")

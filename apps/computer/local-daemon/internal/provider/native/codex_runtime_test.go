@@ -732,7 +732,7 @@ func TestCodexNativeQuestion(t *testing.T) {
 	spec := fake.spec()
 	spec.HumanInteraction = bridge
 	spec.FirstProgressBudget = 5 * time.Second
-	spec.SilenceBudget = 5 * time.Second
+	spec.SilenceBudget = 400 * time.Millisecond
 	run, err := fake.runtime(nil).Start(context.Background(), "go", spec)
 	if err != nil {
 		t.Fatal(err)

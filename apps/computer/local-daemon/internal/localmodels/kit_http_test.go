@@ -15,6 +15,7 @@ import (
 )
 
 func TestKitClientRuntimeContract(t *testing.T) {
+	t.Parallel()
 	token := strings.Repeat("x", 43)
 	for _, origin := range []string{"http://192.0.2.1:81", "http://localhost", "https://user@host", "https://host?secret", "https://host/v1", "https://host#frag", "file:///tmp"} {
 		if _, err := NewKitClient(origin, token); err == nil {
@@ -72,6 +73,7 @@ func TestKitClientRuntimeContract(t *testing.T) {
 }
 
 func TestKitProcessLive(t *testing.T) {
+	t.Parallel()
 	python, module := kitfixture.Paths(t)
 	home := t.TempDir()
 	tool := &Tool{Python: python, ModuleDirectory: module, StateDirectory: filepath.Join(home, "state"), BaseDirectory: filepath.Join(home, "models")}
@@ -85,7 +87,7 @@ func TestKitProcessLive(t *testing.T) {
 		"PATH": os.Getenv("PATH"), "HOME": home, "USERPROFILE": home, "LOCALMODELS_DEBUG": "simulate",
 	}})
 	t.Cleanup(lib.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	if snapshot := lib.Refresh(ctx); !snapshot.Available || len(snapshot.Models) == 0 {
 		t.Fatalf("status from supervised Kit: %+v", snapshot.Reason)
@@ -151,6 +153,7 @@ func TestKitProcessLive(t *testing.T) {
 }
 
 func TestBrokenModelServerDoesNotRunLegacyReader(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.tool.Python = kitfixture.Python(t)
 	module := filepath.Join(fake.tool.ModuleDirectory, "localmodels")
