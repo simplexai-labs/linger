@@ -75,14 +75,19 @@ var (
 )
 
 var (
-	modelIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	sourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	blockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	modelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	weightRevisionPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	sourceURLPattern      = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	blockedReasonPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // ValidModelID reports whether id is a LocalModelId the tool may be given as
 // an argument.
 func ValidModelID(id string) bool { return modelIDPattern.MatchString(id) }
+
+// ValidWeightRevision reports whether rev is a 64-character lowercase hex
+// content revision hash accepted by localmodels weight updates.
+func ValidWeightRevision(rev string) bool { return weightRevisionPattern.MatchString(rev) }
 
 // unavailable is the snapshot of a Computer whose library cannot be read.
 func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
@@ -120,6 +125,7 @@ type libraryModel struct {
 	InstalledEngine          json.RawMessage `json:"installed_engine"`
 	TargetEngine             json.RawMessage `json:"target_engine"`
 	EngineUpdate             json.RawMessage `json:"engine_update"`
+	WeightUpdate             json.RawMessage `json:"weight_update"`
 	LocalImport              json.RawMessage `json:"local_import"`
 }
 
@@ -268,6 +274,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
+		model.WeightUpdate = sanitizeWeightUpdate(entry.WeightUpdate, model.ID, model.State)
 		model.LocalImport = sanitizeLocalImport(entry.LocalImport, model.State)
 		applyCatalogMeta(&model, entry, catalog)
 		sanitizeModel(&model, catalog)
@@ -372,6 +379,48 @@ func sanitizeStorage(raw json.RawMessage, state string) *wire.LocalModelStorage 
 		FilesPresent: parsed.FilesPresent,
 		Files:        files,
 	}
+}
+
+func sanitizeWeightUpdate(raw json.RawMessage, modelID, state string) *wire.LocalModelWeightUpdate {
+	trimmed := bytes.TrimSpace(raw)
+	if (state != "idle" && state != "loaded") || len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var parsed struct {
+		SchemaVersion          int      `json:"schema_version"`
+		Available              bool     `json:"available"`
+		TargetModelID          string   `json:"target_model_id"`
+		TargetRevision         string   `json:"target_revision"`
+		DownloadBytes          *float64 `json:"download_bytes"`
+		RemainingDownloadBytes *float64 `json:"remaining_download_bytes"`
+		StagedReady            bool     `json:"staged_ready"`
+		InProgress             bool     `json:"in_progress"`
+		BlockedReason          string   `json:"blocked_reason"`
+	}
+	if json.Unmarshal(trimmed, &parsed) != nil || parsed.SchemaVersion != 1 || !parsed.Available ||
+		parsed.TargetModelID != modelID || !ValidWeightRevision(parsed.TargetRevision) ||
+		parsed.DownloadBytes == nil || *parsed.DownloadBytes < 0 {
+		return nil
+	}
+	pending := bytesValue(*parsed.DownloadBytes)
+	if parsed.StagedReady {
+		pending = 0
+	} else if parsed.RemainingDownloadBytes != nil && *parsed.RemainingDownloadBytes >= 0 {
+		pending = bytesValue(*parsed.RemainingDownloadBytes)
+	}
+	out := &wire.LocalModelWeightUpdate{TargetRevision: parsed.TargetRevision, DownloadBytes: pending}
+	if parsed.StagedReady {
+		v := true
+		out.StagedReady = &v
+	}
+	if parsed.InProgress {
+		v := true
+		out.InProgress = &v
+	}
+	if reason := strings.ToLower(strings.TrimSpace(parsed.BlockedReason)); blockedReasonPattern.MatchString(reason) {
+		out.BlockedReason = reason
+	}
+	return out
 }
 
 func sanitizeDebugInfo(raw *wire.LocalModelsDebugInfo) *wire.LocalModelsDebugInfo {

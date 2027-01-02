@@ -195,7 +195,9 @@ export function ModelRow({
   entry,
   expanded,
   onCancelEngineUpgrade,
+  onCancelWeightUpdate,
   onUpdateDriver,
+  onUpdateWeights,
   onUpgradeEngine,
   requested,
   selectedForAgents = false,
@@ -213,7 +215,9 @@ export function ModelRow({
   entry: ModelEntry;
   expanded: boolean;
   onCancelEngineUpgrade?: () => void;
+  onCancelWeightUpdate?: () => void;
   onUpdateDriver?: () => void;
+  onUpdateWeights?: () => void;
   onUpgradeEngine?: () => void;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
@@ -345,17 +349,26 @@ export function ModelRow({
   ]
     .filter(Boolean)
     .join(" · ");
+  const weightUpdate =
+    status === "idle" || status === "loaded" ? model.weight_update : undefined;
+  const weightUpdateInProgress = Boolean(
+    weightUpdate &&
+    (weightUpdate.in_progress || requested === "update_weights"),
+  );
+  const rowActionDisabled = disabled || weightUpdateInProgress;
   // Only show a status pill on the row when the state actively needs attention
-  // or tells the user the model is running/used.
+  // or tells the user the model is running/used. Suppress it while cancelling a
+  // weight update because RowStatusLine already shows "Cancelling".
   const showRowPill =
-    status === "loaded" ||
-    status === "loading" ||
-    status === "failed" ||
-    missingLocalImport ||
-    standbyNoRoom ||
-    (status === "unavailable" &&
-      (blockedReason(model) === "disk" || reclaimable)) ||
-    Boolean(ending);
+    !(weightUpdateInProgress && requested === "cancel") &&
+    (status === "loaded" ||
+      status === "loading" ||
+      status === "failed" ||
+      missingLocalImport ||
+      standbyNoRoom ||
+      (status === "unavailable" &&
+        (blockedReason(model) === "disk" || reclaimable)) ||
+      Boolean(ending));
   const damagedFiles =
     status === "failed" &&
     (model.error?.code === "CHECKSUM_MISMATCH" ||
@@ -428,6 +441,29 @@ export function ModelRow({
     status === "loaded" ||
     status === "idle" ||
     (status === "failed" && !stopped);
+  const weightUpdateSizeLabel =
+    weightUpdate &&
+    !weightUpdate.staged_ready &&
+    weightUpdate.download_bytes > 0
+      ? formatGigabytes(weightUpdate.download_bytes, t)
+      : undefined;
+  const weightUpdateVerifying = weightUpdate?.progress?.step === "verify";
+  const weightUpdatePercent = weightUpdate?.progress?.total_bytes
+    ? Math.min(
+        100,
+        Math.round(
+          (weightUpdate.progress.done_bytes /
+            weightUpdate.progress.total_bytes) *
+            100,
+        ),
+      )
+    : undefined;
+  const weightUpdateBlockedTitle =
+    weightUpdate?.blocked_reason === "disk_insufficient"
+      ? t(m.blockedDisk)
+      : weightUpdate?.blocked_reason === "memory_insufficient"
+        ? t(m.statusNotEnoughMemory)
+        : undefined;
 
   return (
     <article
@@ -476,11 +512,39 @@ export function ModelRow({
                 status={status}
                 tag={tag}
               />
-            ) : sourceSubtitle ? (
-              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                {sourceSubtitle}
-              </span>
-            ) : null}
+            ) : weightUpdateInProgress ? (
+              <RowStatusLine
+                progress={
+                  requested === "cancel" || weightUpdateVerifying
+                    ? undefined
+                    : weightUpdatePercent
+                }
+                status="downloading"
+                tag={{
+                  dot: "bg-app-info",
+                  label:
+                    requested === "cancel"
+                      ? m.endingCancel
+                      : weightUpdateVerifying
+                        ? m.statusVerifyingWeights
+                        : m.statusUpdatingWeights,
+                  working: true,
+                }}
+              />
+            ) : (
+              <>
+                {sourceSubtitle ? (
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {sourceSubtitle}
+                  </span>
+                ) : null}
+                {weightUpdate?.error ? (
+                  <span className="mt-0.5 block truncate text-xs text-app-danger">
+                    {t(m.weightUpdateFailed)}
+                  </span>
+                ) : null}
+              </>
+            )}
           </span>
         </button>
         {!(expanded && issue) && issue ? (
@@ -522,7 +586,7 @@ export function ModelRow({
             <Button
               aria-label={t(m.useModelNamed, { name: model.name })}
               className="px-2.5"
-              disabled={disabled}
+              disabled={rowActionDisabled}
               loading={switchingForAgents}
               onClick={(event) => {
                 stopRowClick(event);
@@ -534,13 +598,47 @@ export function ModelRow({
               {t(m.useModel)}
             </Button>
           ) : null}
+          {weightUpdate && !weightUpdateInProgress && onUpdateWeights ? (
+            <Button
+              aria-label={t(m.updateWeightsModel, { name: model.name })}
+              className="px-2.5"
+              disabled={disabled || Boolean(weightUpdate.blocked_reason)}
+              onClick={(event) => {
+                stopRowClick(event);
+                onUpdateWeights();
+              }}
+              size="compact"
+              title={weightUpdateBlockedTitle}
+              tone="subtle"
+            >
+              {weightUpdateSizeLabel
+                ? t(m.actionUpdateWeightsSize, { size: weightUpdateSizeLabel })
+                : t(m.actionUpdateWeights)}
+            </Button>
+          ) : weightUpdateInProgress &&
+            onCancelWeightUpdate &&
+            requested !== "cancel" ? (
+            <Button
+              aria-label={t(m.cancelWeightUpdateModel, { name: model.name })}
+              className="px-2.5"
+              disabled={disabled}
+              onClick={(event) => {
+                stopRowClick(event);
+                onCancelWeightUpdate();
+              }}
+              size="compact"
+              tone="ghost"
+            >
+              {t(commonMessages.cancel)}
+            </Button>
+          ) : null}
           {/* While a cancel, unload or remove is under way the status line says
               so; the button would only repeat it. */}
           {action && !(ending && requested === action[2]) ? (
             status === "available" ? (
               <Button
                 aria-label={t(action[3], { name: model.name })}
-                disabled={disabled}
+                disabled={rowActionDisabled}
                 onClick={(event) => {
                   stopRowClick(event);
                   action[1]();
@@ -555,7 +653,7 @@ export function ModelRow({
               <Button
                 aria-label={t(action[3], { name: model.name })}
                 className="px-2.5"
-                disabled={disabled}
+                disabled={rowActionDisabled}
                 onClick={(event) => {
                   stopRowClick(event);
                   action[1]();
@@ -595,6 +693,18 @@ export function ModelRow({
       </div>
       {entry.status === "downloading" ? (
         <DownloadProgress model={steadyModel} progress={progress} />
+      ) : weightUpdateInProgress ? (
+        <DownloadProgress
+          model={{
+            ...model,
+            download: weightUpdate?.progress ?? {
+              done_bytes: 0,
+              step: "verify",
+              total_bytes: 0,
+            },
+          }}
+          progress={weightUpdatePercent ?? 0}
+        />
       ) : null}
       <AutoHeight open={expanded}>
         <div
@@ -623,7 +733,7 @@ export function ModelRow({
           ) : null}
           <ModelFacts
             agents={agents}
-            disabled={disabled}
+            disabled={rowActionDisabled}
             entry={entry}
             onCancelEngineUpgrade={onCancelEngineUpgrade}
             onUpdateDriver={onUpdateDriver}
@@ -646,7 +756,7 @@ export function ModelRow({
                 <Button
                   className="-mr-2.5 text-app-danger! hover:bg-[var(--app-status-danger-surface)]!"
                   data-voice-risk="never"
-                  disabled={disabled}
+                  disabled={rowActionDisabled}
                   loading={requested === (removable ? "remove" : "cancel")}
                   onClick={removable ? handlers.onRemove : handlers.onCancel}
                   size="compact"

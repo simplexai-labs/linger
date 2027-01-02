@@ -3592,6 +3592,17 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /** @description Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update. */
+    LocalModelWeightUpdate: {
+      target_revision: string;
+      /** Format: int64 */
+      download_bytes: number;
+      staged_ready?: boolean;
+      in_progress?: boolean;
+      blocked_reason?: string;
+      progress?: components["schemas"]["LocalModelDownloadProgress"];
+      error?: components["schemas"]["LocalModelError"];
+    };
     /**
      * @description Whether a model entry comes from the curated catalog or a custom hub repository.
      * @enum {string}
@@ -3753,6 +3764,8 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update. */
+      weight_update?: components["schemas"]["LocalModelWeightUpdate"];
       /** @description Absent means curated for backward compatibility. */
       origin?: components["schemas"]["LocalModelOrigin"];
       /** @description Present when origin is custom. */

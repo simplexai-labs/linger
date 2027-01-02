@@ -1126,6 +1126,7 @@ const (
 	LocalModelActionKindRefresh       LocalModelActionKind = "refresh"
 	LocalModelActionKindRemove        LocalModelActionKind = "remove"
 	LocalModelActionKindUnload        LocalModelActionKind = "unload"
+	LocalModelActionKindUpdateWeights LocalModelActionKind = "update_weights"
 	LocalModelActionKindUpgradeEngine LocalModelActionKind = "upgrade_engine"
 )
 
@@ -1143,6 +1144,8 @@ func (e LocalModelActionKind) Valid() bool {
 	case LocalModelActionKindRemove:
 		return true
 	case LocalModelActionKindUnload:
+		return true
+	case LocalModelActionKindUpdateWeights:
 		return true
 	case LocalModelActionKindUpgradeEngine:
 		return true
@@ -4125,9 +4128,9 @@ type LocalModelActionAck struct {
 // LocalModelActionAckOutcome defines model for LocalModelActionAck.Outcome.
 type LocalModelActionAckOutcome string
 
-// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, and defer_until_idle and force_terminate only with upgrade_engine.
+// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, defer_until_idle and force_terminate only with upgrade_engine, and target_revision only with update_weights.
 type LocalModelActionCommand struct {
-	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights stages and applies an approved same-variant weight revision.
 	Action LocalModelActionKind `json:"action"`
 
 	// DeferUntilIdle Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY.
@@ -4146,11 +4149,14 @@ type LocalModelActionCommand struct {
 	ModelId *LocalModelId `json:"model_id,omitempty"`
 
 	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RequestId   Id              `json:"request_id"`
-	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
+	RequestId Id `json:"request_id"`
+
+	// TargetRevision Only with update_weights. Content revision hash advertised by weight_update.
+	TargetRevision *string         `json:"target_revision,omitempty"`
+	UnloadFirst    *[]LocalModelId `json:"unload_first,omitempty"`
 }
 
-// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights stages and applies an approved same-variant weight revision.
 type LocalModelActionKind string
 
 // LocalModelActionRefusal defines model for LocalModelActionRefusal.

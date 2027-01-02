@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1021,6 +1022,39 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 	_, frame = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M"})
 	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != "JOB_RUNNING" {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
+	}
+}
+
+func TestPublishLocalModelsGatesWeightUpdateFeature(t *testing.T) {
+	rev := strings.Repeat("a", 64)
+	snapshot := wire.LocalModelsSnapshot{
+		Available: true, ObservedAt: "2026-12-30T00:00:00Z", Pools: []wire.LocalModelPool{},
+		Models: []wire.LocalModel{{
+			ID: "qwen3-4b:Q4_K_M", Name: "Qwen3 4B", Quant: "Q4_K_M", Fit: "unified", Pool: "unified", State: "idle",
+			WeightUpdate: &wire.LocalModelWeightUpdate{TargetRevision: rev, DownloadBytes: 1200},
+		}},
+	}
+	publish := func(feature bool) map[string]any {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: "2", localModelsStream: stream}
+		d.localModelsWeightUpdate.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame map[string]any
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame["local_models"].(map[string]any)["models"].([]any)[0].(map[string]any)
+	}
+	if _, has := publish(false)["weight_update"]; has {
+		t.Fatal("legacy service without local_models_weight_update received weight_update")
+	}
+	if wu, ok := publish(true)["weight_update"].(map[string]any); !ok || wu["target_revision"] != rev {
+		t.Fatalf("service with local_models_weight_update lost weight_update: %+v", wu)
+	}
+	if !validLocalModelAction(localmodels.Action{Name: localmodels.ActionUpdateWeights, Model: "qwen3-4b:Q4_K_M", TargetRevision: rev}) ||
+		validLocalModelAction(localmodels.Action{Name: localmodels.ActionUpdateWeights, Model: "qwen3-4b:Q4_K_M", TargetRevision: "bad"}) {
+		t.Fatal("unexpected validLocalModelAction result for update_weights")
 	}
 }
 

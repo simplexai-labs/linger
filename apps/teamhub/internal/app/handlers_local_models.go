@@ -103,11 +103,12 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 }
 
 var (
-	localModelIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	localModelPoolIDPattern        = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
-	localModelSourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	localModelGroupIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
-	localModelBlockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	localModelIDPattern             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	localModelWeightRevisionPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	localModelPoolIDPattern         = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
+	localModelSourceURLPattern      = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	localModelGroupIDPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
+	localModelBlockedReasonPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
@@ -293,6 +294,14 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 				copied.Error = &errCopy
 				model.EngineUpdate = &copied
 			}
+			if model.WeightUpdate != nil && model.WeightUpdate.Error != nil {
+				copied := *model.WeightUpdate
+				errCopy := *copied.Error
+				errCopy.Path = nil
+				errCopy.Detail = nil
+				copied.Error = &errCopy
+				model.WeightUpdate = &copied
+			}
 			model.Storage = nil
 			if model.LocalImport != nil {
 				copied := *model.LocalImport
@@ -300,16 +309,29 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 				copied.MmprojPath = nil
 				model.LocalImport = &copied
 			}
-		} else if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Detail != nil {
-			copied := *model.EngineUpdate
-			errCopy := *copied.Error
-			if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
-				errCopy.Detail = &scrubbed
-			} else {
-				errCopy.Detail = nil
+		} else {
+			if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Detail != nil {
+				copied := *model.EngineUpdate
+				errCopy := *copied.Error
+				if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
+					errCopy.Detail = &scrubbed
+				} else {
+					errCopy.Detail = nil
+				}
+				copied.Error = &errCopy
+				model.EngineUpdate = &copied
 			}
-			copied.Error = &errCopy
-			model.EngineUpdate = &copied
+			if model.WeightUpdate != nil && model.WeightUpdate.Error != nil && model.WeightUpdate.Error.Detail != nil {
+				copied := *model.WeightUpdate
+				errCopy := *copied.Error
+				if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
+					errCopy.Detail = &scrubbed
+				} else {
+					errCopy.Detail = nil
+				}
+				copied.Error = &errCopy
+				model.WeightUpdate = &copied
+			}
 		}
 		view.Models = append(view.Models, httpapi.LocalModelView{Model: model, UsedBy: users})
 	}
@@ -357,7 +379,11 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 	force := request.Force != nil && *request.Force
 	deferUntilIdle := request.DeferUntilIdle != nil && *request.DeferUntilIdle
 	forceTerminate := request.ForceTerminate != nil && *request.ForceTerminate
-	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
+	targetRevision := ""
+	if request.TargetRevision != nil {
+		targetRevision = *request.TargetRevision
+	}
+	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, targetRevision, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelActionAccepted{
 			ComputerId: computerID, ModelId: modelID, Action: httpapi.LocalModelActionAcceptedAction(request.Action),
 		})
@@ -367,7 +393,7 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 // refreshLocalComputerModels asks an owned connected Computer to recheck
 // free memory and models and report a fresh library snapshot.
 func (a *App) refreshLocalComputerModels(c *gin.Context) {
-	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, func(computerID string) {
+	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, "", func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelsRefreshAccepted{
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
@@ -528,12 +554,13 @@ func (a *App) downloadLocalComputerCustomModel(c *gin.Context) {
 	}
 }
 
-func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
+func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, targetRevision string, onAccepted func(computerID string)) {
 	computer, viewerID, ok := a.ownedOnlineLocalModelsComputer(c)
 	if !ok {
 		return
 	}
-	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
+	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) ||
+		action == string(httpapi.LocalModelActionRequestUpdateWeights) {
 		reader := a.localModelsReader()
 		if !a.guardLoadedModelEngineUpgrade(c, reader, computer.Owner.TenantID, viewerID, computer.ComputerID, modelID, deferUntilIdle, forceTerminate) {
 			return
@@ -543,7 +570,7 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 		TenantID: computer.Owner.TenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
 		RequestID: ids.New("local_model_action"), Action: action, ModelID: modelID,
 		UnloadFirst: unloadFirst, Force: force,
-		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate,
+		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate, TargetRevision: targetRevision,
 		ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
 	}
 	refusal, err := a.localComputers.ActOnLocalModels(c.Request.Context(), command)
@@ -833,6 +860,13 @@ func validLocalModelAction(modelID string, request httpapi.LocalModelActionReque
 	if request.DeferUntilIdle != nil && *request.DeferUntilIdle && request.ForceTerminate != nil && *request.ForceTerminate {
 		return false
 	}
+	if request.Action == httpapi.LocalModelActionRequestUpdateWeights {
+		if request.TargetRevision == nil || !localModelWeightRevisionPattern.MatchString(*request.TargetRevision) {
+			return false
+		}
+	} else if request.TargetRevision != nil {
+		return false
+	}
 	if request.UnloadFirst == nil {
 		return true
 	}
@@ -954,6 +988,7 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		if model.State == teamhubinternal.LocalModelStateAbsent {
 			model.Storage = nil
 			model.EngineUpdate = nil
+			model.WeightUpdate = nil
 			model.LocalImport = nil
 		} else {
 			if model.Storage != nil {
@@ -961,6 +996,9 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 			}
 			if model.EngineUpdate != nil {
 				model.EngineUpdate = sanitizeLocalModelEngineUpdate(model.EngineUpdate)
+			}
+			if model.WeightUpdate != nil {
+				model.WeightUpdate = sanitizeLocalModelWeightUpdate(model.WeightUpdate)
 			}
 			if model.LocalImport != nil {
 				model.LocalImport = sanitizeLocalModelLocalImport(model.LocalImport)
@@ -1315,39 +1353,73 @@ func sanitizeLocalModelEngineUpdate(raw *teamhubinternal.LocalModelEngineUpdate)
 		out.UpgradeState = &state
 	}
 	if raw.Progress != nil {
-		progress := *raw.Progress
-		if !progress.Step.Valid() {
-			progress.Step = teamhubinternal.LocalModelDownloadStepDownload
-		}
-		if progress.DoneBytes < 0 {
-			progress.DoneBytes = 0
-		}
-		if progress.TotalBytes < 0 {
-			progress.TotalBytes = 0
-		}
-		if progress.BytesPerSecond != nil && *progress.BytesPerSecond < 0 {
-			progress.BytesPerSecond = nil
-		}
-		progress.Source = clipOpt(progress.Source, 200)
-		out.Progress = &progress
+		out.Progress = sanitizeLocalModelUpdateProgress(raw.Progress)
 	}
 	if raw.Error != nil {
-		errCopy := *raw.Error
-		if !errCopy.Code.Valid() {
-			errCopy.Code = teamhubinternal.UNKNOWNERROR
+		out.Error = sanitizeLocalModelUpdateError(raw.Error)
+	}
+	return out
+}
+
+func sanitizeLocalModelUpdateProgress(raw *teamhubinternal.LocalModelDownloadProgress) *teamhubinternal.LocalModelDownloadProgress {
+	progress := *raw
+	if !progress.Step.Valid() {
+		progress.Step = teamhubinternal.LocalModelDownloadStepDownload
+	}
+	progress.DoneBytes = max(progress.DoneBytes, int64(0))
+	progress.TotalBytes = max(progress.TotalBytes, int64(0))
+	if progress.BytesPerSecond != nil && *progress.BytesPerSecond < 0 {
+		progress.BytesPerSecond = nil
+	}
+	if progress.Source != nil {
+		if trimmed := clipLocalModelString(strings.TrimSpace(*progress.Source), 200); trimmed != "" {
+			progress.Source = &trimmed
+		} else {
+			progress.Source = nil
 		}
-		if errCopy.Cause != nil && !errCopy.Cause.Valid() {
-			errCopy.Cause = nil
-			errCopy.Path = nil
+	}
+	return &progress
+}
+
+func sanitizeLocalModelUpdateError(raw *teamhubinternal.LocalModelError) *teamhubinternal.LocalModelError {
+	errCopy := *raw
+	if !errCopy.Code.Valid() {
+		errCopy.Code = teamhubinternal.UNKNOWNERROR
+	}
+	if errCopy.Cause != nil && !errCopy.Cause.Valid() {
+		errCopy.Cause = nil
+		errCopy.Path = nil
+	}
+	if errCopy.Detail != nil {
+		if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
+			errCopy.Detail = &scrubbed
+		} else {
+			errCopy.Detail = nil
 		}
-		if errCopy.Detail != nil {
-			if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
-				errCopy.Detail = &scrubbed
-			} else {
-				errCopy.Detail = nil
-			}
+	}
+	return &errCopy
+}
+
+func sanitizeLocalModelWeightUpdate(raw *teamhubinternal.LocalModelWeightUpdate) *teamhubinternal.LocalModelWeightUpdate {
+	if raw == nil || !localModelWeightRevisionPattern.MatchString(raw.TargetRevision) || raw.DownloadBytes < 0 {
+		return nil
+	}
+	out := &teamhubinternal.LocalModelWeightUpdate{
+		TargetRevision: raw.TargetRevision,
+		DownloadBytes:  raw.DownloadBytes,
+		StagedReady:    raw.StagedReady,
+		InProgress:     raw.InProgress,
+	}
+	if raw.BlockedReason != nil {
+		if reason := strings.ToLower(strings.TrimSpace(*raw.BlockedReason)); localModelBlockedReasonPattern.MatchString(reason) {
+			out.BlockedReason = &reason
 		}
-		out.Error = &errCopy
+	}
+	if raw.Progress != nil {
+		out.Progress = sanitizeLocalModelUpdateProgress(raw.Progress)
+	}
+	if raw.Error != nil {
+		out.Error = sanitizeLocalModelUpdateError(raw.Error)
 	}
 	return out
 }
@@ -1451,6 +1523,11 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 				return false
 			}
 		}
+		if model.WeightUpdate != nil {
+			if model.State == teamhubinternal.LocalModelStateAbsent || !validLocalModelWeightUpdate(*model.WeightUpdate) {
+				return false
+			}
+		}
 		if model.Origin != nil && !model.Origin.Valid() {
 			return false
 		}
@@ -1521,6 +1598,21 @@ func validLocalModelEngineUpdate(update teamhubinternal.LocalModelEngineUpdate) 
 		}
 	}
 	return true
+}
+
+func validLocalModelWeightUpdate(update teamhubinternal.LocalModelWeightUpdate) bool {
+	if !localModelWeightRevisionPattern.MatchString(update.TargetRevision) || update.DownloadBytes < 0 {
+		return false
+	}
+	if update.BlockedReason != nil && !localModelBlockedReasonPattern.MatchString(*update.BlockedReason) {
+		return false
+	}
+	if update.Progress != nil && (!update.Progress.Step.Valid() || update.Progress.DoneBytes < 0 || update.Progress.TotalBytes < 0 ||
+		(update.Progress.BytesPerSecond != nil && *update.Progress.BytesPerSecond < 0) ||
+		!validOptionalBoundedString(update.Progress.Source, 200)) {
+		return false
+	}
+	return update.Error == nil || (update.Error.Code.Valid() && (update.Error.Cause == nil || update.Error.Cause.Valid()))
 }
 
 func sanitizeInternalPosture(posture **teamhubinternal.LocalModelPosture) {

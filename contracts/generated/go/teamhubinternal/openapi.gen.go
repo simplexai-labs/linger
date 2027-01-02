@@ -5121,6 +5121,9 @@ type LocalModel struct {
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
 	Vision          bool     `json:"vision"`
+
+	// WeightUpdate Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update.
+	WeightUpdate *LocalModelWeightUpdate `json:"weight_update,omitempty"`
 }
 
 // LocalModelArchitecture Weight activation topology: dense activates all parameters per token; moe activates a subset.
@@ -5505,6 +5508,17 @@ type LocalModelStorageFile struct {
 
 // LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
 type LocalModelStorageFileRole string
+
+// LocalModelWeightUpdate Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update.
+type LocalModelWeightUpdate struct {
+	BlockedReason  *string                     `json:"blocked_reason,omitempty"`
+	DownloadBytes  int64                       `json:"download_bytes"`
+	Error          *LocalModelError            `json:"error,omitempty"`
+	InProgress     *bool                       `json:"in_progress,omitempty"`
+	Progress       *LocalModelDownloadProgress `json:"progress,omitempty"`
+	StagedReady    *bool                       `json:"staged_ready,omitempty"`
+	TargetRevision string                      `json:"target_revision"`
+}
 
 // LocalModelsDebugInfo Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 type LocalModelsDebugInfo struct {

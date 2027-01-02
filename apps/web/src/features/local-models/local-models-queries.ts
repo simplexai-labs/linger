@@ -16,6 +16,7 @@ export type LocalModelHost = Schemas["LocalModelHost"];
 export type LocalModelStorage = Schemas["LocalModelStorage"];
 export type LocalModelStorageFile = Schemas["LocalModelStorageFile"];
 export type LocalModelEngineUpdate = Schemas["LocalModelEngineUpdate"];
+export type LocalModelWeightUpdate = Schemas["LocalModelWeightUpdate"];
 export type LocalModelActionRequest = Schemas["LocalModelActionRequest"];
 export type LocalModelAction = LocalModelActionRequest["action"];
 export type LocalModelsRefreshAccepted = Schemas["LocalModelsRefreshAccepted"];

@@ -86,6 +86,7 @@ export type ServiceFeature =
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "local_models_engine_auto_update"
+  | "local_models_weight_update"
   | "local_models_inactive"
   | "self_hosted_models"
   | "byok_concurrency"
@@ -180,6 +181,7 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
+    | "update_weights"
     | "custom_download";
   model_id?: LocalModelId;
   /**
@@ -198,6 +200,10 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
    * Only for upgrade_engine. Start the engine swap immediately after TeamHub stops active Agent Runs.
    */
   force_terminate?: boolean;
+  /**
+   * Only for update_weights. Content revision hash advertised by weight_update.
+   */
+  target_revision?: string;
   custom_download?: LocalModelCustomDownloadInput;
 } & {
   [k: string]: unknown;
@@ -1327,6 +1333,7 @@ export type CapabilityLocalModelsAccepted = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
+    | "update_weights"
     | "custom_download";
   model_id?: LocalModelId;
   outcome: "accepted";
@@ -1345,6 +1352,7 @@ export type CapabilityLocalModelsRefused = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
+    | "update_weights"
     | "custom_download";
   model_id?: LocalModelId;
   refusal: LocalModelActionRefusal;
@@ -3947,6 +3955,7 @@ export interface LocalModel {
    */
   estimated_tokens_per_second?: number;
   engine_update?: LocalModelEngineUpdate;
+  weight_update?: LocalModelWeightUpdate;
   /**
    * Whether this entry is curated or custom. Sent only when runner.welcome service_features names local_models_custom.
    */
@@ -4353,6 +4362,18 @@ export interface LocalModelError1 {
    * True when the owner may override admission with Load Anyway (--force).
    */
   can_force?: boolean;
+}
+/**
+ * Optional same-variant weight update advertised by localmodels. Sent only when runner.welcome service_features names local_models_weight_update.
+ */
+export interface LocalModelWeightUpdate {
+  target_revision: string;
+  download_bytes: NonNegativeInteger;
+  staged_ready?: boolean;
+  in_progress?: boolean;
+  blocked_reason?: string;
+  progress?: LocalModelDownloadProgress1;
+  error?: LocalModelError1;
 }
 /**
  * Custom hub metadata. Sent only when runner.welcome service_features names local_models_custom.

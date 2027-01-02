@@ -111,15 +111,20 @@ type Tool struct {
 // Action is one owner-chosen library action. Model is empty only for
 // refresh and custom_download; UnloadFirst and Force are only for load;
 // DeferUntilIdle, ForceTerminate, and StageOnly are only for upgrade_engine;
+// TargetRevision is only for update_weights (or internal weight switch/cancel);
 // CustomDownload is only for custom_download.
 type Action struct {
 	Name           string                              `json:"action,omitempty"`
 	Model          string                              `json:"model,omitempty"`
+	TargetModel    string                              `json:"target_model,omitempty"`
+	TargetRevision string                              `json:"target_revision,omitempty"`
 	UnloadFirst    []string                            `json:"unload_first,omitempty"`
 	Force          bool                                `json:"force,omitempty"`
 	DeferUntilIdle bool                                `json:"-"`
 	ForceTerminate bool                                `json:"-"`
 	StageOnly      bool                                `json:"stage_only,omitempty"`
+	ApplyStaged    bool                                `json:"apply_staged,omitempty"`
+	KeepPartial    bool                                `json:"keep_partial,omitempty"`
 	CustomDownload *wire.LocalModelCustomDownloadInput `json:"-"`
 }
 
@@ -132,7 +137,9 @@ const (
 	ActionRemove         = "remove"
 	ActionRefresh        = "refresh"
 	ActionUpgradeEngine  = "upgrade_engine"
+	ActionUpdateWeights  = "update_weights"
 	ActionCustomDownload = "custom_download"
+	actionUpgradeVariant = "upgrade_variant"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated
@@ -162,6 +169,27 @@ func (t Tool) arguments(action Action) []string {
 			args = append(args, "--stage-only")
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
+	case actionUpgradeVariant:
+		args = append(args, "switch", action.Model, "--to", action.TargetModel)
+		if action.StageOnly {
+			args = append(args, "--stage-only")
+		}
+		if action.ApplyStaged {
+			args = append(args, "--apply-staged")
+		}
+		if action.TargetRevision != "" {
+			args = append(args, "--target-revision", action.TargetRevision)
+		}
+		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionCancel:
+		args = append(args, "cancel", action.Model)
+		if action.KeepPartial {
+			args = append(args, "--keep-partial")
+		}
+		if action.TargetRevision != "" {
+			args = append(args, "--target-revision", action.TargetRevision)
+		}
+		return append(args, "--base-dir", t.BaseDirectory, "--json")
 	default:
 		return append(args, action.Name, action.Model, "--base-dir", t.BaseDirectory, "--json")
 	}

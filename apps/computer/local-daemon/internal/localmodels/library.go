@@ -229,6 +229,10 @@ type Library struct {
 	// engine_update without altering model.State.
 	engineUpgradeNotices map[string]*engineUpgradeNotice
 	engineUpgradeSeq     uint64
+	// weightUpdates tracks live manual weight-update progress overlays by model ID.
+	weightUpdates map[string]*weightUpdateOverlay
+	// weightUpdateErrors holds the latest failed manual weight-update error by model ID.
+	weightUpdateErrors map[string]*wire.LocalModelError
 	// healthURLs caches validated explicit loopback health_url endpoints from
 	// runtime-index.json keyed by model ID so warm-cache health probes honor
 	// custom health paths without extra disk I/O.
@@ -352,6 +356,8 @@ func New(options Options) *Library {
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
+		weightUpdates:         make(map[string]*weightUpdateOverlay),
+		weightUpdateErrors:    make(map[string]*wire.LocalModelError),
 		healthURLs:            make(map[string]cachedHealthEndpoint),
 		diskEngines:           make(map[string]piServingHints),
 		bgRefreshDelay:        250 * time.Millisecond,
@@ -413,6 +419,13 @@ func (l *Library) ActiveJobCount() int {
 	for id := range l.engineUpgrades {
 		if _, counted := l.jobs[id]; !counted {
 			count++
+		}
+	}
+	for id := range l.weightUpdates {
+		if _, counted := l.jobs[id]; !counted {
+			if _, countedEngine := l.engineUpgrades[id]; !countedEngine {
+				count++
+			}
 		}
 	}
 	if l.current != nil {
@@ -927,7 +940,7 @@ func (l *Library) PublishCachedIfFresh(ctx context.Context) bool {
 		l.mu.Unlock()
 		return false
 	}
-	if len(l.jobs) > 0 || len(l.unloading) > 0 || len(l.engineUpgrades) > 0 || len(l.pendingEngineUpgrades) > 0 || l.hasAdoptedJobLocked(*l.current) {
+	if len(l.jobs) > 0 || len(l.unloading) > 0 || len(l.engineUpgrades) > 0 || len(l.pendingEngineUpgrades) > 0 || len(l.weightUpdates) > 0 || l.hasAdoptedJobLocked(*l.current) {
 		l.mu.Unlock()
 		return false
 	}
@@ -1104,7 +1117,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 		cachedSnapshot = cloneSnapshot(*l.current)
 	}
 	cachedSpecs := slices.Clone(l.specs)
-	unloadingTarget := localModelID != "" && (l.isUnloadingLocked(localModelID) || l.isEngineRestartingLocked(localModelID))
+	unloadingTarget := localModelID != "" && (l.isUnloadingLocked(localModelID) || l.isEngineRestartingLocked(localModelID) || l.isWeightApplyingLocked(localModelID))
 	l.mu.Unlock()
 	if unloadingTarget || slices.ContainsFunc(cachedSpecs, DirectPiModelSpec.kitExited) {
 		return nil, "", false
@@ -1191,7 +1204,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 			continue
 		}
 		l.mu.Lock()
-		recUnloading := l.isUnloadingLocked(rec.ID) || l.isEngineRestartingLocked(rec.ID)
+		recUnloading := l.isUnloadingLocked(rec.ID) || l.isEngineRestartingLocked(rec.ID) || l.isWeightApplyingLocked(rec.ID)
 		l.mu.Unlock()
 		if recUnloading {
 			return nil, "", false
@@ -1725,7 +1738,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	read := l.current != nil
 	known := read && l.current.Available
 	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == modelID })
-	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID) || l.isWeightApplyingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
 	cachedLoadedUnhealthy := false
@@ -1775,7 +1788,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	}
 	row := snapshot.Models[index]
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isWeightApplyingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -1929,6 +1942,7 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
+	l.applyWeightUpdateOverlaysLocked(&snapshot)
 	activeDownloads := make(map[string]struct{})
 	for i := range snapshot.Models {
 		if snapshot.Models[i].State == "downloading" {
@@ -2057,18 +2071,30 @@ func (l *Library) ActWithResult(ctx context.Context, action Action, deadline tim
 		defer l.beginUserPrefetchPreemption()()
 		ref, ok := l.startEngineUpgrade(ctx, action, deadline)
 		return action.Model, ref, ok
+	case ActionUpdateWeights:
+		defer l.beginUserPrefetchPreemption()()
+		ref, ok := l.startWeightUpdate(ctx, action, deadline)
+		return action.Model, ref, ok
 	case ActionCancel:
 		defer l.beginUserPrefetchPreemption()()
 		if l.cancelDeferredEngineUpgrade(action.Model) {
 			return action.Model, nil, true
+		}
+		if ref, ok, handled := l.cancelWeightUpdate(ctx, action.Model, deadline); handled {
+			return action.Model, ref, ok
 		}
 		ref, ok := l.runAction(ctx, action, deadline)
 		return action.Model, ref, ok
 	case ActionUnload, ActionRemove:
 		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
+		if l.weightUpdates[action.Model] != nil {
+			l.mu.Unlock()
+			return action.Model, &wire.LocalModelActionRefusal{Code: "JOB_RUNNING"}, true
+		}
 		delete(l.pendingEngineUpgrades, action.Model)
 		delete(l.engineUpgradeNotices, action.Model)
+		delete(l.weightUpdateErrors, action.Model)
 		l.mu.Unlock()
 		ref, ok := l.runAction(ctx, action, deadline)
 		return action.Model, ref, ok
@@ -2317,6 +2343,18 @@ func (p *pendingAnswer) awaitModel(ctx context.Context, deadline time.Time) (str
 // and resolved the model from on-disk state, avoiding a redundant pre-load
 // `library status` Python fork.
 func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Time, skipPreloadRefresh bool) (*wire.LocalModelActionRefusal, bool) {
+	l.mu.Lock()
+	busyWeight := l.weightUpdates[action.Model] != nil
+	for _, id := range action.UnloadFirst {
+		if l.weightUpdates[id] != nil {
+			busyWeight = true
+			break
+		}
+	}
+	l.mu.Unlock()
+	if busyWeight {
+		return &wire.LocalModelActionRefusal{Code: "JOB_RUNNING"}, true
+	}
 	launchCtx, gen, refusal := l.enterPreLaunch()
 	if refusal != nil {
 		return refusal, true
@@ -2446,6 +2484,13 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 // startLibraryStream reserves the reader and publisher together before a
 // mutation can be accepted. Neither belongs to the UI request's lifetime.
 func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uint64) (func(func([]byte) bool) jobTailResult, *wire.LocalModelActionRefusal) {
+	return l.startLibraryStreamWithContext(ctx, context.Background(), action, gen)
+}
+
+func (l *Library) startLibraryStreamWithContext(ctx, stepCtx context.Context, action Action, gen uint64) (func(func([]byte) bool) jobTailResult, *wire.LocalModelActionRefusal) {
+	if stepCtx != nil && stepCtx.Err() != nil {
+		return nil, &wire.LocalModelActionRefusal{Code: "CANCELLED"}
+	}
 	var stdinBytes []byte
 	if action.Name == ActionCustomDownload {
 		if action.CustomDownload == nil {
@@ -2493,9 +2538,20 @@ func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uin
 			job.cancel(context.Background())
 			return nil, fenced
 		}
+		if stepCtx != nil && stepCtx.Err() != nil {
+			job.cancel(context.Background())
+			return nil, &wire.LocalModelActionRefusal{Code: "CANCELLED"}
+		}
+		var stopCancel func() bool
+		if stepCtx != nil && stepCtx.Done() != nil {
+			stopCancel = context.AfterFunc(stepCtx, func() { job.cancel(context.Background()) })
+		}
 		ok = true
 		return func(consume func([]byte) bool) jobTailResult {
 			defer release()
+			if stopCancel != nil {
+				defer stopCancel()
+			}
 			code, err := job.follow(l.ctx, func(raw []byte) { consume(raw) })
 			if err != nil && l.ctx.Err() == nil {
 				l.scheduleBackgroundRefresh()
@@ -2507,7 +2563,11 @@ func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uin
 	if err != nil {
 		return nil, failure
 	}
-	cmd := tool.command(l.environment, action)
+	cmdCtx := stepCtx
+	if cmdCtx == nil {
+		cmdCtx = context.Background()
+	}
+	cmd := tool.commandArgsContext(cmdCtx, l.environment, tool.arguments(action))
 	// The input is written before this function returns and clears it: with
 	// cmd.Stdin set to a reader, exec copies it from a goroutine after Start,
 	// which would race the clear and hand the tool zeroed bytes.
@@ -2530,6 +2590,9 @@ func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uin
 			_ = stdin.Close()
 		}
 		_ = os.Remove(output.Name())
+		if stepCtx != nil && stepCtx.Err() != nil {
+			return nil, &wire.LocalModelActionRefusal{Code: "CANCELLED"}
+		}
 		return nil, failure
 	}
 	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
@@ -2854,6 +2917,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		applyProgressWithTracker(&snapshot, event, l.downloadTracker, l.now())
 	}
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
+	l.applyWeightUpdateOverlaysLocked(&snapshot)
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
@@ -3381,7 +3445,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	read = l.current != nil
 	known = read && l.current.Available
 	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID) || l.isWeightApplyingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	if !known || cached != nil {
 		l.cancelBackgroundPrefetchLocked()
@@ -3464,7 +3528,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	}
 	row := snapshot.Models[index]
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isWeightApplyingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -3527,7 +3591,7 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 		cachedRow = &copied
 	}
 	_, running := l.jobs[id]
-	restarting := l.isEngineRestartingLocked(id)
+	restarting := l.isEngineRestartingLocked(id) || l.isWeightApplyingLocked(id)
 	l.mu.Unlock()
 	if cachedRow != nil {
 		rowState := loadState(*cachedRow)
@@ -3632,7 +3696,7 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 		available := l.current != nil && l.current.Available
 		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
 		_, running := l.jobs[id]
-		restarting := l.isEngineRestartingLocked(id)
+		restarting := l.isEngineRestartingLocked(id) || l.isWeightApplyingLocked(id)
 		pendingJobRefresh := false
 		if ended, ok := l.jobEnded[id]; ok && l.commits <= ended {
 			pendingJobRefresh = true
@@ -3888,7 +3952,7 @@ func (l *Library) IsStandbyModel(piModel string) bool {
 		return false
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	return row != nil && InPiCatalog(*row) && (row.State != "loaded" || l.isUnloadingLocked(row.ID))
+	return row != nil && InPiCatalog(*row) && (row.State != "loaded" || l.isUnloadingLocked(row.ID) || l.isWeightApplyingLocked(row.ID))
 }
 
 func (l *Library) isUnloadingLocked(id string) bool {
@@ -3917,7 +3981,7 @@ func (l *Library) WillLoad(piModel string) bool {
 	if row == nil {
 		return false
 	}
-	if l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) {
+	if l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isWeightApplyingLocked(row.ID) {
 		return true
 	}
 	switch loadState(*row) {
@@ -3953,7 +4017,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 			return true
 		}
 		row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-		unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
+		unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isWeightApplyingLocked(row.ID))
 		l.mu.Unlock()
 		if row == nil {
 			return true
@@ -3987,7 +4051,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		return true
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
+	unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isWeightApplyingLocked(row.ID))
 	l.mu.Unlock()
 	if row == nil {
 		return true
@@ -4032,7 +4096,7 @@ func (l *Library) touchActivity(id string) {
 func (l *Library) touchActivityIfNotUnloading(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) {
+	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) || l.isWeightApplyingLocked(id) {
 		return false
 	}
 	l.touchActivityLocked(id)
@@ -4126,7 +4190,7 @@ func (l *Library) sweepIdleModels() {
 		if _, warming := l.prefixWarmups[model.ID]; warming {
 			continue
 		}
-		if l.hasPendingOrActiveEngineUpgradeLocked(model.ID) {
+		if l.hasPendingOrActiveEngineUpgradeLocked(model.ID) || l.weightUpdates[model.ID] != nil {
 			continue
 		}
 		act := l.activity[model.ID]
@@ -4168,7 +4232,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	_, probing := l.probes[id]
 	_, warming := l.prefixWarmups[id]
 	act := l.activity[id]
-	if row == nil || row.State != "loaded" || running || probing || warming || l.hasPendingOrActiveEngineUpgradeLocked(id) || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
+	if row == nil || row.State != "loaded" || running || probing || warming || l.hasPendingOrActiveEngineUpgradeLocked(id) || l.weightUpdates[id] != nil || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
 		l.mu.Unlock()
 		return
 	}

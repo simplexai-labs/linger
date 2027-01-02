@@ -2277,6 +2277,25 @@ func (LocalModelEngineUpdate) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelEngineUpdate must carry.
 func (LocalModelEngineUpdate) RequiredFields() []string { return []string{"available", "upgradeable"} }
 
+// LocalModelWeightUpdate mirrors the LocalModelWeightUpdate schema shape.
+type LocalModelWeightUpdate struct {
+	TargetRevision string                      `json:"target_revision"`
+	DownloadBytes  uint64                      `json:"download_bytes"`
+	StagedReady    *bool                       `json:"staged_ready,omitempty"`
+	InProgress     *bool                       `json:"in_progress,omitempty"`
+	BlockedReason  string                      `json:"blocked_reason,omitempty"`
+	Progress       *LocalModelDownloadProgress `json:"progress,omitempty"`
+	Error          *LocalModelError            `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelWeightUpdate.
+func (LocalModelWeightUpdate) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelWeightUpdate must carry.
+func (LocalModelWeightUpdate) RequiredFields() []string {
+	return []string{"target_revision", "download_bytes"}
+}
+
 // LocalModelLocalImport mirrors the LocalModelLocalImport schema shape.
 type LocalModelLocalImport struct {
 	SourceTool       string  `json:"source_tool"`
@@ -2360,6 +2379,7 @@ type LocalModel struct {
 	QualityScore             *uint64                       `json:"quality_score,omitempty"`
 	EstimatedTokensPerSecond *float64                      `json:"estimated_tokens_per_second,omitempty"`
 	EngineUpdate             *LocalModelEngineUpdate       `json:"engine_update,omitempty"`
+	WeightUpdate             *LocalModelWeightUpdate       `json:"weight_update,omitempty"`
 	Origin                   string                        `json:"origin,omitempty"`
 	Custom                   *LocalModelCustomInfo         `json:"custom,omitempty"`
 	LocalImport              *LocalModelLocalImport        `json:"local_import,omitempty"`
@@ -2778,6 +2798,7 @@ type CapabilityLocalModelsExecute struct {
 	Force           *bool                          `json:"force,omitempty"`
 	DeferUntilIdle  *bool                          `json:"defer_until_idle,omitempty"`
 	ForceTerminate  *bool                          `json:"force_terminate,omitempty"`
+	TargetRevision  string                         `json:"target_revision,omitempty"`
 	CustomDownload  *LocalModelCustomDownloadInput `json:"custom_download,omitempty"`
 }
 

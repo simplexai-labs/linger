@@ -2423,7 +2423,7 @@ export interface components {
       matched?: components["schemas"]["LocalModelRequestMetrics"];
     };
     /**
-     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights stages and applies an approved same-variant weight revision.
      * @enum {string}
      */
     LocalModelActionKind:
@@ -2433,8 +2433,9 @@ export interface components {
       | "unload"
       | "remove"
       | "refresh"
-      | "upgrade_engine";
-    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, and defer_until_idle and force_terminate only with upgrade_engine. */
+      | "upgrade_engine"
+      | "update_weights";
+    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, defer_until_idle and force_terminate only with upgrade_engine, and target_revision only with update_weights. */
     LocalModelActionCommand: {
       request_id: components["schemas"]["Id"];
       action: components["schemas"]["LocalModelActionKind"];
@@ -2446,6 +2447,8 @@ export interface components {
       defer_until_idle?: boolean;
       /** @description Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs). */
       force_terminate?: boolean;
+      /** @description Only with update_weights. Content revision hash advertised by weight_update. */
+      target_revision?: string;
       expires_at: components["schemas"]["Timestamp"];
     };
     /**

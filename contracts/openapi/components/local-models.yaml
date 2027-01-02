@@ -1001,6 +1001,35 @@ components:
           $ref: "#/components/schemas/LocalModelError"
         deferred:
           type: boolean
+    LocalModelWeightUpdate:
+      description: >-
+        Optional same-variant weight update advertised by localmodels for an
+        installed managed model. Sent only when service_features declares
+        local_models_weight_update.
+      type: object
+      additionalProperties: false
+      required: [target_revision, download_bytes]
+      properties:
+        target_revision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        download_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        staged_ready:
+          type: boolean
+        in_progress:
+          type: boolean
+        blocked_reason:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+        progress:
+          $ref: "#/components/schemas/LocalModelDownloadProgress"
+        error:
+          $ref: "#/components/schemas/LocalModelError"
     LocalModelLocalImportMissingReason:
       description: >-
         Why an externally referenced local GGUF model cannot be loaded right now.
@@ -1310,6 +1339,12 @@ components:
             Optional per-model inference engine drift and in-place upgrade
             status reported by decoupled localmodels kits. Sent only when
             service_features declares local_models_engine_upgrade.
+        weight_update:
+          $ref: "#/components/schemas/LocalModelWeightUpdate"
+          description: >-
+            Optional same-variant weight update advertised by localmodels for an
+            installed managed model. Sent only when service_features declares
+            local_models_weight_update.
         origin:
           $ref: "#/components/schemas/LocalModelOrigin"
           description: Absent means curated for backward compatibility.
@@ -1403,9 +1438,20 @@ components:
       description: >-
         refresh asks the Computer to reread its library and send a snapshot; it
         names no model. upgrade_engine upgrades an installed model's inference
-        engine in place without re-downloading its weights.
+        engine in place without re-downloading its weights. update_weights
+        stages and applies an approved same-variant weight revision.
       type: string
-      enum: [download, cancel, load, unload, remove, refresh, upgrade_engine]
+      enum:
+        [
+          download,
+          cancel,
+          load,
+          unload,
+          remove,
+          refresh,
+          upgrade_engine,
+          update_weights,
+        ]
       x-enum-varnames:
         [
           LocalModelActionKindDownload,
@@ -1415,13 +1461,14 @@ components:
           LocalModelActionKindRemove,
           LocalModelActionKindRefresh,
           LocalModelActionKindUpgradeEngine,
+          LocalModelActionKindUpdateWeights,
         ]
     LocalModelActionCommand:
       description: >-
         TeamHub asks Agent Service to send one execute local_models frame to an
         owned Computer. Only refresh omits model_id. Use unload_first and force
-        only with load, and defer_until_idle and force_terminate only with
-        upgrade_engine.
+        only with load, defer_until_idle and force_terminate only with
+        upgrade_engine, and target_revision only with update_weights.
       type: object
       additionalProperties: false
       required: [request_id, action, expires_at]
@@ -1452,6 +1499,10 @@ components:
             Only with upgrade_engine. Proceed immediately even if active
             leases are observed (after TeamHub terminates active Agent Runs).
           type: boolean
+        target_revision:
+          description: Only with update_weights. Content revision hash advertised by weight_update.
+          type: string
+          pattern: "^[0-9a-f]{64}$"
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
     LocalModelActionRefusal:
@@ -1509,14 +1560,24 @@ components:
       description: >-
         A Human's action on one model. The click is the approval; there is no
         separate confirm step on the Computer. unload_first and force are only
-        for load; defer_until_idle and force_terminate only with upgrade_engine.
+        for load; defer_until_idle and force_terminate only with upgrade_engine;
+        target_revision only with update_weights.
       type: object
       additionalProperties: false
       required: [action]
       properties:
         action:
           type: string
-          enum: [download, cancel, load, unload, remove, upgrade_engine]
+          enum:
+            [
+              download,
+              cancel,
+              load,
+              unload,
+              remove,
+              upgrade_engine,
+              update_weights,
+            ]
           x-enum-varnames:
             [
               LocalModelActionRequestDownload,
@@ -1525,6 +1586,7 @@ components:
               LocalModelActionRequestUnload,
               LocalModelActionRequestRemove,
               LocalModelActionRequestUpgradeEngine,
+              LocalModelActionRequestUpdateWeights,
             ]
         unload_first:
           description: Loaded models in the same pool to unload before the load starts.
@@ -1546,6 +1608,10 @@ components:
             Only with upgrade_engine. Stop active Agent Runs using this model
             and upgrade the inference engine immediately.
           type: boolean
+        target_revision:
+          description: Only with update_weights. Content revision hash advertised by weight_update.
+          type: string
+          pattern: "^[0-9a-f]{64}$"
     LocalModelActionAccepted:
       type: object
       additionalProperties: false
@@ -1557,7 +1623,16 @@ components:
           $ref: "#/components/schemas/LocalModelId"
         action:
           type: string
-          enum: [download, cancel, load, unload, remove, upgrade_engine]
+          enum:
+            [
+              download,
+              cancel,
+              load,
+              unload,
+              remove,
+              upgrade_engine,
+              update_weights,
+            ]
           x-enum-varnames:
             [
               LocalModelActionAcceptedDownload,
@@ -1566,6 +1641,7 @@ components:
               LocalModelActionAcceptedUnload,
               LocalModelActionAcceptedRemove,
               LocalModelActionAcceptedUpgradeEngine,
+              LocalModelActionAcceptedUpdateWeights,
             ]
     LocalModelCustomSearchHub:
       type: string

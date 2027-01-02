@@ -151,10 +151,11 @@ func (l *Library) StageDriftedEnginesBackground(
 		l.mu.Lock()
 		_, jobRunning := l.jobs[cand.id]
 		hasUpgrade := l.hasPendingOrActiveEngineUpgradeLocked(cand.id)
+		hasWeightUpdate := l.weightUpdates[cand.id] != nil
 		unloading := l.isUnloadingLocked(cand.id)
 		alreadyStaged := cand.targetVersion != "" && l.stagedPrefetchTargets[cand.id] == cand.targetVersion
 		l.mu.Unlock()
-		if jobRunning || hasUpgrade || unloading || alreadyStaged {
+		if jobRunning || hasUpgrade || hasWeightUpdate || unloading || alreadyStaged {
 			report.Skipped = append(report.Skipped, cand.id)
 			continue
 		}

@@ -1021,6 +1021,43 @@ func TestSanitizeAndValidateEngineUpdateSnapshotFields(t *testing.T) {
 	}
 }
 
+func TestLocalModelsViewRedactsWeightUpdateErrorDetailForNonOwners(t *testing.T) {
+	rev := strings.Repeat("c", 64)
+	var snapshot teamhubinternal.LocalModelsSnapshot
+	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Models[0].WeightUpdate = &teamhubinternal.LocalModelWeightUpdate{
+		TargetRevision: rev,
+		DownloadBytes:  1024,
+		Error: &teamhubinternal.LocalModelError{
+			Code:   teamhubinternal.DOWNLOADFAILED,
+			Path:   ptr("/home/alice/private/model.gguf"),
+			Detail: ptr("failed reading /home/alice/private"),
+		},
+	}
+	sanitizeLocalModelsSnapshot(&snapshot)
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seen := now.Add(-5 * time.Second)
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online", LastSeenAt: &seen,
+		Owner:    agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		Snapshot: raw,
+	}
+	memberView, err := localModelsView(record, "actor_member", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberWU := memberView.Models[0].Model.WeightUpdate
+	if memberWU == nil || memberWU.Error == nil || memberWU.Error.Path != nil || memberWU.Error.Detail != nil {
+		t.Fatalf("non-owner view must omit weight_update error path and detail: %+v", memberWU)
+	}
+}
+
 type fakeLocalModelRuntimeReader struct {
 	computer       agentruntimestate.LocalComputer
 	record         agentruntimestate.LocalModelsRecord
@@ -1151,6 +1188,10 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 		}
 		if len(mgr.commands) != 0 {
 			t.Fatal("busy loaded model must refuse before calling Daemon")
+		}
+		weightRec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"update_weights","target_revision":"`+strings.Repeat("a", 64)+`"}`)
+		if weightRec.Code != http.StatusConflict || len(mgr.commands) != 0 {
+			t.Fatalf("update_weights on busy loaded model = status %d cmds=%d body=%s, want 409", weightRec.Code, len(mgr.commands), weightRec.Body.String())
 		}
 	})
 
@@ -1413,5 +1454,39 @@ func TestLocalModelsEngineAutoUpdateSnapshotRoundTrip(t *testing.T) {
 				t.Fatalf("engine auto update = %v, want %v", view.EngineAutoUpdateEnabled, tc.want)
 			}
 		})
+	}
+}
+
+func TestLocalModelWeightUpdateValidationAndSanitization(t *testing.T) {
+	rev := strings.Repeat("b", 64)
+	if !validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{
+		Action:         httpapi.LocalModelActionRequestUpdateWeights,
+		TargetRevision: &rev,
+	}) {
+		t.Fatal("expected valid update_weights request to pass")
+	}
+	if validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{
+		Action: httpapi.LocalModelActionRequestUpdateWeights,
+	}) {
+		t.Fatal("expected update_weights without target_revision to fail")
+	}
+	if validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{
+		Action:         httpapi.LocalModelActionRequestLoad,
+		TargetRevision: &rev,
+	}) {
+		t.Fatal("expected target_revision on non-update_weights action to fail")
+	}
+	sanitized := sanitizeLocalModelWeightUpdate(&teamhubinternal.LocalModelWeightUpdate{
+		TargetRevision: rev,
+		DownloadBytes:  1024,
+	})
+	if sanitized == nil || sanitized.TargetRevision != rev || sanitized.DownloadBytes != 1024 {
+		t.Fatalf("sanitized weight_update = %+v", sanitized)
+	}
+	if sanitizeLocalModelWeightUpdate(&teamhubinternal.LocalModelWeightUpdate{
+		TargetRevision: "invalid",
+		DownloadBytes:  1024,
+	}) != nil {
+		t.Fatal("expected invalid target_revision to be dropped")
 	}
 }
