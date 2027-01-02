@@ -138,6 +138,7 @@ import {
   hostBlocker,
   joinList,
   loadCheck,
+  modelBaseName,
   modelEntries,
   parseLocalModelRefusalDetails,
   poolFreeBytes,
@@ -197,6 +198,7 @@ type Dialog =
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
   | { kind: "updateDriver"; modelId?: string; reason: DriverUpdateReason }
+  | { kind: "updateWeights"; modelId: string }
   | {
       busyAgents?: string[];
       busyCode?: "AGENT_HAS_ACTIVE_RUNS" | "MODEL_BUSY";
@@ -1154,6 +1156,7 @@ function Library({
   const mutationKey = localModelActionMutationKey(tenantId, computerId);
   type PageActionInput = LocalModelActionInput & {
     customDownload?: CustomModelDownloadInput;
+    targetRevision?: string;
   };
   const action = useMutation({
     mutationFn: async (input: PageActionInput): Promise<void> => {
@@ -1163,6 +1166,23 @@ function Library({
           tenantId,
           computerId,
           input.customDownload,
+        );
+        return;
+      }
+      if (input.action === "update_weights" && input.targetRevision) {
+        await teamHubData(
+          client.api.POST(
+            "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+            {
+              body: {
+                action: "update_weights",
+                target_revision: input.targetRevision,
+              },
+              params: {
+                path: { computerId, modelId: input.modelId, tenantId },
+              },
+            },
+          ),
         );
         return;
       }
@@ -1386,7 +1406,8 @@ function Library({
   // first progress reaches a snapshot; every other request holds the row.
   const busy = (modelId: string) =>
     requests.has(modelId) &&
-    (requests.get(modelId) !== "download" ||
+    ((requests.get(modelId) !== "download" &&
+      requests.get(modelId) !== "update_weights") ||
       sending.some((input) => input?.modelId === modelId));
   const pendingLoadInFlight = pendingSwitch
     ? requests.get(pendingSwitch.modelId) === "load"
@@ -1618,6 +1639,20 @@ function Library({
     setDialog({ kind: "upgradeEngine", modelId: entry.model.id });
   }
 
+  function updateWeights(entry: ModelEntry) {
+    const targetRevision = entry.model.weight_update?.target_revision;
+    if (!targetRevision) return;
+    if (entry.status === "idle") {
+      act({
+        action: "update_weights",
+        modelId: entry.model.id,
+        targetRevision,
+      });
+      return;
+    }
+    setDialog({ kind: "updateWeights", modelId: entry.model.id });
+  }
+
   const unavailable = view.available
     ? undefined
     : libraryUnavailableCopy(view.reason?.code, name, t);
@@ -1731,6 +1766,7 @@ function Library({
         key={group.key}
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
+        onCancelWeightUpdate={() => act({ action: "cancel", modelId })}
         onDownload={() => download(entry)}
         onLoad={() => load(entry)}
         onRelink={
@@ -1757,6 +1793,7 @@ function Library({
                 })
             : undefined
         }
+        onUpdateWeights={() => updateWeights(entry)}
         onUpgradeEngine={() => upgradeEngine(entry)}
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
@@ -2371,6 +2408,49 @@ function Library({
           }
           view={view}
         />
+      ) : null}
+      {dialogEntry && dialog?.kind === "updateWeights" ? (
+        <ModalDialog
+          description={t(m.weightUpdateDialogBody, {
+            name: modelBaseName(dialogEntry.model),
+          })}
+          footer={
+            <>
+              <Button onClick={() => setDialog(null)} size="compact">
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                disabled={
+                  offline ||
+                  readOnly ||
+                  requests.has(dialogEntry.model.id) ||
+                  !dialogEntry.model.weight_update?.target_revision
+                }
+                onClick={() => {
+                  const targetRevision =
+                    dialogEntry.model.weight_update?.target_revision;
+                  if (!targetRevision) return;
+                  act({
+                    action: "update_weights",
+                    modelId: dialogEntry.model.id,
+                    targetRevision,
+                  });
+                }}
+                size="compact"
+                tone="primary"
+              >
+                {t(m.weightUpdateConfirmStop)}
+              </Button>
+            </>
+          }
+          onClose={() => setDialog(null)}
+          size="sm"
+          title={t(m.weightUpdateDialogTitle, {
+            name: modelBaseName(dialogEntry.model),
+          })}
+        >
+          {null}
+        </ModalDialog>
       ) : null}
       {dialogEntry && dialog?.kind === "upgradeEngine" ? (
         <UpgradeEngineDialog

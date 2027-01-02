@@ -371,6 +371,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_engine_auto_update",
+        "local_models_weight_update",
         "local_models_inactive",
         "self_hosted_models",
         "byok_concurrency",
@@ -4799,6 +4800,11 @@ export const runnerGatewayEnvelopeSchema = {
             "Per-model inference engine drift and in-place upgrade state. Sent only when runner.welcome service_features names local_models_engine_upgrade.",
           $ref: "#/$defs/LocalModelEngineUpdate",
         },
+        weight_update: {
+          description:
+            "Optional same-variant weight update advertised by localmodels. Sent only when runner.welcome service_features names local_models_weight_update.",
+          $ref: "#/$defs/LocalModelWeightUpdate",
+        },
         origin: {
           description:
             "Whether this entry is curated or custom. Sent only when runner.welcome service_features names local_models_custom.",
@@ -4813,6 +4819,40 @@ export const runnerGatewayEnvelopeSchema = {
           description:
             "Zero-copy external local weight import metadata. Sent only when runner.welcome service_features names local_models_import.",
           $ref: "#/$defs/LocalModelLocalImport",
+        },
+      },
+    },
+    LocalModelWeightUpdate: {
+      description:
+        "Optional same-variant weight update advertised by localmodels. Sent only when runner.welcome service_features names local_models_weight_update.",
+      type: "object",
+      additionalProperties: false,
+      required: ["target_revision", "download_bytes"],
+      properties: {
+        target_revision: {
+          type: "string",
+          pattern: "^[0-9a-f]{64}$",
+        },
+        download_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        staged_ready: {
+          type: "boolean",
+        },
+        in_progress: {
+          type: "boolean",
+        },
+        blocked_reason: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$",
+        },
+        progress: {
+          $ref: "#/$defs/LocalModelDownloadProgress",
+        },
+        error: {
+          $ref: "#/$defs/LocalModelError",
         },
       },
     },
@@ -5792,6 +5832,7 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "update_weights",
                 "custom_download",
               ],
             },
@@ -5821,6 +5862,12 @@ export const runnerGatewayEnvelopeSchema = {
                 "Only for upgrade_engine. Start the engine swap immediately after TeamHub stops active Agent Runs.",
               type: "boolean",
             },
+            target_revision: {
+              description:
+                "Only for update_weights. Content revision hash advertised by weight_update.",
+              type: "string",
+              pattern: "^[0-9a-f]{64}$",
+            },
             custom_download: {
               $ref: "#/$defs/LocalModelCustomDownloadInput",
             },
@@ -5841,6 +5888,7 @@ export const runnerGatewayEnvelopeSchema = {
               force: false,
               defer_until_idle: false,
               force_terminate: false,
+              target_revision: false,
               custom_download: false,
             },
           },
@@ -5860,6 +5908,7 @@ export const runnerGatewayEnvelopeSchema = {
               force: false,
               defer_until_idle: false,
               force_terminate: false,
+              target_revision: false,
             },
             required: ["custom_download"],
           },
@@ -5880,6 +5929,7 @@ export const runnerGatewayEnvelopeSchema = {
                   "unload",
                   "remove",
                   "upgrade_engine",
+                  "update_weights",
                 ],
               },
             },
@@ -5918,6 +5968,23 @@ export const runnerGatewayEnvelopeSchema = {
             },
           },
         },
+        {
+          if: {
+            properties: {
+              action: {
+                const: "update_weights",
+              },
+            },
+          },
+          then: {
+            required: ["target_revision"],
+          },
+          else: {
+            properties: {
+              target_revision: false,
+            },
+          },
+        },
       ],
     },
     CapabilityLocalModelsAccepted: {
@@ -5948,6 +6015,7 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "update_weights",
                 "custom_download",
               ],
             },
@@ -6028,6 +6096,7 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "update_weights",
                 "custom_download",
               ],
             },

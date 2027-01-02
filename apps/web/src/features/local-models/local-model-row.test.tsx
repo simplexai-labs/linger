@@ -51,7 +51,22 @@ function makeView(model: LocalModel): LocalModelsView {
 
 function renderRow(
   model: LocalModel,
-  options: { expanded?: boolean; view?: LocalModelsView } = {},
+  options: {
+    expanded?: boolean;
+    onCancelWeightUpdate?: () => void;
+    onUpdateWeights?: () => void;
+    onUpgradeEngine?: () => void;
+    onUseForAgents?: () => void;
+    requested?:
+      | "cancel"
+      | "download"
+      | "load"
+      | "remove"
+      | "unload"
+      | "update_weights"
+      | "upgrade_engine";
+    view?: LocalModelsView;
+  } = {},
 ) {
   const entry = {
     model,
@@ -64,11 +79,16 @@ function renderRow(
       entry={entry}
       expanded={options.expanded ?? false}
       onCancel={vi.fn()}
+      onCancelWeightUpdate={options.onCancelWeightUpdate}
       onDownload={vi.fn()}
       onLoad={vi.fn()}
       onRemove={vi.fn()}
       onToggle={vi.fn()}
       onUnload={vi.fn()}
+      onUpdateWeights={options.onUpdateWeights}
+      onUpgradeEngine={options.onUpgradeEngine}
+      onUseForAgents={options.onUseForAgents}
+      requested={options.requested}
       view={options.view ?? makeView(model)}
     />
   );
@@ -367,5 +387,192 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
     expect(
       screen.getByRole("button", { name: "Inkling 2 Mini" }),
     ).toHaveAccessibleDescription(expectedIssue);
+  });
+
+  it("renders manual weight update button, progress cancel, and failure state", () => {
+    const rev = "a".repeat(64);
+    const onUpdateWeights = vi.fn();
+    const onCancelWeightUpdate = vi.fn();
+    const installed = makeModel({
+      id: "qwen3-8b:Q4_K_M",
+      name: "Qwen 3 8B (Q4_K_M)",
+      state: "idle",
+      weight_update: {
+        download_bytes: Math.round(1.2 * gib(1)),
+        target_revision: rev,
+      },
+    });
+    const { rerender } = render(
+      renderRow(installed, {
+        onCancelWeightUpdate,
+        onUpdateWeights,
+      }),
+    );
+    const updateBtn = screen.getByRole("button", {
+      name: "Update Qwen 3 8B (Q4_K_M)",
+    });
+    expect(updateBtn).toHaveTextContent("Update (1.2 GB)");
+    updateBtn.click();
+    expect(onUpdateWeights).toHaveBeenCalledTimes(1);
+
+    const updating = makeModel({
+      ...installed,
+      weight_update: {
+        download_bytes: Math.round(1.2 * gib(1)),
+        in_progress: true,
+        progress: { done_bytes: 50, step: "download", total_bytes: 100 },
+        target_revision: rev,
+      },
+    });
+    rerender(
+      renderRow(updating, {
+        onCancelWeightUpdate,
+        onUpdateWeights,
+      }),
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "50",
+    );
+    screen
+      .getByRole("button", {
+        name: "Cancel update of Qwen 3 8B (Q4_K_M)",
+      })
+      .click();
+    expect(onCancelWeightUpdate).toHaveBeenCalledTimes(1);
+
+    const failed = makeModel({
+      ...installed,
+      weight_update: {
+        download_bytes: Math.round(1.2 * gib(1)),
+        error: { code: "CHECKSUM_MISMATCH" },
+        target_revision: rev,
+      },
+    });
+    rerender(
+      renderRow(failed, {
+        onCancelWeightUpdate,
+        onUpdateWeights,
+      }),
+    );
+    expect(
+      screen.getByText("Weight update failed — current weights are intact."),
+    ).toBeVisible();
+  });
+
+  it("disables conflicting buttons, deduplicates Cancelling, and renders 0% for unknown-total downloads during weight updates", () => {
+    const rev = "b".repeat(64);
+    const updatingZeroTotal = makeModel({
+      engine: "llama.cpp",
+      engine_update: {
+        available: true,
+        target_version: "1.1",
+        upgradeable: true,
+      },
+      id: "qwen3-8b:Q4_K_M",
+      name: "Qwen 3 8B (Q4_K_M)",
+      state: "idle",
+      weight_update: {
+        download_bytes: Math.round(1.2 * gib(1)),
+        in_progress: true,
+        progress: { done_bytes: 0, step: "download", total_bytes: 0 },
+        target_revision: rev,
+      },
+    });
+    const { rerender } = render(
+      renderRow(updatingZeroTotal, {
+        expanded: true,
+        onCancelWeightUpdate: vi.fn(),
+        onUpdateWeights: vi.fn(),
+        onUpgradeEngine: vi.fn(),
+        onUseForAgents: vi.fn(),
+      }),
+    );
+
+    // Conflicting controls are disabled while Cancel stays enabled.
+    expect(
+      screen.getByRole("button", { name: "Use Qwen 3 8B (Q4_K_M)" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Start Qwen 3 8B (Q4_K_M)" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Upgrade to 1.1" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Remove from computer" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", {
+        name: "Cancel update of Qwen 3 8B (Q4_K_M)",
+      }),
+    ).toBeEnabled();
+
+    // step="download" with total_bytes=0 renders 0% (not 100%) without indeterminate pulse.
+    const downloadBar = screen.getByRole("progressbar");
+    expect(downloadBar).toHaveAttribute("aria-valuenow", "0");
+    expect(downloadBar.firstElementChild).not.toHaveClass("animate-pulse");
+
+    // Missing progress and step="verify" keep the pulsing indeterminate 100% bar.
+    rerender(
+      renderRow(
+        makeModel({
+          ...updatingZeroTotal,
+          weight_update: {
+            download_bytes: Math.round(1.2 * gib(1)),
+            in_progress: true,
+            target_revision: rev,
+          },
+        }),
+        {
+          expanded: true,
+          onCancelWeightUpdate: vi.fn(),
+          onUpdateWeights: vi.fn(),
+        },
+      ),
+    );
+    const missingProgressBar = screen.getByRole("progressbar");
+    expect(missingProgressBar).toHaveAttribute("aria-valuenow", "100");
+    expect(missingProgressBar.firstElementChild).toHaveClass("animate-pulse");
+
+    rerender(
+      renderRow(
+        makeModel({
+          ...updatingZeroTotal,
+          weight_update: {
+            download_bytes: Math.round(1.2 * gib(1)),
+            in_progress: true,
+            progress: { done_bytes: 0, step: "verify", total_bytes: 0 },
+            target_revision: rev,
+          },
+        }),
+        {
+          expanded: true,
+          onCancelWeightUpdate: vi.fn(),
+          onUpdateWeights: vi.fn(),
+        },
+      ),
+    );
+    const verifyBar = screen.getByRole("progressbar");
+    expect(verifyBar).toHaveAttribute("aria-valuenow", "100");
+    expect(verifyBar.firstElementChild).toHaveClass("animate-pulse");
+
+    // requested="cancel" during weight update renders exactly one Cancelling indicator (idle and loaded).
+    for (const state of ["idle", "loaded"] as const) {
+      rerender(
+        renderRow(
+          makeModel({
+            ...updatingZeroTotal,
+            state,
+          }),
+          {
+            onCancelWeightUpdate: vi.fn(),
+            onUpdateWeights: vi.fn(),
+            requested: "cancel",
+          },
+        ),
+      );
+      expect(screen.getAllByText(/Cancelling/u)).toHaveLength(1);
+    }
   });
 });

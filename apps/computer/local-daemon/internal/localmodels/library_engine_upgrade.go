@@ -238,6 +238,7 @@ func (l *Library) publishEngineUpgradeSnapshot(immediate bool) {
 	}
 	l.advanceObservedAtLocked()
 	l.applyEngineUpgradeOverlaysLocked(l.current)
+	l.applyWeightUpdateOverlaysLocked(l.current)
 	l.signalLocked()
 	if immediate {
 		if l.progressTimer != nil {
@@ -318,7 +319,7 @@ func (l *Library) startEngineUpgrade(ctx context.Context, action Action, deadlin
 		l.publishMu.Unlock()
 		return &wire.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: "only installed models can upgrade their engine"}, true
 	}
-	if _, running := l.jobs[action.Model]; running || l.engineUpgrades[action.Model] != nil || l.isUnloadingLocked(action.Model) {
+	if _, running := l.jobs[action.Model]; running || l.engineUpgrades[action.Model] != nil || l.weightUpdates[action.Model] != nil || l.isUnloadingLocked(action.Model) {
 		l.mu.Unlock()
 		l.publishMu.Unlock()
 		return &wire.LocalModelActionRefusal{Code: "JOB_RUNNING", Detail: "another operation is already running on this model"}, true

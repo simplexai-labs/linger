@@ -340,6 +340,9 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.force ? { force: true } : {}),
         ...(body.defer_until_idle ? { deferUntilIdle: true } : {}),
         ...(body.force_terminate ? { forceTerminate: true } : {}),
+        ...(body.target_revision === undefined
+          ? {}
+          : { targetRevision: body.target_revision }),
         expiresAt: body.expires_at,
         signal: context.req.raw.signal,
       });
@@ -2073,12 +2076,16 @@ const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "remove",
   "refresh",
   "upgrade_engine",
+  "update_weights",
 ]);
+
+const WEIGHT_REVISION_PATTERN = /^[0-9a-f]{64}$/;
 
 const parseLocalModelActionCommand = (value: unknown) => {
   const unloadFirst = isRecord(value) ? value.unload_first : undefined;
   const deferUntilIdle = isRecord(value) ? value.defer_until_idle : undefined;
   const forceTerminate = isRecord(value) ? value.force_terminate : undefined;
+  const targetRevision = isRecord(value) ? value.target_revision : undefined;
   if (
     !isRecord(value) ||
     Object.keys(value).some(
@@ -2091,6 +2098,7 @@ const parseLocalModelActionCommand = (value: unknown) => {
           "force",
           "defer_until_idle",
           "force_terminate",
+          "target_revision",
           "expires_at",
         ].includes(key),
     ) ||
@@ -2120,7 +2128,11 @@ const parseLocalModelActionCommand = (value: unknown) => {
       (action !== "upgrade_engine" || typeof deferUntilIdle !== "boolean")) ||
     (forceTerminate !== undefined &&
       (action !== "upgrade_engine" || typeof forceTerminate !== "boolean")) ||
-    (deferUntilIdle === true && forceTerminate === true)
+    (deferUntilIdle === true && forceTerminate === true) ||
+    (action === "update_weights" &&
+      (typeof targetRevision !== "string" ||
+        !WEIGHT_REVISION_PATTERN.test(targetRevision))) ||
+    (action !== "update_weights" && targetRevision !== undefined)
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -2141,6 +2153,9 @@ const parseLocalModelActionCommand = (value: unknown) => {
       : {}),
     ...(forceTerminate !== undefined
       ? { force_terminate: forceTerminate }
+      : {}),
+    ...(typeof targetRevision === "string"
+      ? { target_revision: targetRevision }
       : {}),
     expires_at: value.expires_at,
   };

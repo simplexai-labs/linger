@@ -630,6 +630,17 @@ export const localModelsMessages = defineMessages("localModels", {
   upgradeEngineDialogNoDownload: "Engine already staged — no download needed.",
   upgradeEngineConfirmAfterReply: "Upgrade after current reply",
   upgradeEngineConfirmForceNow: "Stop active tasks & upgrade now",
+  actionUpdateWeights: "Update",
+  actionUpdateWeightsSize: "Update ({size})",
+  updateWeightsModel: "Update {name}",
+  cancelWeightUpdateModel: "Cancel update of {name}",
+  statusUpdatingWeights: "Updating",
+  statusVerifyingWeights: "Verifying",
+  weightUpdateFailed: "Weight update failed — current weights are intact.",
+  weightUpdateDialogTitle: "Stop and update {name}?",
+  weightUpdateDialogBody:
+    "This stops {name} so the updated weights can be applied cleanly. Your current weights stay intact if the update fails or is cancelled.",
+  weightUpdateConfirmStop: "Stop and update",
 
   // Static per-model performance section inside Settings -> Models expanded details.
   performanceHeading: "Performance",

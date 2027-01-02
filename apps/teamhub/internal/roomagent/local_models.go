@@ -42,6 +42,7 @@ type LocalModelActionCommand struct {
 	Force                              bool
 	DeferUntilIdle                     bool
 	ForceTerminate                     bool
+	TargetRevision                     string
 	ExpiresAt                          time.Time
 }
 
@@ -109,6 +110,10 @@ func (g *HTTPGateway) ActOnLocalModels(ctx context.Context, command LocalModelAc
 	if command.ForceTerminate {
 		forceTerminate := true
 		request.ForceTerminate = &forceTerminate
+	}
+	if command.TargetRevision != "" {
+		rev := command.TargetRevision
+		request.TargetRevision = &rev
 	}
 	response, err := g.localModelsClient.ActOnLocalComputerModelsWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID, request)
 	if err != nil {

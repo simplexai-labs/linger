@@ -2547,6 +2547,7 @@ const (
 	LocalModelActionAcceptedLoad          LocalModelActionAcceptedAction = "load"
 	LocalModelActionAcceptedRemove        LocalModelActionAcceptedAction = "remove"
 	LocalModelActionAcceptedUnload        LocalModelActionAcceptedAction = "unload"
+	LocalModelActionAcceptedUpdateWeights LocalModelActionAcceptedAction = "update_weights"
 	LocalModelActionAcceptedUpgradeEngine LocalModelActionAcceptedAction = "upgrade_engine"
 )
 
@@ -2563,6 +2564,8 @@ func (e LocalModelActionAcceptedAction) Valid() bool {
 		return true
 	case LocalModelActionAcceptedUnload:
 		return true
+	case LocalModelActionAcceptedUpdateWeights:
+		return true
 	case LocalModelActionAcceptedUpgradeEngine:
 		return true
 	default:
@@ -2577,6 +2580,7 @@ const (
 	LocalModelActionRequestLoad          LocalModelActionRequestAction = "load"
 	LocalModelActionRequestRemove        LocalModelActionRequestAction = "remove"
 	LocalModelActionRequestUnload        LocalModelActionRequestAction = "unload"
+	LocalModelActionRequestUpdateWeights LocalModelActionRequestAction = "update_weights"
 	LocalModelActionRequestUpgradeEngine LocalModelActionRequestAction = "upgrade_engine"
 )
 
@@ -2592,6 +2596,8 @@ func (e LocalModelActionRequestAction) Valid() bool {
 	case LocalModelActionRequestRemove:
 		return true
 	case LocalModelActionRequestUnload:
+		return true
+	case LocalModelActionRequestUpdateWeights:
 		return true
 	case LocalModelActionRequestUpgradeEngine:
 		return true
@@ -10755,6 +10761,9 @@ type LocalModel struct {
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
 	Vision          bool     `json:"vision"`
+
+	// WeightUpdate Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update.
+	WeightUpdate *LocalModelWeightUpdate `json:"weight_update,omitempty"`
 }
 
 // LocalModelActionAccepted defines model for LocalModelActionAccepted.
@@ -10771,7 +10780,7 @@ type LocalModelActionAccepted struct {
 // LocalModelActionAcceptedAction defines model for LocalModelActionAccepted.Action.
 type LocalModelActionAcceptedAction string
 
-// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force are only for load; defer_until_idle and force_terminate only with upgrade_engine.
+// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force are only for load; defer_until_idle and force_terminate only with upgrade_engine; target_revision only with update_weights.
 type LocalModelActionRequest struct {
 	Action LocalModelActionRequestAction `json:"action"`
 
@@ -10783,6 +10792,9 @@ type LocalModelActionRequest struct {
 
 	// ForceTerminate Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
+
+	// TargetRevision Only with update_weights. Content revision hash advertised by weight_update.
+	TargetRevision *string `json:"target_revision,omitempty"`
 
 	// UnloadFirst Loaded models in the same pool to unload before the load starts.
 	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
@@ -11705,6 +11717,17 @@ type LocalModelView struct {
 
 // LocalModelVramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
 type LocalModelVramPoolKind string
+
+// LocalModelWeightUpdate Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update.
+type LocalModelWeightUpdate struct {
+	BlockedReason  *string                     `json:"blocked_reason,omitempty"`
+	DownloadBytes  int64                       `json:"download_bytes"`
+	Error          *LocalModelError            `json:"error,omitempty"`
+	InProgress     *bool                       `json:"in_progress,omitempty"`
+	Progress       *LocalModelDownloadProgress `json:"progress,omitempty"`
+	StagedReady    *bool                       `json:"staged_ready,omitempty"`
+	TargetRevision string                      `json:"target_revision"`
+}
 
 // LocalModelsComputer defines model for LocalModelsComputer.
 type LocalModelsComputer struct {

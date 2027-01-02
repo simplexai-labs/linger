@@ -1756,6 +1756,16 @@
     "upgradeEngineDialogNoDownload": "引擎文件已就绪，无需下载。",
     "upgradeEngineConfirmAfterReply": "当前回复完成后升级",
     "upgradeEngineConfirmForceNow": "停止活动任务并立即升级",
+    "actionUpdateWeights": "更新",
+    "actionUpdateWeightsSize": "更新 ({size})",
+    "updateWeightsModel": "更新 {name}",
+    "cancelWeightUpdateModel": "取消更新 {name}",
+    "statusUpdatingWeights": "正在更新",
+    "statusVerifyingWeights": "正在校验",
+    "weightUpdateFailed": "权重更新失败，当前权重保持完好。",
+    "weightUpdateDialogTitle": "停止并更新 {name}？",
+    "weightUpdateDialogBody": "将先停止 {name} 以应用新权重。如果更新失败或被取消，原有权重将保持完好。",
+    "weightUpdateConfirmStop": "停止并更新",
     "performanceHeading": "性能表现",
     "performanceRequestCount": {
       "other": "近 {count} 次请求"

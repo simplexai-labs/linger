@@ -6992,6 +6992,17 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /** @description Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update. */
+    LocalModelWeightUpdate: {
+      target_revision: string;
+      /** Format: int64 */
+      download_bytes: number;
+      staged_ready?: boolean;
+      in_progress?: boolean;
+      blocked_reason?: string;
+      progress?: components["schemas"]["LocalModelDownloadProgress"];
+      error?: components["schemas"]["LocalModelError"];
+    };
     /**
      * @description Whether a model entry comes from the curated catalog or a custom hub repository.
      * @enum {string}
@@ -7153,6 +7164,8 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Optional same-variant weight update advertised by localmodels for an installed managed model. Sent only when service_features declares local_models_weight_update. */
+      weight_update?: components["schemas"]["LocalModelWeightUpdate"];
       /** @description Absent means curated for backward compatibility. */
       origin?: components["schemas"]["LocalModelOrigin"];
       /** @description Present when origin is custom. */
@@ -7248,7 +7261,7 @@ export interface components {
     LocalModelsErrorResponse: {
       error: components["schemas"]["LocalModelsError"];
     };
-    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force are only for load; defer_until_idle and force_terminate only with upgrade_engine. */
+    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force are only for load; defer_until_idle and force_terminate only with upgrade_engine; target_revision only with update_weights. */
     LocalModelActionRequest: {
       /** @enum {string} */
       action:
@@ -7257,7 +7270,8 @@ export interface components {
         | "load"
         | "unload"
         | "remove"
-        | "upgrade_engine";
+        | "upgrade_engine"
+        | "update_weights";
       /** @description Loaded models in the same pool to unload before the load starts. */
       unload_first?: components["schemas"]["LocalModelId"][];
       /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
@@ -7266,6 +7280,8 @@ export interface components {
       defer_until_idle?: boolean;
       /** @description Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately. */
       force_terminate?: boolean;
+      /** @description Only with update_weights. Content revision hash advertised by weight_update. */
+      target_revision?: string;
     };
     LocalModelActionAccepted: {
       computer_id: components["schemas"]["Id"];
@@ -7277,7 +7293,8 @@ export interface components {
         | "load"
         | "unload"
         | "remove"
-        | "upgrade_engine";
+        | "upgrade_engine"
+        | "update_weights";
     };
     LocalSpeechViewUnavailableReason: {
       /** @enum {string} */

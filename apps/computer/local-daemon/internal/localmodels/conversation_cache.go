@@ -39,7 +39,7 @@ func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 		return nil
 	}
 	for id, instance := range l.piInstances {
-		if instance.piModel == piModel && !l.runtimeByModel[id].cacheDisabled && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) {
+		if instance.piModel == piModel && !l.runtimeByModel[id].cacheDisabled && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) && !l.isWeightApplyingLocked(id) {
 			return instance
 		}
 	}

@@ -47,6 +47,7 @@ export type LocalModelActionKind =
   | "remove"
   | "refresh"
   | "upgrade_engine"
+  | "update_weights"
   | "custom_download";
 
 /** One action on an owned Computer's model library. */
@@ -65,6 +66,8 @@ export interface LocalModelActionCommand {
   readonly deferUntilIdle?: boolean;
   /** Only for upgrade_engine. Start swap immediately after stopping active Runs. */
   readonly forceTerminate?: boolean;
+  /** Only for update_weights. Content revision hash advertised by weight_update. */
+  readonly targetRevision?: string;
   /** Only for custom_download. */
   readonly customDownload?: LocalModelCustomDownloadInput;
   readonly expiresAt: string;
@@ -343,6 +346,24 @@ export class RunnerLocalModels {
         },
       };
     }
+    if (
+      command.action === "update_weights" ||
+      command.targetRevision !== undefined
+    ) {
+      const targetRow = connection.localModelsSnapshot?.models.find(
+        (model) => model.id === command.modelId,
+      );
+      if (targetRow?.weight_update === undefined) {
+        return {
+          outcome: "refused",
+          refusal: {
+            code: "INVALID_STATE",
+            detail:
+              "No weight update is currently available for this model on this Computer",
+          },
+        };
+      }
+    }
     const requiresCustomSupport =
       command.action === "custom_download" ||
       command.customDownload !== undefined;
@@ -373,6 +394,9 @@ export class RunnerLocalModels {
         ...(command.force ? { force: true } : {}),
         ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
         ...(command.forceTerminate ? { force_terminate: true } : {}),
+        ...(command.targetRevision === undefined
+          ? {}
+          : { target_revision: command.targetRevision }),
         ...(command.customDownload === undefined
           ? {}
           : { custom_download: command.customDownload }),

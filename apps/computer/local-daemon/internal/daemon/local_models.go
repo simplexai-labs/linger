@@ -157,6 +157,12 @@ const serviceFeatureLocalModelsForwardCompat = "local_models_forward_compat"
 // and ENGINE_UPGRADE_UNSUPPORTED / MODEL_BUSY refusal codes.
 const serviceFeatureLocalModelsEngineUpgrade = "local_models_engine_upgrade"
 
+// serviceFeatureLocalModelsWeightUpdate in runner.welcome's service_features
+// says the Agent Service accepts per-model weight_update metadata on
+// LocalModelsSnapshot frames. Older services close the connection on unknown
+// LocalModel properties.
+const serviceFeatureLocalModelsWeightUpdate = "local_models_weight_update"
+
 // serviceFeatureLocalModelsImport in runner.welcome's service_features says
 // the Agent Service accepts local_import_supported on LocalModelsSnapshot,
 // per-model local_import metadata, and execute:local_models_import commands.
@@ -529,6 +535,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsEngineUpgrade.Load() {
 		snapshot = stripLocalModelsEngineUpdate(snapshot)
 	}
+	if !d.localModelsWeightUpdate.Load() {
+		snapshot = stripLocalModelsWeightUpdate(snapshot)
+	}
 	if !d.localModelsImport.Load() {
 		snapshot = stripLocalModelsImport(snapshot)
 	} else if snapshot.LocalImportSupported == nil {
@@ -574,6 +583,7 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 	action := localmodels.Action{
 		Name:           request.Action,
 		Model:          request.ModelID,
+		TargetRevision: request.TargetRevision,
 		UnloadFirst:    request.UnloadFirst,
 		Force:          request.Force != nil && *request.Force,
 		DeferUntilIdle: request.DeferUntilIdle != nil && *request.DeferUntilIdle,
@@ -788,9 +798,9 @@ func (d *Daemon) handleLocalModelsCustomCommand(ctx context.Context, stream tran
 func validLocalModelAction(action localmodels.Action) bool {
 	switch action.Name {
 	case localmodels.ActionRefresh:
-		return action.Model == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
+		return action.Model == "" && action.TargetRevision == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
 	case localmodels.ActionCustomDownload:
-		if action.Model != "" || len(action.UnloadFirst) != 0 || action.Force || action.DeferUntilIdle || action.ForceTerminate || action.CustomDownload == nil {
+		if action.Model != "" || action.TargetRevision != "" || len(action.UnloadFirst) != 0 || action.Force || action.DeferUntilIdle || action.ForceTerminate || action.CustomDownload == nil {
 			return false
 		}
 		in := action.CustomDownload
@@ -815,9 +825,9 @@ func validLocalModelAction(action localmodels.Action) bool {
 		}
 		return true
 	case localmodels.ActionDownload, localmodels.ActionCancel, localmodels.ActionUnload, localmodels.ActionRemove:
-		return localmodels.ValidModelID(action.Model) && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
+		return localmodels.ValidModelID(action.Model) && action.TargetRevision == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
 	case localmodels.ActionLoad:
-		if !localmodels.ValidModelID(action.Model) || action.DeferUntilIdle || action.ForceTerminate || action.CustomDownload != nil {
+		if !localmodels.ValidModelID(action.Model) || action.TargetRevision != "" || action.DeferUntilIdle || action.ForceTerminate || action.CustomDownload != nil {
 			return false
 		}
 		for _, other := range action.UnloadFirst {
@@ -827,7 +837,9 @@ func validLocalModelAction(action localmodels.Action) bool {
 		}
 		return true
 	case localmodels.ActionUpgradeEngine:
-		return localmodels.ValidModelID(action.Model) && len(action.UnloadFirst) == 0 && !action.Force && action.CustomDownload == nil && !(action.DeferUntilIdle && action.ForceTerminate)
+		return localmodels.ValidModelID(action.Model) && action.TargetRevision == "" && len(action.UnloadFirst) == 0 && !action.Force && action.CustomDownload == nil && !(action.DeferUntilIdle && action.ForceTerminate)
+	case localmodels.ActionUpdateWeights:
+		return localmodels.ValidModelID(action.Model) && localmodels.ValidWeightRevision(action.TargetRevision) && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
 	}
 	return false
 }
@@ -1066,6 +1078,13 @@ func stripLocalModelsDownloadSource(snapshot wire.LocalModelsSnapshot) wire.Loca
 			copiedUpdate.Progress = &copiedProgress
 			model.EngineUpdate = &copiedUpdate
 		}
+		if model.WeightUpdate != nil && model.WeightUpdate.Progress != nil {
+			copiedUpdate := *model.WeightUpdate
+			copiedProgress := *copiedUpdate.Progress
+			copiedProgress.Source = ""
+			copiedUpdate.Progress = &copiedProgress
+			model.WeightUpdate = &copiedUpdate
+		}
 		models[i] = model
 	}
 	snapshot.Models = models
@@ -1158,6 +1177,22 @@ func stripLocalModelsEngineUpdate(snapshot wire.LocalModelsSnapshot) wire.LocalM
 	models := make([]wire.LocalModel, len(snapshot.Models))
 	for i, model := range snapshot.Models {
 		model.EngineUpdate = nil
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+// stripLocalModelsWeightUpdate omits per-model weight_update metadata when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsWeightUpdate.
+func stripLocalModelsWeightUpdate(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.WeightUpdate = nil
 		models[i] = model
 	}
 	snapshot.Models = models
