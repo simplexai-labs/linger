@@ -23,6 +23,14 @@ describe("markdownPlainText", () => {
     expect(markdownPlainText(markdown)).toBe(plain);
   });
 
+  it("keeps the label and following prose for links with parentheses", () => {
+    const text =
+      "See [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)) and ![chart](plot(2).png).";
+    expect(markdownPlainText(text)).toBe("See Mercury and chart.");
+    expect(stripMarkdownForTts(text)).toBe("See Mercury and chart.");
+    expect(markdownPlainText("([notes](notes.md))")).toBe("(notes)");
+  });
+
   it("drops web-search citation markers", () => {
     expect(
       markdownPlainText(

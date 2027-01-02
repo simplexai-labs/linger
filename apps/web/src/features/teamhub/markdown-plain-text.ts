@@ -162,8 +162,8 @@ function inlinePlainText(
           /\\([!-/:-@[-`{-~])/g,
           (_, char: string) => `\uE000${escaped.push(char) - 1}\uE001`,
         )
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        // Allow a parenthesized part of a URL without consuming surrounding prose.
+        .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
         .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
         .replace(/<((?:https?|mailto):[^>\s]+)>/g, "$1");
       if (transformInline) {
