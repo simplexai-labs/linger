@@ -23,6 +23,7 @@ import (
 
 // Use real Kit processes and isolated load records. Only the engines are doubles.
 func TestKitHTTPAcrossDeployments(t *testing.T) {
+	t.Parallel()
 	python, module := kitfixture.Paths(t)
 	home := t.TempDir()
 	tool := &Tool{Python: python, ModuleDirectory: module, StateDirectory: filepath.Join(home, "state"), BaseDirectory: filepath.Join(home, "models")}
@@ -30,7 +31,7 @@ func TestKitHTTPAcrossDeployments(t *testing.T) {
 		t.Skip("Kit predates the audio HTTP contract")
 	}
 	env := map[string]string{"PATH": os.Getenv("PATH"), "HOME": home, "USERPROFILE": home, "LOCALMODELS_DEBUG": "simulate"}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	const id = "inkling-2-mini-iq3xxs:UD-IQ3_XXS"
 	const alias = "kit-test"

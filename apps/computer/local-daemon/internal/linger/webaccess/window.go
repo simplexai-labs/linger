@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -28,6 +29,7 @@ type WindowOptions struct {
 	Proxy              *publicProxy
 	GoogleSearchURL    func(req SearchRequest) string
 	BingSearchURL      func(req SearchRequest) string
+	Preflight          func(ctx context.Context, rawURL string) (*url.URL, error)
 	ReachabilityProbe  func(ctx context.Context, rawURL string) error
 	DesktopCheck       func(env []string) error
 	ReadWindow         func(ctx context.Context, executable, profileDir, targetURL, proxyURL string, env []string, isSERP bool) (windowSnapshot, error)
@@ -66,6 +68,11 @@ func NewWindowRunner(opts WindowOptions) *WindowRunner {
 	}
 	if opts.BingSearchURL == nil {
 		opts.BingSearchURL = buildBingSearchURL
+	}
+	if opts.Preflight == nil {
+		opts.Preflight = func(ctx context.Context, rawURL string) (*url.URL, error) {
+			return PreflightPublicRedirects(ctx, rawURL, defaultMaxRedirects)
+		}
 	}
 	if opts.ReachabilityProbe == nil {
 		opts.ReachabilityProbe = probePublicReachable
@@ -217,7 +224,7 @@ func (w *WindowRunner) Open(ctx context.Context, rawURL string) (OpenResponse, e
 	if err := w.opts.DesktopCheck(w.opts.Environment); err != nil {
 		return OpenResponse{}, err
 	}
-	validated, err := PreflightPublicRedirects(ctx, rawURL, defaultMaxRedirects)
+	validated, err := w.opts.Preflight(ctx, rawURL)
 	if err != nil {
 		return OpenResponse{}, err
 	}

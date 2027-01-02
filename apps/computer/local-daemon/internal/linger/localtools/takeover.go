@@ -53,6 +53,8 @@ type takeoverBridge struct {
 	lifecycleCh              chan struct{}
 	ended                    []takeoverEndedEvent
 	beforeUserChromeHoldWait func()
+	captureTimeout           time.Duration
+	userChromeBusyWait       time.Duration
 	testBeforeOpLock         func()
 }
 

@@ -287,6 +287,8 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 func TestLiveViewportUserChromePageGenerationInvalidation(t *testing.T) {
 	t.Parallel()
 	b, _, op, run := testLiveViewportFixture(t)
+	b.captureTimeout = 900 * time.Millisecond
+	b.userChromeBusyWait = 250 * time.Millisecond
 	op.spec.WorkingDirectory = t.TempDir()
 	op.ctx = t.Context()
 
@@ -450,7 +452,7 @@ func TestLiveViewportUserChromePageGenerationInvalidation(t *testing.T) {
 		t.Fatalf("prime cache before TTL expiry = %d", wp.Code)
 	}
 	op.viewportFrameMu.Lock()
-	op.viewportLastAt = time.Now().Add(-(userChromeFrameCacheTTL - 200*time.Millisecond))
+	op.viewportLastAt = time.Now().Add(-(userChromeFrameCacheTTL - 100*time.Millisecond))
 	op.viewportFrameMu.Unlock()
 	relTTL, err := op.holdBrowserCalls(t.Context())
 	if err != nil {
@@ -466,6 +468,8 @@ func TestLiveViewportUserChromePageGenerationInvalidation(t *testing.T) {
 func TestLiveViewportUserChromeNavGenerationAndNoPagesInvalidateCache(t *testing.T) {
 	t.Parallel()
 	b, _, op, run := testLiveViewportFixture(t)
+	b.captureTimeout = 900 * time.Millisecond
+	b.userChromeBusyWait = 250 * time.Millisecond
 	op.spec.WorkingDirectory = t.TempDir()
 	op.ctx = t.Context()
 

@@ -1827,44 +1827,50 @@ func TestRuntimeMonitorDebouncesTransientNotInstalledForReadyRuntime(t *testing.
 }
 
 func TestRuntimeMonitorAntigravityEmptyCatalogFlappingAndHysteresis(t *testing.T) {
+	t.Parallel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	tempBase := filepath.Join(root, "state", "operation-tmp")
-	modeFile := filepath.Join(root, "agy-mode")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	setMode := func(mode string) {
+	setup := func(t *testing.T) (DiscoveryOptions, DiscoveryResult, func(string)) {
 		t.Helper()
-		if err := os.WriteFile(modeFile, []byte(mode+"\n"), 0o600); err != nil {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		tempBase := filepath.Join(root, "state", "operation-tmp")
+		modeFile := filepath.Join(root, "agy-mode")
+		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	env := map[string]string{
-		"HOME":                     home,
-		"PATH":                     filepath.Dir(executable),
-		testAgyProtocolHelperEnv:   filepath.Join(root, "meta.json"),
-		testAgyProtocolModeFileEnv: modeFile,
-	}
-	options := DiscoveryOptions{
-		ConfiguredPaths: map[string]string{"antigravity": executable},
-		Runtimes:        []string{"antigravity"},
-		TempBase:        tempBase,
-		Environment:     env,
-		Timeout:         5 * time.Second,
-	}
-
-	setMode("ready")
-	initial, err := Discover(t.Context(), options)
-	if err != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
-		t.Fatalf("initial discovery = %+v err=%v", initial, err)
+		setMode := func(mode string) {
+			t.Helper()
+			if err := os.WriteFile(modeFile, []byte(mode+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := map[string]string{
+			"HOME":                     home,
+			"PATH":                     filepath.Dir(executable),
+			testAgyProtocolHelperEnv:   filepath.Join(root, "meta.json"),
+			testAgyProtocolModeFileEnv: modeFile,
+		}
+		options := DiscoveryOptions{
+			ConfiguredPaths: map[string]string{"antigravity": executable},
+			Runtimes:        []string{"antigravity"},
+			TempBase:        tempBase,
+			Environment:     env,
+			Timeout:         5 * time.Second,
+		}
+		setMode("ready")
+		initial, err := Discover(t.Context(), options)
+		if err != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
+			t.Fatalf("initial discovery = %+v err=%v", initial, err)
+		}
+		return options, initial, setMode
 	}
 
 	t.Run("transient empty catalog flapping retains ready and cached models", func(t *testing.T) {
+		t.Parallel()
+		options, initial, setMode := setup(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		var ticks atomic.Int32
@@ -1898,6 +1904,8 @@ func TestRuntimeMonitorAntigravityEmptyCatalogFlappingAndHysteresis(t *testing.T
 	})
 
 	t.Run("sustained empty catalog while busy retains ready", func(t *testing.T) {
+		t.Parallel()
+		options, initial, setMode := setup(t)
 		setMode("empty-catalog")
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -1924,6 +1932,8 @@ func TestRuntimeMonitorAntigravityEmptyCatalogFlappingAndHysteresis(t *testing.T
 	})
 
 	t.Run("sustained empty catalog downgrades to error with cached models and recovers", func(t *testing.T) {
+		t.Parallel()
+		options, initial, setMode := setup(t)
 		setMode("empty-catalog")
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -2135,6 +2145,7 @@ func TestRuntimeMonitorDebouncesTransientEmptyReadyCatalog(t *testing.T) {
 }
 
 func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
+	t.Parallel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -2205,6 +2216,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	}
 
 	t.Run("skips_ticks_1_to_3_and_probes_on_tick_4_while_ready_and_unchanged", func(t *testing.T) {
+		t.Parallel()
 		_, _, traceFile, _, initial, discovery := setup(t, "ready", "")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -2243,6 +2255,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("probes_immediately_when_oauth_token_file_changes", func(t *testing.T) {
+		t.Parallel()
 		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -2291,6 +2304,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("probes_every_tick_while_authentication_required", func(t *testing.T) {
+		t.Parallel()
 		_, _, traceFile, _, initial, discovery := setup(t, "authentication_required", "auth-required")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -2319,6 +2333,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("retries_immediately_on_next_tick_after_transient_probe_error_following_fingerprint_change", func(t *testing.T) {
+		t.Parallel()
 		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -2374,6 +2389,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("detects_credential_change_during_full_discovery_on_next_tick", func(t *testing.T) {
+		t.Parallel()
 		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -2428,6 +2444,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("does_not_skip_when_fingerprint_is_empty", func(t *testing.T) {
+		t.Parallel()
 		_, _, _, _, initial, discovery := setup(t, "ready", "")
 		delete(discovery.Environment, "HOME")
 		delete(discovery.Environment, "USERPROFILE")
@@ -2516,6 +2533,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	}
 
 	t.Run("preserves_transient_failure_count_across_skipped_ticks_until_threshold", func(t *testing.T) {
+		t.Parallel()
 		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
 		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
 			t.Fatal(err)
@@ -2554,6 +2572,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("resets_transient_failure_count_when_fresh_probe_succeeds", func(t *testing.T) {
+		t.Parallel()
 		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
 		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
 			t.Fatal(err)
@@ -2606,6 +2625,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("signals_credential_rotation_once_without_on_changed_when_ready_stays_identical", func(t *testing.T) {
+		t.Parallel()
 		tokenPath, traceFile, modeFile, _, initial, discovery := setupDiscovered(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -2666,6 +2686,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("bypasses_transient_retention_when_in_place_upgrade_changes_version", func(t *testing.T) {
+		t.Parallel()
 		_, _, modeFile, versionFile, initial, discovery := setupDiscovered(t)
 		if initial.Diagnostics[0].Version != "1.5.16" {
 			t.Fatalf("initial version = %q, want 1.5.16", initial.Diagnostics[0].Version)
@@ -2713,6 +2734,7 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 	})
 
 	t.Run("retains_ready_on_empty_version_error_at_same_path", func(t *testing.T) {
+		t.Parallel()
 		_, _, _, versionFile, initial, discovery := setupDiscovered(t)
 		if err := os.WriteFile(versionFile, []byte("error"), 0o600); err != nil {
 			t.Fatal(err)
