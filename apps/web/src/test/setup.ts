@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { afterEach, vi } from "vitest";
 
@@ -11,6 +12,9 @@ import { assertNoUnhandledTestRoutes } from "@/test/teamhub-test-server";
 // Marks a global this setup wrapped, so a file loading it again in a shared
 // environment does not wrap the wrapper.
 const SETUP_WRAPPED = Symbol.for("linger.test.setupWrapped");
+// Match node-services' 5 ms poll interval so in-process waits settle quickly
+// instead of sleeping through Testing Library's and Vitest's 50 ms default.
+const WAIT_FOR_INTERVAL_MS = 5;
 
 // Tests assert the Room timing diagnostics, which are off by default in browsers.
 setRoomDiagnosticsEnabledForTest(true);
@@ -25,6 +29,34 @@ let resetThreadComposerFocus: (() => void) | undefined;
 let resetSuppressedFollowUpClick: (() => void) | undefined;
 if (typeof document !== "undefined") {
   await import("@testing-library/jest-dom/vitest");
+  // @testing-library/dom has no configure() knob for waitFor's 50 ms default
+  // interval; wrap its CJS export once before @testing-library/react loads so
+  // waitFor, findBy*, and waitForElementToBeRemoved all poll at 5 ms while
+  // honoring explicit { interval } overrides.
+  const domWaitForModule = createRequire(import.meta.url)(
+    "@testing-library/dom/dist/wait-for.js",
+  ) as {
+    waitFor: ((
+      callback: () => unknown,
+      options?: { interval?: number; [key: string]: unknown },
+    ) => Promise<unknown>) & { [SETUP_WRAPPED]?: boolean };
+  };
+  if (!(SETUP_WRAPPED in domWaitForModule.waitFor)) {
+    const domWaitFor = domWaitForModule.waitFor;
+    domWaitForModule.waitFor = Object.assign(
+      (
+        callback: () => unknown,
+        options?: { interval?: number; [key: string]: unknown },
+      ) =>
+        domWaitFor(
+          callback,
+          options?.interval === undefined
+            ? { ...options, interval: WAIT_FOR_INTERVAL_MS }
+            : options,
+        ),
+      { [SETUP_WRAPPED]: true },
+    );
+  }
   // motion-utils owns the global config motion/react reads; loading all of
   // motion/react here cost every DOM test file ~0.1 s though few render it.
   const { MotionGlobalConfig } = await import("motion-utils");
@@ -108,7 +140,13 @@ if (!(SETUP_WRAPPED in vi.waitFor)) {
     ((callback, options) =>
       waitForWithDefault(
         callback,
-        typeof options === "number" ? options : { timeout: 5_000, ...options },
+        typeof options === "number"
+          ? { timeout: options, interval: WAIT_FOR_INTERVAL_MS }
+          : {
+              timeout: 5_000,
+              ...options,
+              interval: options?.interval ?? WAIT_FOR_INTERVAL_MS,
+            },
       )) as typeof vi.waitFor,
     { [SETUP_WRAPPED]: true },
   );

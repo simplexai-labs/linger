@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -97,6 +97,7 @@ describe("MessageActivitiesPanelTab", () => {
   });
 
   it("stops polling once the Message log is unavailable", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const runtime = createTestTeamHubRuntime();
     const getMessageActivities = vi.fn<TestRouteHandler>(() => ({
       has_native_turn: false,
@@ -134,11 +135,12 @@ describe("MessageActivitiesPanelTab", () => {
     expect(
       await screen.findByText("Message activity log unavailable"),
     ).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await act(() => vi.advanceTimersByTimeAsync(1_600));
     expect(getMessageActivities).toHaveBeenCalledTimes(1);
   });
 
   it("incrementally refreshes the exact Message log while visible", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const runtime = createTestTeamHubRuntime();
     const firstRecord = {
       category: "message" as const,
@@ -203,6 +205,7 @@ describe("MessageActivitiesPanelTab", () => {
     );
 
     expect(await screen.findByText("Initial request")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(750));
     await screen.findByText("Checking the latest output");
     expect(screen.getByText("Checking the latest output")).toBeVisible();
     expect(getMessageActivities.mock.calls.length).toBeGreaterThanOrEqual(2);
