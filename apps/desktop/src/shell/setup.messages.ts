@@ -295,6 +295,27 @@ export const setupMessages = defineMessages("setup", {
     "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
   localModelGpuMemoryCounts:
     "The graphics card doesn't have enough free memory for this local model ({free} free, {needed} needed). Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
+  installFailureGeneric:
+    "Setup stopped before it finished. Try again, or choose another AI runtime.",
+  installFailureHubUnreachable:
+    "Couldn't reach the model download service. Check your internet connection or proxy, then try again or choose another AI runtime.",
+  installFailureDiskInsufficient:
+    "This computer doesn't have enough free disk space for the local model. Free up disk space, then try again or choose another AI runtime.",
+  installFailurePortProbeFailed:
+    "Couldn't check whether the local ports are free. Wait a moment and try again.",
+  installFailurePortsInUse:
+    "Some local ports the local model needs are in use. Close the programs using them and try again.",
+  installFailureGpuConflict:
+    "This computer can't run the local model right now. Choose another AI runtime and try again.",
+  installFailureMemoryInsufficient:
+    "The local model needs more memory. Close other programs to free memory, or choose another AI runtime.",
+  installFailureLocalModelInterrupted:
+    "Local model download or setup was interrupted. Check your internet connection and try again.",
+  installFailureLocalModelUnavailable:
+    "This computer can't run the local model right now. Choose another AI runtime and try again.",
+  installFailureLocalModelService:
+    "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime.",
+  technicalDetails: "Technical details",
   backToChoices: "Back to choices",
   reportIssue: "Report issue",
   showLogs: "Show Logs",

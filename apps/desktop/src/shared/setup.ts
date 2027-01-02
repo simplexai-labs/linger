@@ -110,6 +110,12 @@ export interface SetupLocalServer {
     readonly freeBytes: number;
     readonly requiredBytes: number;
   };
+  // While an installer job failed: the job's stage and structured codes.
+  // The page localizes the primary reason from these; `message` is kept for
+  // the collapsible technical details and diagnostics.
+  readonly installerStage?: string;
+  readonly errorCode?: string;
+  readonly errorCauseCode?: string;
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left

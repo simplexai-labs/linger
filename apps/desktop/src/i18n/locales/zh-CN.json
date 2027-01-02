@@ -396,7 +396,18 @@
     "profileAvatarTypeUnsupported": "请选择 JPEG、PNG 或 WebP 图片。",
     "profileAvatarTooLarge": "请选择 5 MB 以内的图片。",
     "profileAvatarUnreadable": "无法读取该图片。",
-    "profileAvatarTooDetailed": "图片压缩后仍过大，请换一张较小的图片。"
+    "profileAvatarTooDetailed": "图片压缩后仍过大，请换一张较小的图片。",
+    "installFailureGeneric": "安装未完成。请重试，或改用其他 AI Runtime。",
+    "installFailureHubUnreachable": "无法连接模型下载服务。请检查网络或代理后重试，或改用其他 AI Runtime。",
+    "installFailureDiskInsufficient": "磁盘空间不足，无法准备本地模型。请释放磁盘空间后重试，或改用其他 AI Runtime。",
+    "installFailurePortProbeFailed": "无法检查本地端口是否空闲。请稍后重试。",
+    "installFailurePortsInUse": "本地模型需要的端口已被占用。请关闭占用这些端口的程序后重试。",
+    "installFailureGpuConflict": "这台电脑当前无法运行本地模型。请改用其他 AI Runtime 后重试。",
+    "installFailureMemoryInsufficient": "本地模型需要更多内存。请关闭其他程序释放内存，或改用其他 AI Runtime。",
+    "installFailureLocalModelInterrupted": "本地模型下载或初始化被中断。请检查网络连接后重试。",
+    "installFailureLocalModelUnavailable": "这台电脑当前无法运行本地模型。请改用其他 AI Runtime 后重试。",
+    "installFailureLocalModelService": "本地模型服务未能启动或无法验证。请重试，或改用其他 AI Runtime。",
+    "technicalDetails": "技术详情"
   },
   "status": {
     "notConnected": "未连接",

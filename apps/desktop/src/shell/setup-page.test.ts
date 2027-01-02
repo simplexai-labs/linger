@@ -2373,7 +2373,16 @@ describe("setup page installing", () => {
     );
     expect($("installing-title").textContent).toBe("Setup stopped");
     expect($("installing-lead").hidden).toBe(true);
-    expect($("installing-error").textContent).toBe("Services did not start");
+    expect($("installing-error").textContent).toBe(
+      setupMessages.installFailureGeneric.source,
+    );
+    expect($("installing-error").textContent).not.toContain(
+      "Services did not start",
+    );
+    expect($("installing-technical").hidden).toBe(false);
+    expect($("installing-detail").textContent).toContain(
+      "Services did not start",
+    );
     expect($("installing-actions").hidden).toBe(false);
     const section = document.querySelector('[data-step="installing"]')!;
     const shown = [...section.querySelectorAll<HTMLButtonElement>("button")]
@@ -2615,6 +2624,82 @@ describe("setup page installing", () => {
         .map((el) => el.id);
       expect(shown).toEqual(["install-back", "report-issue"]);
     }
+  });
+
+  it("localizes structured install failures and keeps the installer's English in technical details", async () => {
+    const raw =
+      "The installer could not reach the model service. (HUB_UNREACHABLE)";
+    for (const [language, code, cause, want] of [
+      [
+        "en",
+        "LOCAL_MODELS_UNAVAILABLE",
+        "DISK_INSUFFICIENT",
+        setupMessages.installFailureDiskInsufficient.source,
+      ],
+      [
+        "zh-CN",
+        "LOCAL_MODELS_UNAVAILABLE",
+        "HUB_UNREACHABLE",
+        zhCN.setup.installFailureHubUnreachable,
+      ],
+      [
+        "zh-CN",
+        "LOCAL_MODELS_RECOVERY_REQUIRED",
+        "STACK_APPLY_INTERRUPTED",
+        zhCN.setup.installFailureLocalModelInterrupted,
+      ],
+    ] as const) {
+      const { push } = await openPage(
+        withLocal("installing"),
+        "installing",
+        language,
+      );
+      push(
+        withLocal("failed", {
+          message: raw,
+          installerStage: "models",
+          errorCode: code,
+          errorCauseCode: cause,
+        }),
+      );
+      expect($("installing-error").textContent).toBe(want);
+      expect($("installing-error").textContent).not.toBe(raw);
+      expect($("installing-technical").hidden).toBe(false);
+      expect($("installing-detail").textContent).toContain(raw);
+      expect($("installing-detail").textContent).toContain(
+        `code: ${code} / ${cause}`,
+      );
+      expect($("installing-detail").textContent).toContain("stage: models");
+    }
+  });
+
+  it("uses a localized fallback when an install failure has no known code", async () => {
+    const { push } = await openPage(
+      withLocal("failed", { message: "Services did not start" }),
+      "installing",
+      "zh-CN",
+    );
+    expect($("installing-error").textContent).toBe(
+      zhCN.setup.installFailureGeneric,
+    );
+    expect($("installing-error").textContent).not.toContain(
+      "Services did not start",
+    );
+    expect($("installing-detail").textContent).toContain(
+      "Services did not start",
+    );
+    push(
+      withLocal("failed", {
+        message: "An English detail for an unknown installer code.",
+        errorCode: "INSTALL_SOMETHING_NEW",
+      }),
+    );
+    expect($("installing-error").textContent).toBe(
+      zhCN.setup.installFailureGeneric,
+    );
+    expect($("installing-detail").textContent).toContain(
+      "code: INSTALL_SOMETHING_NEW",
+    );
   });
 
   it("words low free GPU memory in the page's language instead of the installer's English", async () => {
