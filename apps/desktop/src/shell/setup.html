@@ -1091,6 +1091,30 @@
       .problem:empty {
         display: none;
       }
+      .problem-details {
+        width: min(380px, calc(100% - 32px));
+        margin: 8px auto 0;
+        color: var(--faint);
+        font-size: 11.5px;
+        text-align: left;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      .problem-details summary {
+        cursor: pointer;
+      }
+      .problem-details pre {
+        margin: 6px 0 0;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--field);
+        color: var(--body);
+        font: inherit;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
       /* The AI runtime's own sign-in: a small dialog over the progress while
          the "signin" step waits. */
       .signin-modal {
@@ -4652,6 +4676,10 @@
           </p>
           <p class="error" id="leave-error" role="alert"></p>
           <p class="problem" id="installing-error" role="alert"></p>
+          <details class="problem-details" id="installing-technical" hidden>
+            <summary data-t="technicalDetails"></summary>
+            <pre id="installing-detail"></pre>
+          </details>
           <footer class="sc-report report" id="installing-actions" hidden>
             <div class="sc-report-actions">
               <button
@@ -5621,8 +5649,39 @@
       };
       // GiB with one decimal, as localmodels counts GPU memory.
       const gib = (bytes) => (bytes / 1024 ** 3).toFixed(1) + " GB";
-      // Why the installation stopped: in the page's words when the main
-      // process names the reason, else the message it passed on.
+      // Why the installation stopped: the page names the reason from the
+      // structured failure code. The installer's English message is only
+      // for the collapsible technical details and diagnostics.
+      const installFailureText = (local) => {
+        switch (local.errorCode) {
+          case "LOCAL_MODELS_UNAVAILABLE":
+            switch (local.errorCauseCode) {
+              case "HUB_UNREACHABLE":
+                return t("installFailureHubUnreachable");
+              case "DISK_INSUFFICIENT":
+                return t("installFailureDiskInsufficient");
+              case "PORT_PROBE_FAILED":
+                return t("installFailurePortProbeFailed");
+              case "PORTS_IN_USE":
+                return t("installFailurePortsInUse");
+              case "GPU_CONFLICT":
+              case "STACK_PLAN_FAILED":
+                return t("installFailureGpuConflict");
+              default:
+                return t("installFailureMemoryInsufficient");
+            }
+          case "LOCAL_MODELS_RECOVERY_REQUIRED":
+            return local.errorCauseCode === "STACK_COMPONENT_FAILED" ||
+              local.errorCauseCode === "STACK_APPLY_INTERRUPTED"
+              ? t("installFailureLocalModelInterrupted")
+              : t("installFailureLocalModelService");
+          case "LOCAL_MODELS_APPROVAL_REQUIRED":
+          case "GPU_SHARING_REVOCATION_FAILED":
+            return t("installFailureLocalModelUnavailable");
+          default:
+            return t("installFailureGeneric");
+        }
+      };
       const failureText = (local) =>
         local.failure === "runtime_lookup_timed_out"
           ? t("runtimeLookupTimedOut")
@@ -5637,7 +5696,19 @@
                       needed: gib(local.gpuMemory.requiredBytes),
                     })
                   : t("localModelGpuMemory")
-                : local.message;
+                : local.errorCode
+                  ? installFailureText(local)
+                  : t("installFailureGeneric");
+      const failureDetail = (local) =>
+        [
+          local.message,
+          local.installerStage ? `stage: ${local.installerStage}` : "",
+          local.errorCode
+            ? `code: ${local.errorCode}${local.errorCauseCode ? ` / ${local.errorCauseCode}` : ""}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
       // What step 1 offers first: the local model when the localmodels tool
       // picked it for this computer and no subscription runtime is signed
       // in already; else the subscription, also while the check runs. BYOK
@@ -9413,6 +9484,11 @@
         const message = failed ? failureText(local) : "";
         if (problem.textContent !== message) problem.textContent = message;
         problem.title = message;
+        const technical = $("installing-technical");
+        const detail = failed ? failureDetail(local) : "";
+        technical.hidden = !detail;
+        const detailNode = $("installing-detail");
+        if (detailNode.textContent !== detail) detailNode.textContent = detail;
         // A new save result replaces the note; a failed report writes its
         // own error there and stays until the next result.
         const saved = state.diagnostics;

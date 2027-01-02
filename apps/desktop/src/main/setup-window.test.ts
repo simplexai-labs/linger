@@ -914,6 +914,43 @@ describe("SetupWindowModule", () => {
     }
   });
 
+  it("forwards installer error codes and stage through SETUP_IPC.state", async () => {
+    const { host } = setupHost({
+      show: true,
+      localStatus: () => ({
+        available: true,
+        phase: "failed",
+        message: "Couldn't reach the model download service.",
+        steps: ["prepare", "services", "connect", "agents"],
+        step: "services",
+        progress: 0.5,
+        attempt: 1,
+        localModels: { state: "unchecked" },
+        location: { path: "/tmp/linger", custom: false },
+        keys: { composio: false },
+        installerStage: "models",
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "HUB_UNREACHABLE",
+      }),
+    });
+    await host.start();
+    try {
+      const window = state.windows[0]!;
+      const handler = state.ipcHandlers.get(SETUP_IPC.state)!;
+      const result = (await handler({
+        sender: window.webContents,
+        senderFrame: { url: "app://setup/" },
+      })) as SetupState;
+      expect(result.localServer).toMatchObject({
+        installerStage: "models",
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "HUB_UNREACHABLE",
+      });
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
   it("ignores showApp and show before start and after stop", async () => {
     const { host, setup, showMainWindow } = setupHost({
       initialComputerId: "cmp_enrolled",
