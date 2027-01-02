@@ -233,6 +233,7 @@ afterEach(() => {
 
 describe("VoiceLocalModelsSection", () => {
   it("keeps the first row following its download when a second row starts and finishes first", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const second = senseVoice({
       id: "sensevoice-large",
       name: "SenseVoice Large",
@@ -276,6 +277,7 @@ describe("VoiceLocalModelsSection", () => {
     });
     state.view = speechView(senseVoice(), "2026-11-28T10:00:10Z");
     state.view.models = [senseVoice(), secondDone];
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     expect(await within(secondRow).findByText("In use")).toBeInTheDocument();
     expect(within(first).getByRole("progressbar")).toBeInTheDocument();
 
@@ -284,6 +286,7 @@ describe("VoiceLocalModelsSection", () => {
       "2026-11-28T10:00:20Z",
     );
     state.view.models = [senseVoice({ state: "idle" }), secondDone];
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     expect(await within(first).findByText("In use")).toBeInTheDocument();
     expect(within(secondRow).getByRole("radio")).toBeEnabled();
   });
@@ -350,6 +353,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("does not let an earlier in-flight action clear a newer overlapping pending action on the same row", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, state } = setup();
     const downloadPost = deferred<Response>();
     const cancelPost = deferred<Response>();
@@ -403,6 +407,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
 
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(within(row).queryByText("Cancelling…")).not.toBeInTheDocument(),
     );
@@ -1057,6 +1062,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("prewarms the automatically selected download once without a realtime hint", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, state, rerenderComputer, settingsUpdates } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
@@ -1071,6 +1077,7 @@ describe("VoiceLocalModelsSection", () => {
       senseVoice({ state: "idle" }),
       "2026-11-28T10:00:12Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     expect(await within(row).findByText("In use")).toBeInTheDocument();
     const actions = () =>
       runtime.server.requestsTo("POST", localSpeechActionPath);
@@ -1086,12 +1093,14 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
 
     // The Computer reports again before its download job has started.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(
         runtime.server.requestsTo("GET", localSpeechPath).length,
@@ -1108,6 +1117,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:09Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     expect(await within(row).findByText("Failed")).toBeInTheDocument();
     expect(within(row).getByRole("alert")).toHaveTextContent(
       "network unreachable",
@@ -1115,6 +1125,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("keeps a download the Computer did not confirm in time pending until it reports the download", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, state } = setup(undefined, undefined, {
       code: "LOCAL_SPEECH_ACTION_UNCONFIRMED",
       status: 504,
@@ -1137,6 +1148,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:40Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(within(row).getByRole("progressbar")).toHaveAttribute(
         "aria-valuenow",
@@ -1162,6 +1174,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:45Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(within(row).getByRole("progressbar")).toHaveAttribute(
         "aria-valuenow",
@@ -1249,6 +1262,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("holds intermediate multi-file verify at cumulative percent without jumping to 100% or rolling back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const MB = 1024 * 1024;
     const total = 941 * MB;
     const { state } = setup(
@@ -1283,6 +1297,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:03Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(row.querySelector('[data-download-step="verify"]')).not.toBeNull(),
     );
@@ -1305,6 +1320,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:05Z",
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     await waitFor(() =>
       expect(within(row).getByRole("progressbar")).toHaveAttribute(
         "aria-valuenow",
@@ -1381,6 +1397,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, state } = setup(senseVoice({ state: "idle" }));
     const row = await findSpeechRow("sensevoice-small");
     fireEvent.click(
@@ -1403,6 +1420,7 @@ describe("VoiceLocalModelsSection", () => {
     // The Computer's report keeps the request's observed_at (whole seconds);
     // the model's state change still ends the wait.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
     expect(
       await within(row).findByRole("button", { name: /^Download /u }),
     ).toBeInTheDocument();

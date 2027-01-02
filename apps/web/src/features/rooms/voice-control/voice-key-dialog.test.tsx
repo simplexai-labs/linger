@@ -803,6 +803,7 @@ describe("VoiceKeyDialog", () => {
   });
 
   it("keeps watching a retried download while the cached snapshot still shows the previous failure", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const runtime = createTestTeamHubRuntime();
     const computerId = runtime.seed.localComputers[0]!.computer_id;
     const localPolicy: TeamHubVoiceMediaPolicy = {
@@ -929,6 +930,8 @@ describe("VoiceKeyDialog", () => {
     fireEvent.click(
       within(row).getByRole("button", { name: "Retry Accurate" }),
     );
+    await waitFor(() => expect(readsAfterRequest).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
 
     await waitFor(() =>
       expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy),
